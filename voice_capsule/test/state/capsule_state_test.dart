@@ -7,9 +7,11 @@ void main() {
     test('contains all expected states including new init states', () {
       // Story 3-7: 新增 initializing, downloading, extracting 状态
       // SCP-002: 新增 copiedToClipboard 状态
-      expect(CapsuleState.values.length, 8);
+      // 麦克风冷启动: 新增 warmingUp 状态
+      expect(CapsuleState.values.length, 9);
       expect(CapsuleState.values, contains(CapsuleState.idle));
       expect(CapsuleState.values, contains(CapsuleState.listening));
+      expect(CapsuleState.values, contains(CapsuleState.warmingUp));
       expect(CapsuleState.values, contains(CapsuleState.processing));
       expect(CapsuleState.values, contains(CapsuleState.error));
       expect(CapsuleState.values, contains(CapsuleState.initializing));

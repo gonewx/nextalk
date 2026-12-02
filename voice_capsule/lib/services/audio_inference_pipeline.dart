@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi';
 
 import '../constants/settings_constants.dart';
 import 'asr/asr_engine.dart';
@@ -164,6 +165,18 @@ class AudioInferencePipeline {
   DateTime? _recordingStartTime;
   bool _vadTriggeredStop = false; // 防止 VAD 和 stop() 发送重复事件
 
+  // 麦克风预热门控：板载声卡从挂起恢复时，前 ~0.8s 采样钉死在满量程
+  // (语音被抹掉)，随后直流漂移约 1s。门控期间丢弃饱和块，稳定后才发出 micReady，
+  // UI 据此从"麦克风准备中"切到"正在聆听"，引导用户在可用时再开口。
+  static const double _kWarmupSaturation = 0.98; // 视为削顶的幅度
+  static const double _kWarmupMaxDc = 0.6; // 块均值超过此值视为未稳定
+  static const int _kWarmupStableChunks = 2; // 出现过瞬态后需连续稳定的块数
+  static const int _kWarmupTimeoutMs = 1500; // 兜底：最长门控时长
+  Completer<void> _micReadyCompleter = Completer<void>()..complete();
+  bool _sawWarmupTransient = false;
+  int _warmupStableChunks = 0;
+  DateTime? _warmupStartTime;
+
   // AC5 延迟测量 (H1 修复)
   static const int _latencyThresholdMs = 200;
   final List<double> _latencySamples = [];
@@ -206,6 +219,12 @@ class AudioInferencePipeline {
 
   /// Story 3-7: 获取更详细的 ASR 错误 (AC9: 显示具体原因)
   ASRError get lastASRError => _asrEngine.lastError;
+
+  /// 麦克风输出已稳定（本次录音）。未在录音时为已完成状态。
+  Future<void> get micReady => _micReadyCompleter.future;
+
+  /// 麦克风输出是否已稳定
+  bool get isMicReady => _micReadyCompleter.isCompleted;
 
   /// Story 2-6: 当前 VAD 配置
   VadConfig get vadConfig => _vadConfig;
@@ -401,9 +420,15 @@ class AudioInferencePipeline {
       return _lastError;
     }
 
-    // 3. 启动 AudioCapture
+    // 3. 重置预热门控，然后启动 AudioCapture
+    _micReadyCompleter = Completer<void>();
+    _sawWarmupTransient = false;
+    _warmupStableChunks = 0;
+    _warmupStartTime = DateTime.now();
+
     final audioError = await _audioCapture.start();
     if (audioError != AudioCaptureError.none) {
+      _markMicReady();
       _setError(PipelineError.audioInitFailed);
       return _lastError;
     }
@@ -489,6 +514,7 @@ class AudioInferencePipeline {
     // 内部的流重建承担。上游 Reset() 不清特征提取器，残留帧会串入下一次发话。
 
     // 重置状态
+    _markMicReady();
     _stopRequested = false;
     _lastEmittedText = '';
     _loopCompleter = null;
@@ -539,6 +565,7 @@ class AudioInferencePipeline {
       final result = await _asrEngine.finalizeUtterance();
       return _cloudCancelled || _isDisposed ? '' : result.text;
     } finally {
+      _markMicReady();
       await _audioCapture.stop();
       _asrEngine.reset();
       _stopRequested = false;
@@ -606,6 +633,7 @@ class AudioInferencePipeline {
       }
     }
 
+    _markMicReady();
     _stopRequested = false;
     _lastEmittedText = '';
     _loopCompleter = null;
@@ -618,6 +646,7 @@ class AudioInferencePipeline {
   Future<void> dispose() async {
     // M1 修复: 标记已释放，防止后续访问 StreamController
     _isDisposed = true;
+    _markMicReady();
     if (isCloud) await cancel();
 
     // 1. 如果正在运行或正在停止，先确保停止
@@ -703,6 +732,7 @@ class AudioInferencePipeline {
     // Story 2-6: VAD 自动停止时的清理逻辑
     // 注意: 不再调用 _asrEngine.reset() —— VAD 端点路径的 _handleEndpoint()
     // 已通过 finalizeUtterance() 重建了流，此时 stream 是全新的，无需 reset。
+    _markMicReady(); // 循环退出 (含设备丢失/VAD 停止) 时释放等待者
     if (_vadTriggeredStop && _state == PipelineState.running) {
       await _audioCapture.stop();
       _stopRequested = false;
@@ -754,6 +784,12 @@ class AudioInferencePipeline {
     }
 
     if (samplesRead > 0) {
+      // 麦克风预热门控：未稳定的块不送入引擎
+      if (!_micReadyCompleter.isCompleted &&
+          !_passWarmupGate(buffer, samplesRead)) {
+        return;
+      }
+
       // 同一指针传给 ASREngine (零拷贝)
       _asrEngine.acceptWaveform(AudioConfig.sampleRate, buffer, samplesRead);
 
@@ -797,6 +833,54 @@ class AudioInferencePipeline {
         await _handleEndpoint();
       }
     }
+  }
+
+  /// 预热门控判定。返回 true 表示该块可送入引擎。
+  ///
+  /// 首块即稳定 (麦克风未挂起) 时立即就绪；一旦见过削顶/大直流块，
+  /// 需连续 [_kWarmupStableChunks] 个稳定块才就绪，避免瞬态正负翻转的
+  /// 过渡块被误判为稳定。超时兜底，防止持续削顶的设备卡在预热态。
+  bool _passWarmupGate(Pointer<Float> buffer, int count) {
+    var maxAbs = 0.0;
+    var sum = 0.0;
+    for (var i = 0; i < count; i++) {
+      final v = buffer[i];
+      sum += v;
+      final a = v < 0 ? -v : v;
+      if (a > maxAbs) maxAbs = a;
+    }
+    final mean = sum / count;
+    final stable = maxAbs < _kWarmupSaturation &&
+        mean.abs() < _kWarmupMaxDc;
+
+    if (stable) {
+      _warmupStableChunks++;
+    } else {
+      _sawWarmupTransient = true;
+      _warmupStableChunks = 0;
+    }
+    final required = _sawWarmupTransient ? _kWarmupStableChunks : 1;
+    final elapsedMs = _warmupStartTime == null
+        ? 0
+        : DateTime.now().difference(_warmupStartTime!).inMilliseconds;
+    final timedOut = elapsedMs >= _kWarmupTimeoutMs;
+
+    if (_warmupStableChunks >= required || timedOut) {
+      if (enableDebugLog || _sawWarmupTransient) {
+        // ignore: avoid_print
+        print('[Pipeline] 🎙️ 麦克风就绪: ${elapsedMs}ms'
+            '${_sawWarmupTransient ? " (检测到冷启动瞬态)" : ""}'
+            '${timedOut ? " (超时兜底)" : ""}');
+      }
+      _markMicReady();
+      return true;
+    }
+    // 已稳定但尚未满足连续块数的块照常送入，不丢有效语音
+    return stable;
+  }
+
+  void _markMicReady() {
+    if (!_micReadyCompleter.isCompleted) _micReadyCompleter.complete();
   }
 
   /// Story 3-7: 处理设备丢失事件

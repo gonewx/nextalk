@@ -13,6 +13,10 @@ enum CapsuleState {
   /// 视觉: 红点呼吸 + 波纹扩散 + 光标闪烁
   listening,
 
+  /// 麦克风预热中 - 录音流已打开，但麦克风刚从挂起恢复，输出尚不稳定
+  /// 视觉: 灰色呼吸点 (无波纹) + "麦克风准备中…"，稳定后渐变为 listening
+  warmingUp,
+
   /// 处理中 - VAD 触发，正在提交文本
   /// 视觉: 红点快速脉冲 + 文字变暗
   processing,
@@ -170,6 +174,9 @@ class CapsuleStateData {
 
   factory CapsuleStateData.listening({String text = ''}) =>
       CapsuleStateData(state: CapsuleState.listening, recognizedText: text);
+
+  factory CapsuleStateData.warmingUp() =>
+      const CapsuleStateData(state: CapsuleState.warmingUp);
 
   factory CapsuleStateData.processing({String text = ''}) =>
       CapsuleStateData(state: CapsuleState.processing, recognizedText: text);

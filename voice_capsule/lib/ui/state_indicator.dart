@@ -38,13 +38,17 @@ class StateIndicator extends StatelessWidget {
           // 波纹效果 (仅 listening 状态)
           if (stateData.state == CapsuleState.listening)
             RippleEffect(
+              key: const ValueKey('ripple'),
               color: CapsuleColors.accentRed,
               size: size,
               animate: true,
             ),
 
-          // 核心指示器
-          _buildCoreIndicator(),
+          // 核心指示器 (带 key: 波纹插入时保持呼吸点实例，预热→聆听不重启动画)
+          KeyedSubtree(
+            key: const ValueKey('core'),
+            child: _buildCoreIndicator(),
+          ),
         ],
       ),
     );
@@ -52,11 +56,21 @@ class StateIndicator extends StatelessWidget {
 
   Widget _buildCoreIndicator() {
     switch (stateData.state) {
+      // 预热 (灰) 与聆听 (红) 共用同一呼吸点，颜色渐变过渡
+      case CapsuleState.warmingUp:
       case CapsuleState.listening:
-        return BreathingDot(
-          color: CapsuleColors.accentRed,
-          size: size,
-          animate: true,
+        final target = stateData.state == CapsuleState.listening
+            ? CapsuleColors.accentRed
+            : CapsuleColors.disabled;
+        return TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: target),
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+          builder: (context, color, _) => BreathingDot(
+            color: color ?? target,
+            size: size,
+            animate: true,
+          ),
         );
 
       case CapsuleState.processing:

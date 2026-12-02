@@ -1,0 +1,112 @@
+import 'dart:ffi';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/audio_inference_pipeline.dart';
+import '../audio_inference_pipeline_test.dart'
+    show MockAudioCapture, MockASREngine, MockModelManager;
+
+/// 一个 100ms 块的形状：直流偏移 + 正弦交流分量，结果按硬件满量程削顶
+typedef Chunk = ({double dc, double ac});
+
+/// 按脚本逐块输出音频，脚本用完后输出安静的稳定音频
+class ScriptedCapture extends MockAudioCapture {
+  ScriptedCapture(this.script);
+  final List<Chunk> script;
+  int index = 0;
+
+  @override
+  Future<int> readAsync(Pointer<Float> buffer, int samples) async {
+    final c = index < script.length ? script[index] : (dc: 0.0, ac: 0.005);
+    index++;
+    for (var i = 0; i < samples; i++) {
+      final v = c.dc + c.ac * ((i % 32) < 16 ? 1 : -1);
+      buffer[i] = v.clamp(-1.075, 1.075);
+    }
+    return samples;
+  }
+}
+
+class RecordingEngine extends MockASREngine {
+  final List<double> chunkMaxAbs = [];
+  @override
+  void acceptWaveform(int rate, Pointer<Float> samples, int n) {
+    var m = 0.0;
+    for (var i = 0; i < n; i++) {
+      final a = samples[i].abs();
+      if (a > m) m = a;
+    }
+    chunkMaxAbs.add(m);
+  }
+}
+
+/// 实测板载声卡空闲 3 分钟后的冷启动形状 (每 100ms)：
+/// 正向饱和 → 正负翻转过渡 → 负向饱和 → 直流衰减
+const List<Chunk> coldStart = [
+  (dc: 1.075, ac: 0.0),
+  (dc: 1.075, ac: 0.0),
+  (dc: -0.268, ac: 0.41), // 过渡块：未削顶，但不能据此判为就绪
+  (dc: -1.075, ac: 0.0),
+  (dc: -1.075, ac: 0.0),
+  (dc: -1.075, ac: 0.0),
+  (dc: -1.075, ac: 0.0),
+  (dc: -0.914, ac: 0.1), // 仍削顶
+  (dc: -0.547, ac: 0.05),
+  (dc: -0.396, ac: 0.03),
+  (dc: -0.25, ac: 0.02),
+];
+
+AudioInferencePipeline build(ScriptedCapture c, RecordingEngine e) =>
+    AudioInferencePipeline(
+        audioCapture: c, asrEngine: e, modelManager: MockModelManager());
+
+void main() {
+  test('麦克风未挂起：首块稳定即就绪', () async {
+    final capture = ScriptedCapture(const []);
+    final engine = RecordingEngine();
+    final pipeline = build(capture, engine);
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    await pipeline.micReady.timeout(const Duration(milliseconds: 300));
+    expect(pipeline.isMicReady, true);
+    expect(engine.chunkMaxAbs, isNotEmpty);
+    await pipeline.stop();
+  });
+
+  test('冷启动瞬态期间不就绪，饱和块不送入引擎，稳定后就绪', () async {
+    final capture = ScriptedCapture(coldStart);
+    final engine = RecordingEngine();
+    final pipeline = build(capture, engine);
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    expect(pipeline.isMicReady, false);
+    await pipeline.micReady.timeout(const Duration(seconds: 3));
+    // 第 9、10 块 (下标 8、9) 是首次连续两个稳定块
+    expect(capture.index, inInclusiveRange(10, 11));
+    await pipeline.stop();
+    expect(engine.chunkMaxAbs, isNotEmpty);
+    expect(engine.chunkMaxAbs.every((m) => m < 0.98), true,
+        reason: '削顶块不应送入引擎');
+  });
+
+  test('持续削顶的设备超时兜底就绪，不卡在预热态', () async {
+    final capture =
+        ScriptedCapture(List.filled(100, (dc: 1.075, ac: 0.0)));
+    final engine = RecordingEngine();
+    final pipeline = build(capture, engine);
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    await pipeline.micReady.timeout(const Duration(seconds: 3));
+    expect(pipeline.isMicReady, true);
+    await pipeline.stop();
+  });
+
+  test('预热期间停止也会释放 micReady 等待者', () async {
+    final capture =
+        ScriptedCapture(List.filled(100, (dc: 1.075, ac: 0.0)));
+    final pipeline = build(capture, RecordingEngine());
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    expect(pipeline.isMicReady, false);
+    await pipeline.stop();
+    await pipeline.micReady.timeout(const Duration(milliseconds: 100));
+  });
+}

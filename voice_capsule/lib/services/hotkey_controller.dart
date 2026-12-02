@@ -419,8 +419,9 @@ class HotkeyController {
     _submitCancelled = false;
     _lastPreviewText = '';
 
-    // 1. 先更新 UI 状态为聆听中 (确保呼吸灯渲染就绪)
-    _updateState(CapsuleStateData.listening());
+    // 1. 先显示"麦克风准备中"：麦克风从挂起恢复的前 ~1s 输出不可用，
+    //    等流水线确认稳定后再切到"正在聆听"，引导用户在可用时开口
+    _updateState(CapsuleStateData.warmingUp());
 
     // 2. 显示窗口 (AC1: 瞬间出现)
     await WindowService.instance.show();
@@ -449,8 +450,22 @@ class HotkeyController {
     // 录音期间允许 Esc 取消 (由 Fcitx5 插件 / GNOME 扩展代为捕获)
     CancelKeyService.instance.arm();
 
+    // 麦克风稳定后切到"正在聆听" (不阻塞; 热麦克风时通常已就绪)
+    _switchToListeningWhenMicReady(_submissionId);
+
     // ignore: avoid_print
     print('[HotkeyController] 🎤 开始录音');
+  }
+
+  Future<void> _switchToListeningWhenMicReady(int submissionId) async {
+    await _pipeline!.micReady;
+    // 期间已停止/取消/开启了新一次录音，或已有识别文本 (已切到聆听态) 则不处理
+    if (_state != HotkeyState.recording ||
+        submissionId != _submissionId ||
+        _lastPreviewText.isNotEmpty) {
+      return;
+    }
+    _updateState(CapsuleStateData.listening());
   }
 
   /// 停止录音并提交 (Recording -> Submitting -> Idle)

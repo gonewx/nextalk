@@ -49,6 +49,8 @@ class CapsuleWidget extends StatelessWidget {
     final isProcessing = effectiveState.state == CapsuleState.processing;
     final isError = effectiveState.state == CapsuleState.error;
     final showCursor = effectiveState.state == CapsuleState.listening;
+    final isRecording =
+        showCursor || effectiveState.state == CapsuleState.warmingUp;
 
     // SCP-002: 胶囊内显示识别的文字（剪贴板模式时提示在胶囊外显示）
     final String displayText;
@@ -111,7 +113,7 @@ class CapsuleWidget extends StatelessWidget {
                   isProcessing: isProcessing,
                   isError: isError,
                   // 聆听中提示可按 Esc 取消本次输入
-                  trailingHint: showCursor
+                  trailingHint: isRecording
                       ? LanguageService.instance.tr('esc_cancel_hint')
                       : null,
                 ),

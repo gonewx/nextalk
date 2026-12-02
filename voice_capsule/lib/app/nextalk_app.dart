@@ -316,12 +316,15 @@ class _NextalkAppState extends State<NextalkApp> {
 
         // 状态相关的显示逻辑由 CapsuleWidget 统一处理
         // NextalkApp 只负责传递状态和控制 showHint
-        final showHint = state.state == CapsuleState.listening &&
+        final showHint = (state.state == CapsuleState.listening ||
+                state.state == CapsuleState.warmingUp) &&
             state.recognizedText.isEmpty;
 
         // Story 3-8: 错误状态的提示文字 (国际化)
         final hintText = state.state == CapsuleState.error
             ? state.displayMessage
+            : state.state == CapsuleState.warmingUp
+                ? LanguageService.instance.tr('mic_warming_up')
             : SettingsService.instance.actualEngineType == EngineType.deepseek
                 ? (LanguageService.instance.isZh
                     ? '正在录音（最长 120 秒）'
