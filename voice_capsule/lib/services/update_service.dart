@@ -46,6 +46,21 @@ class UpdateTarget {
   const UpdateTarget(this.extension, this.arch, this.installer);
   final String extension, arch, installer;
 
+  /// Release 资产文件名，与 scripts/build-pkg.sh 的产物命名保持一致。
+  RegExp assetPattern(String version) {
+    final v = RegExp.escape(version);
+    return switch (extension) {
+      'deb' => RegExp('^nextalk_$v-[0-9]+_$arch\\.deb\$'),
+      'pkg.tar.zst' => RegExp('^nextalk-$v-[0-9]+-$arch\\.pkg\\.tar\\.zst\$'),
+      _ => RegExp('^nextalk-$v-[0-9]+\\.$arch\\.rpm\$'),
+    };
+  }
+
+  /// 传给 pkexec 的固定参数，不经过 shell。
+  List<String> installCommand(String path) => extension == 'pkg.tar.zst'
+      ? [installer, '-U', '--noconfirm', path]
+      : [installer, 'install', '-y', path];
+
   static Future<UpdateTarget?> detect() async {
     if (!Platform.isLinux) return null;
     final machine =
@@ -64,6 +79,14 @@ class UpdateTarget {
     if (ids.intersection({'fedora', 'rhel', 'centos'}).isNotEmpty &&
         await File('/usr/bin/dnf').exists()) {
       return const UpdateTarget('rpm', 'x86_64', '/usr/bin/dnf');
+    }
+    if (ids.contains('arch') && await File('/usr/bin/pacman').exists()) {
+      // 仅升级发布页安装的 nextalk 包；第三方重新打包的版本交给其自身渠道升级。
+      final owner = await Process.run(
+          '/usr/bin/pacman', ['-Qqo', '/opt/nextalk/nextalk']);
+      if (owner.exitCode == 0 && owner.stdout.toString().trim() == 'nextalk') {
+        return const UpdateTarget('pkg.tar.zst', 'x86_64', '/usr/bin/pacman');
+      }
     }
     return null;
   }
@@ -95,11 +118,7 @@ class UpdateRelease {
     final plain = version.replaceFirst(RegExp(r'^v'), '');
     Map<String, dynamic>? asset;
     if (target != null) {
-      final pattern = target.extension == 'deb'
-          ? RegExp(
-              '^nextalk_${RegExp.escape(plain)}-[0-9]+_${target.arch}\\.deb\$')
-          : RegExp(
-              '^nextalk-${RegExp.escape(plain)}-[0-9]+\\.${target.arch}\\.rpm\$');
+      final pattern = target.assetPattern(plain);
       for (final entry in (json['assets'] as List? ?? [])) {
         if (entry is Map<String, dynamic> &&
             entry['name'] is String &&
@@ -316,8 +335,8 @@ class UpdateService extends ChangeNotifier {
       phase = UpdatePhase.installing;
       _emit();
       // 不运行 shell，不接受远端命令；系统认证由 polkit 处理。
-      final result = await _run(
-          '/usr/bin/pkexec', [target.installer, 'install', '-y', package.path]);
+      final result =
+          await _run('/usr/bin/pkexec', target.installCommand(package.path));
       if (result.exitCode != 0) {
         error = result.exitCode == 126 || result.exitCode == 127
             ? 'authorization'

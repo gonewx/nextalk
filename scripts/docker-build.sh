@@ -37,7 +37,8 @@ show_help() {
     echo "打包选项:"
     echo "  --deb             编译并打包 DEB 包"
     echo "  --rpm             编译并打包 RPM 包"
-    echo "  --package         编译并打包所有格式 (DEB + RPM)"
+    echo "  --arch            编译并打包 Arch 包 (在宿主机调用 archlinux 容器运行 makepkg)"
+    echo "  --package         编译并打包所有格式 (DEB + RPM + Arch)"
     echo ""
     echo "其他:"
     echo "  -h, --help        显示此帮助信息"
@@ -58,6 +59,7 @@ WITH_PROXY=false
 CLEAN_BUILD=false
 PACKAGE_DEB=false
 PACKAGE_RPM=false
+PACKAGE_ARCH=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -89,9 +91,14 @@ while [[ $# -gt 0 ]]; do
             PACKAGE_RPM=true
             shift
             ;;
+        --arch)
+            PACKAGE_ARCH=true
+            shift
+            ;;
         --package)
             PACKAGE_DEB=true
             PACKAGE_RPM=true
+            PACKAGE_ARCH=true
             shift
             ;;
         -h|--help)
@@ -261,6 +268,20 @@ package_rpm() {
     fi
 }
 
+# 打包 Arch：makepkg 需要 Arch 环境，u22 builder 内无 docker，因此在宿主机执行
+# (宿主机需要 imagemagick 用于生成图标)
+package_arch() {
+    echo -e "${YELLOW}正在打包 Arch...${NC}"
+
+    if "$PROJECT_DIR/scripts/build-pkg.sh" --arch --skip-build; then
+        echo -e "${GREEN}Arch 打包成功${NC}"
+        echo "  产物路径: dist/"
+    else
+        echo -e "${RED}Arch 打包失败${NC}"
+        exit 1
+    fi
+}
+
 # 主流程
 main() {
     echo "========================================"
@@ -272,7 +293,7 @@ main() {
     build_image
 
     # 如果指定了打包选项，需要先编译全部组件
-    if $PACKAGE_DEB || $PACKAGE_RPM; then
+    if $PACKAGE_DEB || $PACKAGE_RPM || $PACKAGE_ARCH; then
         build_flutter
         build_plugin
 
@@ -282,6 +303,9 @@ main() {
         fi
         if $PACKAGE_RPM; then
             package_rpm
+        fi
+        if $PACKAGE_ARCH; then
+            package_arch
         fi
     else
         # 执行编译
@@ -300,7 +324,7 @@ main() {
     echo -e "${GREEN}完成!${NC}"
     echo "========================================"
 
-    if $PACKAGE_DEB || $PACKAGE_RPM; then
+    if $PACKAGE_DEB || $PACKAGE_RPM || $PACKAGE_ARCH; then
         echo "发布包: dist/"
     else
         if ! $PLUGIN_ONLY; then

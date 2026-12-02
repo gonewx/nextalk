@@ -55,7 +55,7 @@ update_version_file() {
     sed -i "s/^app_version:.*/app_version: \"$new_version\"/" "$VERSION_FILE"
 }
 
-# 同步 README 安装命令中的包版本号（nextalk_X.Y.Z-N_amd64.deb / nextalk-X.Y.Z-N.x86_64.rpm）
+# 同步 README 安装命令中的包版本号（nextalk_X.Y.Z-N_amd64.deb / nextalk-X.Y.Z-N.x86_64.rpm / nextalk-X.Y.Z-N-x86_64.pkg.tar.zst）
 update_readme_versions() {
     local new_version=$1
     local build
@@ -67,6 +67,7 @@ update_readme_versions() {
         sed -i -E \
             -e "s/nextalk_[0-9]+\.[0-9]+\.[0-9]+-[0-9]+_amd64\.deb/nextalk_${new_version}-${build}_amd64.deb/g" \
             -e "s/nextalk-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.x86_64\.rpm/nextalk-${new_version}-${build}.x86_64.rpm/g" \
+            -e "s/nextalk-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-x86_64\.pkg\.tar\.zst/nextalk-${new_version}-${build}-x86_64.pkg.tar.zst/g" \
             "$readme"
     done
 }

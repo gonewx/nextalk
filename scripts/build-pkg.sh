@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# build-pkg.sh - Nextalk Package Builder (DEB & RPM)
+# build-pkg.sh - Nextalk Package Builder (DEB, RPM & Arch)
 # Version: 0.2.0
 #
-# Unified script for building DEB and RPM packages
+# Unified script for building DEB, RPM and Arch Linux packages
 #
 set -euo pipefail
 
@@ -67,6 +67,7 @@ Usage: $(basename "$0") [OPTIONS] [FORMAT]
 Format:
   --deb         Build DEB package (Debian/Ubuntu)
   --rpm         Build RPM package (Fedora/CentOS/RHEL)
+  --arch        Build Arch Linux package (makepkg, or archlinux Docker image)
   --all         Build all package formats
 
 Options:
@@ -79,12 +80,14 @@ Options:
 Examples:
   $(basename "$0") --deb           # Build DEB package only
   $(basename "$0") --rpm           # Build RPM package only
-  $(basename "$0") --all           # Build both DEB and RPM
+  $(basename "$0") --arch          # Build Arch package only
+  $(basename "$0") --all           # Build DEB, RPM and Arch
   $(basename "$0") --all --rebuild # Force rebuild everything
 
 Output:
   dist/nextalk_<version>_amd64.deb
   dist/nextalk-<version>-1.<arch>.rpm
+  dist/nextalk-<version>-1-x86_64.pkg.tar.zst
 
 EOF
 }
@@ -162,6 +165,29 @@ check_rpm_dependencies() {
     fi
 
     success "RPM dependencies satisfied"
+    return 0
+}
+
+# Arch 包优先用本机 makepkg (Arch 主机)，否则在 archlinux:base-devel 容器中运行
+ARCH_BUILDER_IMAGE="${ARCH_BUILDER_IMAGE:-archlinux:base-devel}"
+ARCH_MAKEPKG_MODE=""
+
+check_arch_dependencies() {
+    info "Checking Arch build dependencies..."
+
+    if command -v makepkg &>/dev/null && [[ -f /etc/arch-release ]]; then
+        ARCH_MAKEPKG_MODE="native"
+        success "makepkg found"
+    elif command -v docker &>/dev/null && docker info &>/dev/null; then
+        ARCH_MAKEPKG_MODE="docker"
+        success "docker found (makepkg runs in $ARCH_BUILDER_IMAGE)"
+    else
+        error "Neither makepkg (Arch host) nor a usable docker found."
+        echo -e "  ${YELLOW}Install docker, or run on Arch Linux with base-devel installed${NC}"
+        return 1
+    fi
+
+    success "Arch dependencies satisfied"
     return 0
 }
 
@@ -487,6 +513,71 @@ build_rpm() {
 }
 
 # ==============================================================================
+# Arch Package Building
+# ==============================================================================
+build_arch() {
+    header "Building Arch package..."
+
+    local arch_dir="$BUILD_DIR/arch"
+    local arch_staging="$arch_dir/staging"
+    rm -rf "$arch_dir"
+    mkdir -p "$arch_staging" "$arch_dir/out"
+
+    # Arch 的 fcitx5 插件目录为 /usr/lib/fcitx5
+    assemble_common "$arch_staging" "/usr/lib"
+
+    # /usr/bin 软链作为包文件由 pacman 跟踪 (DEB/RPM 在安装脚本中创建)
+    mkdir -p "$arch_staging/usr/bin"
+    ln -s /opt/nextalk/nextalk "$arch_staging/usr/bin/nextalk"
+    ln -s /opt/nextalk/nextalk-toggle "$arch_staging/usr/bin/nextalk-toggle"
+
+    # 归一化权限：本地 umask 002 会产生 775 目录，pacman -Qkk 会报与系统目录不一致
+    chmod -R u=rwX,go=rX "$arch_staging"
+
+    # Split version: 0.1.0-1 -> pkgver=0.1.0, pkgrel=1
+    local pkgver="${PACKAGE_VERSION%%-*}"
+    local pkgrel="${PACKAGE_VERSION##*-}"
+
+    sed -e "s/{{PKGVER}}/${pkgver}/g" \
+        -e "s/{{PKGREL}}/${pkgrel}/g" \
+        "$PACKAGING_DIR/arch/PKGBUILD.template" > "$arch_dir/PKGBUILD"
+    cp "$PACKAGING_DIR/arch/nextalk.install" "$arch_dir/"
+
+    success "PKGBUILD generated"
+
+    info "Running makepkg ($ARCH_MAKEPKG_MODE)..."
+    # -d: 依赖在构建环境中不需要 (仅打包预编译文件)
+    if [[ "$ARCH_MAKEPKG_MODE" == "native" ]]; then
+        if ! (cd "$arch_dir" && PKGDEST="$arch_dir/out" makepkg -d -f --noconfirm) 2>&1; then
+            error "makepkg failed"
+            return 1
+        fi
+    else
+        # makepkg 拒绝以 root 运行，使用当前用户 uid 运行容器
+        if ! docker run --rm \
+                -v "$arch_dir:/build" -w /build \
+                --user "$(id -u):$(id -g)" \
+                -e HOME=/tmp -e PKGDEST=/build/out \
+                "$ARCH_BUILDER_IMAGE" makepkg -d -f --noconfirm 2>&1; then
+            error "makepkg (docker) failed"
+            return 1
+        fi
+    fi
+
+    local pkg_name="nextalk-${pkgver}-${pkgrel}-x86_64.pkg.tar.zst"
+    if [[ ! -f "$arch_dir/out/$pkg_name" ]]; then
+        error "Arch package not found after build: $pkg_name"
+        return 1
+    fi
+
+    mkdir -p "$OUTPUT_DIR"
+    rm -f "$OUTPUT_DIR"/nextalk-*.pkg.tar.zst 2>/dev/null || true
+    cp "$arch_dir/out/$pkg_name" "$OUTPUT_DIR/"
+    success "Arch package created: $OUTPUT_DIR/$pkg_name"
+    echo "  Size: $(du -h "$OUTPUT_DIR/$pkg_name" | cut -f1)"
+}
+
+# ==============================================================================
 # Clean Function
 # ==============================================================================
 clean_build() {
@@ -519,6 +610,13 @@ show_summary() {
         echo "  Install: sudo rpm -i $rpm_file"
     fi
 
+    local arch_file
+    arch_file=$(find "$OUTPUT_DIR" -name "nextalk-*.pkg.tar.zst" -type f 2>/dev/null | head -1)
+    if [[ -n "$arch_file" ]]; then
+        echo -e "Arch: ${CYAN}$(basename "$arch_file")${NC}"
+        echo "  Install: sudo pacman -U $arch_file"
+    fi
+
     echo ""
 }
 
@@ -530,6 +628,7 @@ main() {
     local do_skip_build=false
     local build_deb_flag=false
     local build_rpm_flag=false
+    local build_arch_flag=false
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -542,9 +641,14 @@ main() {
                 build_rpm_flag=true
                 shift
                 ;;
+            --arch)
+                build_arch_flag=true
+                shift
+                ;;
             --all)
                 build_deb_flag=true
                 build_rpm_flag=true
+                build_arch_flag=true
                 shift
                 ;;
             --clean)
@@ -576,7 +680,7 @@ main() {
     done
 
     # Default to --deb if no format specified
-    if [[ "$build_deb_flag" == "false" ]] && [[ "$build_rpm_flag" == "false" ]]; then
+    if [[ "$build_deb_flag" == "false" ]] && [[ "$build_rpm_flag" == "false" ]] && [[ "$build_arch_flag" == "false" ]]; then
         build_deb_flag=true
     fi
 
@@ -612,8 +716,16 @@ main() {
         echo ""
     fi
 
+    if [[ "$build_arch_flag" == "true" ]]; then
+        if ! check_arch_dependencies; then
+            build_arch_flag=false
+            warn "Skipping Arch build due to missing dependencies"
+        fi
+        echo ""
+    fi
+
     # Exit if no builds are possible
-    if [[ "$build_deb_flag" == "false" ]] && [[ "$build_rpm_flag" == "false" ]]; then
+    if [[ "$build_deb_flag" == "false" ]] && [[ "$build_rpm_flag" == "false" ]] && [[ "$build_arch_flag" == "false" ]]; then
         error "No packages can be built. Please install required dependencies."
         exit 1
     fi
@@ -664,6 +776,11 @@ main() {
 
     if [[ "$build_rpm_flag" == "true" ]]; then
         build_rpm
+        echo ""
+    fi
+
+    if [[ "$build_arch_flag" == "true" ]]; then
+        build_arch
         echo ""
     fi
 

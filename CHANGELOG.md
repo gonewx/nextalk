@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.6.0（2026-12-02）
+
+### 新增
+
+- 支持 Arch Linux 及其衍生发行版（Manjaro、EndeavourOS 等）：发布页新增 `nextalk-<版本>-1-x86_64.pkg.tar.zst`，使用 `sudo pacman -U` 安装，pacman 自动安装依赖。
+- 应用内自动升级支持 Arch 系：下载并校验后通过 `pkexec pacman -U` 安装（需安装 polkit）。
+- 打包脚本新增 `build-pkg.sh --arch`（非 Arch 主机自动在 archlinux 容器中运行 makepkg），CI 发版时一并构建并上传 Arch 包。
+
+### 验证
+
+- 在干净的 Arch 容器中安装、升级、卸载通过，`pacman -Qkk` 无异常；v0.5.1 正式版二进制在 Arch 上无缺失库，fcitx5 5.1.24 可正常加载插件。
+- 安装、升级、卸载时会以原用户会话环境重启 fcitx5。
+- 尚未在真实 Arch 桌面上完整验证录音、托盘和上屏，欢迎反馈。
+
+[下载 v0.6.0](https://github.com/gonewx/nextalk/releases/tag/v0.6.0) · [完整变更](https://github.com/gonewx/nextalk/compare/v0.5.1...v0.6.0)
+
 ## v0.5.1（2026-12-01）
 
 ### 修复

@@ -137,7 +137,7 @@ Binaries compiled on newer systems (Ubuntu 24.04, Fedora 40+) depend on newer GL
 
 ---
 
-## 3. Packaging (DEB / RPM)
+## 3. Packaging (DEB / RPM / Arch)
 
 `scripts/build-pkg.sh` turns build artifacts into system installation packages.
 
@@ -146,13 +146,14 @@ Binaries compiled on newer systems (Ubuntu 24.04, Fedora 40+) depend on newer GL
 ```bash
 ./scripts/build-pkg.sh --deb           # DEB only (Debian/Ubuntu)
 ./scripts/build-pkg.sh --rpm           # RPM only (Fedora/CentOS/RHEL)
-./scripts/build-pkg.sh --all           # both
+./scripts/build-pkg.sh --arch          # Arch only (makepkg; uses the archlinux:base-devel container on non-Arch hosts)
+./scripts/build-pkg.sh --all           # all three
 ./scripts/build-pkg.sh --all --rebuild # force rebuild, then package
 ```
 
 | Option | Description |
 |--------|-------------|
-| `--deb` / `--rpm` / `--all` | target package format |
+| `--deb` / `--rpm` / `--arch` / `--all` | target package format |
 | `--clean` | clean the staging directory and exit |
 | `--rebuild` | ignore existing artifacts and force a rebuild |
 | `--skip-build` | **skip building**, package existing artifacts directly (used by CI and the "Docker build + local package" combo) |
@@ -162,6 +163,7 @@ Artifacts land in `dist/`:
 ```
 dist/nextalk_0.2.8-1_amd64.deb
 dist/nextalk-0.2.8-1.x86_64.rpm
+dist/nextalk-0.2.8-1-x86_64.pkg.tar.zst
 ```
 
 ### Packaging Templates
@@ -175,8 +177,11 @@ packaging/
 │   ├── postinst           # post-install script (restarts Fcitx5 to load the plugin)
 │   ├── prerm              # pre-removal script
 │   └── nextalk.desktop    # desktop entry
-└── rpm/
-    └── nextalk.spec.template
+├── rpm/
+│   └── nextalk.spec.template
+└── arch/
+    ├── PKGBUILD.template  # release-page Arch package (wraps prebuilt artifacts)
+    └── nextalk.install    # pacman install hooks
 ```
 
 Edit these templates — not the script — when changing dependencies, the description, or install hooks.
@@ -302,8 +307,8 @@ flowchart TD
     L2 --> L3[in container: sync-version<br/>+ flutter build + cmake/make plugin]
     L3 --> L4[install packaging deps<br/>dpkg-dev rpm imagemagick]
     L4 --> L5[Extract version<br/>pubspec version + → -]
-    L5 --> L6["build-pkg.sh --deb --skip-build<br/>build-pkg.sh --rpm --skip-build"]
-    L6 --> L7[upload artifacts<br/>deb / rpm, 30-day retention]
+    L5 --> L6["build-pkg.sh --deb/--rpm/--arch --skip-build"]
+    L6 --> L7[upload artifacts<br/>deb / rpm / pkg.tar.zst, 30-day retention]
     L7 --> L8["create GitHub Release<br/>generate_release_notes: true"]
 ```
 
@@ -333,8 +338,8 @@ Before shipping a version, confirm each item:
 - [ ] Working tree is clean (`git status` shows nothing left over)
 - [ ] Run `./scripts/release.sh <patch|minor|major> "notes"`
 - [ ] Watch `release.yml` pass in [GitHub Actions](https://github.com/gonewx/nextalk/actions)
-- [ ] Check the DEB/RPM artifacts and auto-generated release notes on the Release page
-- [ ] Verify installation on a clean target distro: `sudo dpkg -i` / `sudo rpm -i`
+- [ ] Check the DEB/RPM/Arch artifacts and auto-generated release notes on the Release page
+- [ ] Verify installation on a clean target distro: `sudo dpkg -i` / `sudo rpm -i` / `sudo pacman -U`
 
 ---
 

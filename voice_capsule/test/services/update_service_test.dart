@@ -11,10 +11,15 @@ import 'package:voice_capsule/services/update_service.dart';
 
 const deb = UpdateTarget('deb', 'amd64', '/usr/bin/apt-get');
 const rpm = UpdateTarget('rpm', 'x86_64', '/usr/bin/dnf');
+const arch = UpdateTarget('pkg.tar.zst', 'x86_64', '/usr/bin/pacman');
 final bytes = utf8.encode('verified test package');
-Map<String, dynamic> releaseJson({bool rpmPackage = false}) {
-  final name =
-      rpmPackage ? 'nextalk-0.5.0-1.x86_64.rpm' : 'nextalk_0.5.0-1_amd64.deb';
+Map<String, dynamic> releaseJson(
+    {bool rpmPackage = false, bool archPackage = false}) {
+  final name = archPackage
+      ? 'nextalk-0.5.0-1-x86_64.pkg.tar.zst'
+      : rpmPackage
+          ? 'nextalk-0.5.0-1.x86_64.rpm'
+          : 'nextalk_0.5.0-1_amd64.deb';
   return {
     'tag_name': 'v0.5.0',
     'draft': false,
@@ -79,6 +84,29 @@ void main() {
         UpdateRelease.parse(releaseJson(), '0.4.1', rpm)!.canInstall, isFalse);
     expect(
         UpdateRelease.parse(releaseJson(), '0.4.1', null)!.canInstall, isFalse);
+  });
+  test('Arch 包精确匹配版本和架构，使用 pacman -U', () {
+    expect(
+        UpdateRelease.parse(releaseJson(archPackage: true), '0.4.1', arch)!
+            .canInstall,
+        isTrue);
+    expect(
+        UpdateRelease.parse(releaseJson(rpmPackage: true), '0.4.1', arch)!
+            .canInstall,
+        isFalse);
+    expect(
+        UpdateRelease.parse(releaseJson(archPackage: true), '0.4.1', rpm)!
+            .canInstall,
+        isFalse);
+    expect(
+        arch
+            .assetPattern('0.5.0')
+            .hasMatch('nextalk-0.5.0-1-x86_64.pkg.tar.zst.sig'),
+        isFalse);
+    expect(arch.installCommand('/tmp/p.pkg.tar.zst'),
+        ['/usr/bin/pacman', '-U', '--noconfirm', '/tmp/p.pkg.tar.zst']);
+    expect(rpm.installCommand('/tmp/p.rpm'),
+        ['/usr/bin/dnf', 'install', '-y', '/tmp/p.rpm']);
   });
   test('拒绝草稿、预发布、相同版本和降级', () {
     for (final key in ['draft', 'prerelease']) {

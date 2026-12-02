@@ -1,0 +1,23 @@
+# Release 用 PKGBUILD：由 scripts/build-pkg.sh --arch 生成并调用 makepkg，
+# 将 u22 builder 产出的预编译文件 (staging/) 打成 nextalk-<ver>-<rel>-x86_64.pkg.tar.zst。
+pkgname=nextalk
+pkgver={{PKGVER}}
+pkgrel={{PKGREL}}
+pkgdesc="High-performance offline voice input for Linux (Fcitx5 / GNOME)"
+arch=('x86_64')
+url="https://github.com/gonewx/nextalk"
+license=('LicenseRef-Proprietary')
+depends=('fcitx5' 'gtk3' 'glibc' 'libayatana-appindicator' 'libayatana-indicator' 'ayatana-ido'
+         'libpulse' 'libjack.so=0-64' 'python' 'tar' 'bzip2')
+optdepends=('pipewire-pulse: PulseAudio-compatible audio server (or pulseaudio)'
+            'pipewire-jack: preferred libjack.so provider on PipeWire desktops'
+            'gnome-shell-extension-appindicator: tray icon on GNOME'
+            'libnotify: desktop notifications'
+            'xdg-utils: open links from the tray menu'
+            'polkit: in-app updates via pkexec')
+options=('!strip' '!debug')
+install=nextalk.install
+
+package() {
+    cp -a "$startdir/staging/." "$pkgdir/"
+}

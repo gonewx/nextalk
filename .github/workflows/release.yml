@@ -1,5 +1,5 @@
 # 发布工作流
-# 打 tag 时构建 DEB/RPM 包并创建 GitHub Release
+# 打 tag 时构建 DEB/RPM/Arch 包并创建 GitHub Release
 
 name: Build and Release
 
@@ -101,6 +101,11 @@ jobs:
         run: |
           ./scripts/build-pkg.sh --rpm --skip-build
 
+      - name: Build Arch package
+        run: |
+          # makepkg 在 archlinux:base-devel 容器中运行
+          ./scripts/build-pkg.sh --arch --skip-build
+
       - name: List artifacts
         run: |
           echo "=== Build Artifacts ==="
@@ -120,6 +125,13 @@ jobs:
           path: dist/*.rpm
           retention-days: 30
 
+      - name: Upload Arch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextalk-arch
+          path: dist/*.pkg.tar.zst
+          retention-days: 30
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == 'true'
         uses: softprops/action-gh-release@v1
@@ -127,6 +139,7 @@ jobs:
           files: |
             dist/*.deb
             dist/*.rpm
+            dist/*.pkg.tar.zst
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref, '-alpha') || contains(github.ref, '-beta') || contains(github.ref, '-rc') }}

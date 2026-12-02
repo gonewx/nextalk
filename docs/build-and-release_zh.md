@@ -137,7 +137,7 @@ make build-addon      # 仅 Fcitx5 插件
 
 ---
 
-## 三、打包（DEB / RPM）
+## 三、打包（DEB / RPM / Arch）
 
 `scripts/build-pkg.sh` 负责把构建产物打成系统安装包。
 
@@ -146,13 +146,14 @@ make build-addon      # 仅 Fcitx5 插件
 ```bash
 ./scripts/build-pkg.sh --deb           # 仅 DEB (Debian/Ubuntu)
 ./scripts/build-pkg.sh --rpm           # 仅 RPM (Fedora/CentOS/RHEL)
-./scripts/build-pkg.sh --all           # 两种都打
+./scripts/build-pkg.sh --arch          # 仅 Arch (makepkg；非 Arch 主机自动使用 archlinux:base-devel 容器)
+./scripts/build-pkg.sh --all           # 三种都打
 ./scripts/build-pkg.sh --all --rebuild # 强制重新构建后打包
 ```
 
 | 选项 | 说明 |
 |------|------|
-| `--deb` / `--rpm` / `--all` | 目标包格式 |
+| `--deb` / `--rpm` / `--arch` / `--all` | 目标包格式 |
 | `--clean` | 清理暂存目录后退出 |
 | `--rebuild` | 忽略已有产物，强制重新构建 |
 | `--skip-build` | **跳过构建**，直接用现有产物打包（CI 与「Docker 构建 + 本地打包」组合用） |
@@ -162,6 +163,7 @@ make build-addon      # 仅 Fcitx5 插件
 ```
 dist/nextalk_0.2.8-1_amd64.deb
 dist/nextalk-0.2.8-1.x86_64.rpm
+dist/nextalk-0.2.8-1-x86_64.pkg.tar.zst
 ```
 
 ### 打包模板
@@ -175,8 +177,11 @@ packaging/
 │   ├── postinst           # 安装后脚本 (重启 Fcitx5 加载插件)
 │   ├── prerm              # 卸载前脚本
 │   └── nextalk.desktop    # 桌面入口
-└── rpm/
-    └── nextalk.spec.template
+├── rpm/
+│   └── nextalk.spec.template
+└── arch/
+    ├── PKGBUILD.template  # 发布页 Arch 包 (打包预编译产物)
+    └── nextalk.install    # pacman 安装钩子
 ```
 
 修改依赖、描述、安装钩子时改这些模板，而不是改脚本。
@@ -302,8 +307,8 @@ flowchart TD
     L2 --> L3[容器内: sync-version<br/>+ flutter build + cmake/make 插件]
     L3 --> L4[安装打包依赖<br/>dpkg-dev rpm imagemagick]
     L4 --> L5[Extract version<br/>pubspec 版本 + → -]
-    L5 --> L6["build-pkg.sh --deb --skip-build<br/>build-pkg.sh --rpm --skip-build"]
-    L6 --> L7[上传 artifacts<br/>deb / rpm 保留 30 天]
+    L5 --> L6["build-pkg.sh --deb/--rpm/--arch --skip-build"]
+    L6 --> L7[上传 artifacts<br/>deb / rpm / pkg.tar.zst 保留 30 天]
     L7 --> L8["创建 GitHub Release<br/>generate_release_notes: true"]
 ```
 
@@ -333,8 +338,8 @@ flowchart TD
 - [ ] 工作区干净（`git status` 无残留）
 - [ ] 运行 `./scripts/release.sh <patch|minor|major> "说明"`
 - [ ] 在 [GitHub Actions](https://github.com/gonewx/nextalk/actions) 观察 `release.yml` 跑通
-- [ ] 检查 Release 页的 DEB/RPM 产物与自动生成的 Release Notes
-- [ ] 在干净的目标发行版上验证安装：`sudo dpkg -i` / `sudo rpm -i`
+- [ ] 检查 Release 页的 DEB/RPM/Arch 产物与自动生成的 Release Notes
+- [ ] 在干净的目标发行版上验证安装：`sudo dpkg -i` / `sudo rpm -i` / `sudo pacman -U`
 
 ---
 
