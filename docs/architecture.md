@@ -406,6 +406,18 @@ The tray provides Models, Settings, Reconnect Fcitx5, About and Exit; left-click
 
 Settings uses a normal opaque focusable window; the capsule stays transparent and does not take focus. `FlutterWindowBackend` and the Linux runner's `nextalk/window` channel switch modes. The recording hotkey shows a notice while Settings is open. After closing it, users select their target input and trigger recording again; closing does not start recording or guarantee focus restoration. Language, audio input, hotkey information and advanced configuration are in Settings.
 
+### 4.6 Local LLM Polish and Translate (llama-server subprocess)
+
+Polish and translate run a local Qwen3.5 GGUF model in a bundled `llama-server` (llama.cpp) child process; nothing is loaded into the Flutter process.
+
+* **Subprocess**: `LlamaServerProcess` starts `llama-server` only when recording begins with the polish/translate key (or when such a key stops a recording started by the normal key). It exits after `polish.idle_exit_minutes` (default 10) of idleness and is stopped (SIGTERM, then SIGKILL after 2 s) when Nextalk exits. The binary is searched next to the app bundle (`lib/llama/`) or taken from `NEXTALK_LLAMA_SERVER`.
+* **Unix socket**: the server listens on `$XDG_RUNTIME_DIR/nextalk-llm.sock` (`/tmp/nextalk-llm-<uid>.sock` as fallback) via `--host`, and `PolishClient` speaks the OpenAI-compatible `/v1/chat/completions` API over it with `stream: true`, `temperature: 0` and `enable_thinking: false`. Partial results feed the capsule live.
+* **Orphan cleanup**: the child PID is written to `nextalk-llm.pid`. After a crash or `kill -9` of Nextalk, the next start checks that PID (verifying via `/proc/<pid>/cmdline` that it is a `llama-server`), terminates the leftover process and removes the stale socket.
+* **Flow**: the key that stops recording selects normal / polish / translate. Polish and translate go through `PolishService`: input passes the rule-based `TextPostProcessor` first, the model output is validated by `PolishOutputGuard` and post-processed again.
+* **Fallback policy**: any failure commits the original text, never nothing: model file missing (the download starts in the background), binary missing, process start failure, request error, timeout (`polish.timeout_seconds`, default 15), empty output, output clearly longer than the input, text longer than `polish.max_chars`, and user cancel (Esc or any Nextalk hotkey during polishing). The original of the last commit is kept in memory for the tray's "Copy last original". The normal key path has no new `await` or model call.
+* **Model**: Qwen3.5-2B Q4_K_M (default) or 0.8B, stored in `$XDG_DATA_HOME/nextalk/models/polish/`, downloaded with SHA-256 verification, or a custom `polish.model_path`.
+* **Auto punctuation** (streaming Zipformer only) is independent of this subprocess and uses the sherpa-onnx offline punctuation model in-process.
+
 ## 5. Infrastructure and Build System
 
 ### 5.1 Version Management (v2.1 New)

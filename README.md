@@ -103,6 +103,11 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 > The current hotkey mode (Portal / system) is shown in Settings.
 
+**Polish and translate hotkeys:** the polish and translate features (see [Polish & Translate](#polish--translate)) have their own hotkeys.
+
+- **Portal mode:** three shortcuts are registered together: normal `Super+Z`, polish `Super+Shift+Z`, and translate (unbound by default). Change them in your desktop's shortcut settings. Upgrading users see the one-time authorization dialog again.
+- **System mode:** bind `nextalk --toggle-polish` and `nextalk --toggle-translate`, or the lightweight scripts `nextalk-toggle.sh toggle-polish` / `nextalk-toggle.sh toggle-translate` (same approach as `nextalk-toggle`).
+
 ### Usage
 
 1. **Launch App** - Start Nextalk from app menu, or run `nextalk`
@@ -116,11 +121,30 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 > **First Run**: The app opens Models, where you can choose to download a local speech recognition model (default Qwen3-ASR ~840MB, needs 1.8GB+ free space; SenseVoice/Zipformer ~200MB). Extraction requires system `tar` and `bzip2`. Alternatively, configure DeepSeek without downloading a local model.
 
+### Polish & Translate
+
+A local LLM (Qwen3.5, run through a bundled `llama-server`) can tidy up what you said before it is typed. Everything stays offline.
+
+- **Polish:** removes filler words and repetitions, fixes punctuation and handles self-corrections ("three o'clock, no, four o'clock" becomes "four o'clock"), without rewriting or answering the text.
+- **Translate:** polishes first, then translates into the target language chosen in Settings (default English).
+- **Auto punctuation:** with the streaming Zipformer engine, punctuation is added automatically (toggle in Settings or `text.auto_punctuation`, ~62 MiB model downloaded on first use). The other engines already output punctuation.
+
+**How to use:** the key that **stops** the recording decides how the text is handled. Start with any key, then stop with the normal key (as-is), the polish key (polished) or the translate key (translated). While polishing, the capsule shows the original text with the result streaming in behind it.
+
+- Pressing **Esc while polishing** (or any Nextalk hotkey) commits the **original text** immediately. Esc while recording still discards the recording.
+- If anything goes wrong (model missing, timeout, empty or suspicious output), the original text is committed; nothing is lost.
+- The tray menu has **Copy last original**, which puts the original text of the last commit on the clipboard.
+- Self-correction handling is **best effort**: simple "X, no, Y" cases work; omitted-marker or multiple corrections in one sentence may be wrong.
+
+**Model and cost:** the polish model (Qwen3.5-2B, about 1.3 GB) downloads on first use or from Settings; the first polish press before it is ready commits the original and starts the download. A lighter 0.8B model (about 530 MB, faster, weaker) is selectable in Settings. `llama-server` only starts when you begin recording with the polish or translate key, and exits after 10 idle minutes. Expect roughly 1 to 3 seconds of waiting after you stop (about 1 s for a short sentence, 2.6 s for a 93-character paragraph on an idle desktop CPU with 8 threads; slower on a loaded machine). The normal key is unaffected. Tune the `polish:` section of `settings.yaml` (threads, timeout, idle exit, target language).
+
 ### Command Line Options
 
 | Option | Description |
 |--------|-------------|
 | `--toggle` | Toggle recording state (for system hotkey) |
+| `--toggle-polish` | Toggle recording; stopping polishes the text before typing |
+| `--toggle-translate` | Toggle recording; stopping polishes and translates the text |
 | `--cancel` | Cancel the current recording without typing (same as Esc) |
 | `audio` | Manage audio input device (interactive mode) |
 | `audio <number>` | Set audio device by index number directly |
@@ -142,6 +166,7 @@ The app supports system tray (on supported desktop environments), right-click me
 
 - **Models** — select a ready engine or configure/download it using its row button
 - **Settings** — UI language, audio input, hotkey information, Zipformer variant and advanced configuration
+- **Copy last original** — copy the original (unpolished) text of the last commit to the clipboard
 - **Reconnect Fcitx5** — reconnect the input-method channel
 - **About** — version and project URL
 - **Exit**
@@ -285,6 +310,8 @@ make run-release  # Release version
 ```
 
 Output in `dist/` directory.
+
+> Packages bundle `llama-server` (llama.cpp). Run `scripts/fetch-llama.sh` first to download it into `libs/llama/`; `build-pkg.sh` stops with an error if it is missing, and `docker-build.sh` runs it on the host automatically. Without a bundled `llama-server`, polish and translate are unavailable and the original text is committed.
 
 > 📦 For the full maintainer release flow, CI/CD automation, and version management, see the [Build and Release Guide](docs/build-and-release.md).
 

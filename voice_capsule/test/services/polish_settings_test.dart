@@ -45,7 +45,7 @@ void main() {
     expect(settings.translateTarget, 'English');
     expect(settings.polishThreads, defaultThreads);
     expect(settings.polishIdleExit, const Duration(minutes: 10));
-    expect(settings.polishTimeout, const Duration(seconds: 20));
+    expect(settings.polishTimeout, const Duration(seconds: 15));
     expect(settings.polishMaxChars, 500);
 
     await load('''polish:
@@ -79,7 +79,7 @@ void main() {
     expect(settings.translateTarget, 'English');
     expect(settings.polishThreads, defaultThreads);
     expect(settings.polishIdleExit, const Duration(minutes: 10));
-    expect(settings.polishTimeout, const Duration(seconds: 20));
+    expect(settings.polishTimeout, const Duration(seconds: 15));
     expect(settings.polishMaxChars, 500);
 
     await load('polish: invalid\n');

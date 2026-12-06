@@ -177,6 +177,25 @@ text:
   replacements:
     # "next talk": "Nextalk"
     # "派森": "Python"
+
+# 本地大模型润色/翻译 (llama-server 子进程，首次使用时下载约 1.3 GB 模型)
+# 润色快捷键: Super+Shift+Z (Portal) 或命令 nextalk-toggle.sh toggle-polish
+# 翻译快捷键: 默认不绑定，命令 nextalk-toggle.sh toggle-translate
+polish:
+  # 模型: 2b (默认，约 1.3 GB) | 0.8b (约 530 MB，更快但改口处理较弱)
+  model: 2b
+  # 翻译目标语言
+  translate_to: English
+  # 推理线程数 (默认取 CPU 核数的一半，范围 2-8；可设 1-64)
+  # threads: 4
+  # 空闲多少分钟后结束 llama-server (1-1440，默认 10)
+  # idle_exit_minutes: 10
+  # 单次润色/翻译的超时秒数 (3-120，默认 15)，超时则上屏原文
+  # timeout_seconds: 15
+  # 超过该字数不润色，直接上屏原文
+  # max_chars: 500
+  # 使用自定义 GGUF 模型文件 (设置后忽略 model)
+  # model_path: /path/to/model.gguf
 ''';
 
   /// English settings template
@@ -265,5 +284,24 @@ text:
   replacements:
     # "next talk": "Nextalk"
     # "get hub": "GitHub"
+
+# Local LLM polish/translate (llama-server subprocess; downloads a ~1.3 GB model on first use)
+# Polish hotkey: Super+Shift+Z (Portal) or command nextalk-toggle.sh toggle-polish
+# Translate hotkey: unbound by default, command nextalk-toggle.sh toggle-translate
+polish:
+  # Model: 2b (default, ~1.3 GB) | 0.8b (~530 MB, faster but weaker at self-corrections)
+  model: 2b
+  # Translation target language
+  translate_to: English
+  # Inference threads (default: half the CPU cores, 2-8; accepts 1-64)
+  # threads: 4
+  # Minutes of idleness before llama-server exits (1-1440, default 10)
+  # idle_exit_minutes: 10
+  # Timeout in seconds for one polish/translate request (3-120, default 15); on timeout the original text is committed
+  # timeout_seconds: 15
+  # Texts longer than this many characters are committed as-is without polishing
+  # max_chars: 500
+  # Use a custom GGUF model file (model is ignored when set)
+  # model_path: /path/to/model.gguf
 ''';
 }
