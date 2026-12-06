@@ -116,8 +116,11 @@ class HotkeyController {
   /// 最近一次上屏时的原文 (经过规则后处理，未经过润色)，只保存在内存中
   String? _lastOriginalText;
 
-  /// 润色回退为原文时回调 (用户取消除外)
+  /// 润色回退为原文时回调 (用户取消除外)；在本次上屏结束后调用，避免抢焦点
   void Function(PolishOutcome outcome)? onPolishFallback;
+
+  /// 待上屏结束后通知的润色回退结果
+  PolishOutcome? _pendingPolishFallback;
 
   /// 当前状态
   HotkeyState get state => _state;
@@ -427,6 +430,7 @@ class HotkeyController {
           } finally {
             // 润色会话的取消令牌保留到上屏结束
             _polishCancel = null;
+            _notifyPolishFallback();
           }
           break;
         case HotkeyState.submitting:
@@ -687,17 +691,23 @@ class HotkeyController {
     if (outcome.usedOriginal) {
       // ignore: avoid_print
       print('[HotkeyController] ⚠️ 润色回退原文: ${outcome.reason}');
-      if (outcome.reason != 'cancelled') {
-        try {
-          onPolishFallback?.call(outcome);
-        } catch (e) {
-          // ignore: avoid_print
-          print('[HotkeyController] ⚠️ onPolishFallback 异常: $e');
-        }
-      }
+      if (outcome.reason != 'cancelled') _pendingPolishFallback = outcome;
       return original;
     }
     return outcome.text;
+  }
+
+  /// 上屏结束后通知润色回退 (如 main.dart 在 model_missing 时提示并下载模型)
+  void _notifyPolishFallback() {
+    final outcome = _pendingPolishFallback;
+    _pendingPolishFallback = null;
+    if (outcome == null) return;
+    try {
+      onPolishFallback?.call(outcome);
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HotkeyController] ⚠️ onPolishFallback 异常: $e');
+    }
   }
 
   /// GNOME 扩展或剪贴板提交 (fcitx5 不可用时的二级注入链)
@@ -1085,6 +1095,7 @@ class HotkeyController {
     _submitCancelled = false;
     _polishCancel?.cancel();
     _polishCancel = null;
+    _pendingPolishFallback = null;
     _polisher = null;
     _lastOriginalText = null;
     _state = HotkeyState.idle;

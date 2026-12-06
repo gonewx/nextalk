@@ -42,8 +42,14 @@ class PolishPipeline extends AudioInferencePipeline {
 
 class RecordingFcitx extends FcitxClient {
   final sent = <String>[];
+  final checking = Completer<void>();
+  Completer<bool>? available;
   @override
-  Future<bool> isAvailable() async => true;
+  Future<bool> isAvailable() async {
+    if (!checking.isCompleted) checking.complete();
+    if (available != null) return available!.future;
+    return true;
+  }
 
   @override
   Future<void> sendText(String text) async {
@@ -214,14 +220,34 @@ void main() {
       final stopping = controller.toggle(mode: SubmitMode.polish);
       await polisher.started.future;
       expect(emitted.last.state, CapsuleState.polishing);
+      expect(CancelKeyService.instance.isArmed, isTrue);
       await controller.cancel();
       expect(polisher.lastCancel!.isCancelled, isTrue);
       polisher.gate!.complete(const PolishOutcome(
           text: '原文', usedOriginal: true, reason: 'cancelled'));
       await stopping;
+      expect(CancelKeyService.instance.isArmed, isFalse);
       expect(fcitx.sent, ['原文']);
       expect(pipeline.cancels, 0);
       expect(controller.lastOriginalText, '原文');
+      expect(controller.state, HotkeyState.idle);
+    });
+
+    test('esc/hotkeys after polishing but before commit change nothing$label',
+        () async {
+      await setUpController(cloud: cloud);
+      fcitx.available = Completer<bool>();
+      await controller.toggle();
+      final stopping = controller.toggle(mode: SubmitMode.polish);
+      await fcitx.checking.future;
+      await controller.cancel();
+      await controller.show();
+      await controller.toggle();
+      fcitx.available!.complete(true);
+      await stopping;
+      expect(fcitx.sent, ['润色后']);
+      expect(pipeline.starts, 1);
+      expect(pipeline.cancels, 0);
       expect(controller.state, HotkeyState.idle);
     });
 
@@ -294,6 +320,19 @@ void main() {
     expect(fallbacks, hasLength(1));
     expect(fallbacks.single.reason, 'model_missing');
     expect(fcitx.sent, ['原文']);
+  });
+
+  test('fallback callback fires after the text is committed', () async {
+    await setUpController();
+    final sentAtCallback = <List<String>>[];
+    controller.onPolishFallback = (_) => sentAtCallback.add([...fcitx.sent]);
+    polisher.result = (original) =>
+        PolishOutcome(text: original, usedOriginal: true, reason: 'timeout');
+    await controller.toggle();
+    await controller.toggle(mode: SubmitMode.polish);
+    expect(sentAtCallback, [
+      ['原文']
+    ]);
   });
 
   test('fallback callback not fired on cancel', () async {
