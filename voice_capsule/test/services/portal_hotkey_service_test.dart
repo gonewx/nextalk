@@ -235,11 +235,63 @@ void main() {
         await service.register();
 
         final bound = backend.lastBoundShortcuts!;
-        expect(bound, hasLength(1));
+        expect(bound, hasLength(3));
         expect(bound.first.id, HotkeyConstants.portalShortcutId);
         expect(bound.first.preferredTrigger, HotkeyConstants.portalDefaultTrigger);
         // ALT+space 与 GNOME activate-window-menu 冲突，默认键不得使用它
         expect(bound.first.preferredTrigger, isNot(equals('ALT+space')));
+      });
+    });
+
+    group('润色/翻译快捷键', () {
+      test('默认三项一次 BindShortcuts，翻译项没有 preferred_trigger', () async {
+        final backend = FakeGlobalShortcutsBackend();
+        final service = PortalHotkeyService(backend: backend);
+
+        await service.register();
+
+        expect(backend.bindShortcutsCalls, 1);
+        final bound = backend.lastBoundShortcuts!;
+        expect(bound.map((s) => s.id), [
+          'toggle-voice-input',
+          'polish-voice-input',
+          'translate-voice-input',
+        ]);
+        expect(bound[0].preferredTrigger, HotkeyConstants.portalDefaultTrigger);
+        expect(bound[1].preferredTrigger,
+            HotkeyConstants.portalPolishDefaultTrigger);
+        expect(bound[2].preferredTrigger, isNull);
+      });
+
+      test('Activated 按 shortcutId 只分发到对应回调', () async {
+        final backend = FakeGlobalShortcutsBackend();
+        final calls = <String>[];
+        final service = PortalHotkeyService(
+          backend: backend,
+          shortcuts: [
+            PortalShortcutSpec(
+                id: HotkeyConstants.portalShortcutId,
+                description: 'n',
+                preferredTrigger: 'LOGO+z',
+                onActivated: () async => calls.add('normal')),
+            PortalShortcutSpec(
+                id: HotkeyConstants.portalPolishShortcutId,
+                description: 'p',
+                onActivated: () async => calls.add('polish')),
+            PortalShortcutSpec(
+                id: HotkeyConstants.portalTranslateShortcutId,
+                description: 't',
+                onActivated: () async => calls.add('translate')),
+          ],
+        );
+        await service.register();
+
+        backend.emitActivated(
+            backend.sessionHandle, HotkeyConstants.portalPolishShortcutId);
+        await Future.delayed(Duration.zero);
+
+        expect(calls, ['polish']);
+        expect(backend.lastBoundShortcuts![1].preferredTrigger, isNull);
       });
     });
 

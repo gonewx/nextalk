@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import '../constants/hotkey_constants.dart';
 import '../utils/diagnostic_logger.dart';
 import 'hotkey_controller.dart';
+import 'polish/polish_service.dart';
 import 'window_service.dart';
 
 /// Story 3-10: XDG Desktop Portal 全局快捷键（第四代方案）
@@ -96,6 +97,21 @@ class PortalShortcutBinding {
     required this.id,
     required this.description,
     this.preferredTrigger,
+  });
+}
+
+/// 一个快捷键及其激活回调
+class PortalShortcutSpec {
+  final String id;
+  final String description;
+  final String? preferredTrigger;
+  final Future<void> Function() onActivated;
+
+  const PortalShortcutSpec({
+    required this.id,
+    required this.description,
+    this.preferredTrigger,
+    required this.onActivated,
   });
 }
 
@@ -387,23 +403,41 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
 class PortalHotkeyService {
   PortalHotkeyService({
     GlobalShortcutsBackend? backend,
+    List<PortalShortcutSpec>? shortcuts,
     Future<void> Function()? onActivated,
-    String shortcutId = HotkeyConstants.portalShortcutId,
-    String preferredTrigger = HotkeyConstants.portalDefaultTrigger,
-    String shortcutDescription = 'Toggle Nextalk voice input',
     int minVersion = 1,
   })  : _backend = backend ?? DBusGlobalShortcutsBackend(),
-        _onActivated = onActivated ?? HotkeyController.instance.toggle,
-        _shortcutId = shortcutId,
-        _preferredTrigger = preferredTrigger,
-        _shortcutDescription = shortcutDescription,
+        _shortcuts = shortcuts ?? _defaultShortcuts(onActivated),
         _minVersion = minVersion;
 
+  /// 默认三项：普通、润色、翻译（[onActivated] 仅替换普通键回调，供测试使用）
+  static List<PortalShortcutSpec> _defaultShortcuts(
+      Future<void> Function()? onActivated) {
+    return [
+      PortalShortcutSpec(
+        id: HotkeyConstants.portalShortcutId,
+        description: 'Toggle Nextalk voice input',
+        preferredTrigger: HotkeyConstants.portalDefaultTrigger,
+        onActivated: onActivated ?? () => HotkeyController.instance.toggle(),
+      ),
+      PortalShortcutSpec(
+        id: HotkeyConstants.portalPolishShortcutId,
+        description: 'Toggle Nextalk voice input with polish',
+        preferredTrigger: HotkeyConstants.portalPolishDefaultTrigger,
+        onActivated: () =>
+            HotkeyController.instance.toggle(mode: SubmitMode.polish),
+      ),
+      PortalShortcutSpec(
+        id: HotkeyConstants.portalTranslateShortcutId,
+        description: 'Toggle Nextalk voice input with translation',
+        onActivated: () =>
+            HotkeyController.instance.toggle(mode: SubmitMode.translate),
+      ),
+    ];
+  }
+
   final GlobalShortcutsBackend _backend;
-  final Future<void> Function() _onActivated;
-  final String _shortcutId;
-  final String _preferredTrigger;
-  final String _shortcutDescription;
+  final List<PortalShortcutSpec> _shortcuts;
   final int _minVersion;
 
   bool _registered = false;
@@ -451,14 +485,19 @@ class PortalHotkeyService {
 
     // 2. CreateSession + BindShortcuts（AC1）
     try {
-      _sessionHandle = await _backend.createSession(_shortcutId);
-      await _backend.bindShortcuts(_sessionHandle!, [
-        PortalShortcutBinding(
-          id: _shortcutId,
-          description: _shortcutDescription,
-          preferredTrigger: _preferredTrigger,
-        ),
-      ]);
+      _sessionHandle =
+          await _backend.createSession(HotkeyConstants.portalShortcutId);
+      await _backend.bindShortcuts(
+        _sessionHandle!,
+        [
+          for (final s in _shortcuts)
+            PortalShortcutBinding(
+              id: s.id,
+              description: s.description,
+              preferredTrigger: s.preferredTrigger,
+            ),
+        ],
+      );
     } on PortalUserCancelledException {
       // 用户主动取消：清理 session，但**不锁定** _registerAttempted，
       // 允许后续再次尝试注册（决策 2A）。
@@ -491,15 +530,17 @@ class PortalHotkeyService {
     // 3. 监听 Activated → 收敛到 HotkeyController（AC2）
     _activatedSubscription = _backend.onActivated.listen((event) {
       if (event.sessionHandle != _sessionHandle) return;
-      if (event.shortcutId != _shortcutId) return;
+      final spec = _shortcuts.where((s) => s.id == event.shortcutId);
+      if (spec.isEmpty) return;
       WindowService.instance.shortcutActivationToken =
           HotkeyController.instance.configurationOpen
               ? event.activationToken
               : null;
       // 交给唯一业务入口，复用其 _isProcessing 重入保护（AC6）。
       // fire-and-forget：显式吞掉并记录异常，避免逃逸为未处理的异步错误。
-      unawaited(_onActivated().catchError((Object e) {
-        DiagnosticLogger.instance.warn('PortalHotkey', 'toggle 执行异常: $e');
+      unawaited(spec.first.onActivated().catchError((Object e) {
+        DiagnosticLogger.instance
+            .warn('PortalHotkey', '${event.shortcutId} 执行异常: $e');
       }));
     });
 

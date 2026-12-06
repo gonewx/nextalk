@@ -20,6 +20,8 @@ import 'services/hotkey_controller.dart';
 import 'services/hotkey_service.dart';
 import 'services/language_service.dart';
 import 'services/model_manager.dart';
+import 'services/polish/llama_server_process.dart';
+import 'services/polish/polish_service.dart';
 import 'services/portal_hotkey_service.dart';
 import 'services/punctuation_service.dart';
 import 'services/settings_service.dart';
@@ -53,6 +55,8 @@ ASREngineType _toASREngineType(EngineType type) {
 /// help: 显示帮助信息
 /// audio [...]: 音频设备配置命令 (Story 3-9)
 /// --toggle: 切换窗口/录音状态
+/// --toggle-polish: 切换录音，结束时润色
+/// --toggle-translate: 切换录音，结束时翻译
 /// --show: 显示窗口并开始录音
 /// --hide: 隐藏窗口并停止录音
 /// --cancel: 取消当前录音，丢弃识别结果
@@ -86,6 +90,8 @@ Future<bool> _handleCommandLineArgs(List<String> args) async {
 
   // 检查是否是命令参数
   if (command == '--toggle' ||
+      command == '--toggle-polish' ||
+      command == '--toggle-translate' ||
       command == '--show' ||
       command == '--hide' ||
       command == '--cancel') {
@@ -144,7 +150,10 @@ StartupDecision decideCommandAction(String command,
     // 已有实例接手, 本进程只是个信使, 直接退出
     return const StartupDecision(shouldContinue: false, pendingCommand: null);
   }
-  if (command == '--toggle' || command == '--show') {
+  if (command == '--toggle' ||
+      command == '--toggle-polish' ||
+      command == '--toggle-translate' ||
+      command == '--show') {
     // 冷启动: 记住原始意图, 待引擎预热完再补执行
     return StartupDecision(
         shouldContinue: true, pendingCommand: command.substring(2));
@@ -173,6 +182,10 @@ void _runPendingStartupCommand() {
     // 与 socket 路径一致的语义
     if (command == 'show') {
       HotkeyController.instance.show();
+    } else if (command == 'toggle-polish') {
+      HotkeyController.instance.toggle(mode: SubmitMode.polish);
+    } else if (command == 'toggle-translate') {
+      HotkeyController.instance.toggle(mode: SubmitMode.translate);
     } else {
       HotkeyController.instance.toggle();
     }
@@ -194,6 +207,8 @@ Nextalk - Linux 离线语音输入
   nextalk audio [子命令]      音频设备配置
 
   nextalk --toggle           切换窗口/录音状态
+  nextalk --toggle-polish    切换录音，结束时润色后上屏
+  nextalk --toggle-translate 切换录音，结束时翻译后上屏
   nextalk --show             显示窗口并开始录音
   nextalk --hide             隐藏窗口并停止录音
   nextalk --cancel           取消当前录音，不上屏 (录音时也可直接按 Esc)
@@ -294,6 +309,80 @@ AudioCapture? _audioCapture;
 ASREngine? _asrEngine;
 AudioInferencePipeline? _pipeline;
 FcitxClient? _fcitxClient;
+
+/// 本地润色用的 llama-server 子进程 (按需启动，退出时结束)
+LlamaServerProcess? _llamaServer;
+
+/// 润色模型后台下载进行中标志 (防止重复下载)
+bool _polishModelDownloading = false;
+
+/// 装配润色服务。设置项通过闭包每次读取，运行期修改即时生效。
+PolishService _createPolishService(ModelManager modelManager) {
+  final settings = SettingsService.instance;
+  String? modelPath() => modelManager.resolvePolishModelPath(
+      settings.polishModel,
+      customPath: settings.polishCustomModelPath);
+  final server = LlamaServerProcess(
+    binaryPath: LlamaServerProcess.defaultBinaryPath(),
+    modelPath: modelPath,
+    threads: settings.polishThreads,
+    idleExit: settings.polishIdleExit,
+  );
+  _llamaServer = server;
+  return PolishService(
+    server: server,
+    modelPath: modelPath,
+    timeout: () => settings.polishTimeout,
+    maxChars: () => settings.polishMaxChars,
+    translateTarget: () => settings.translateTarget,
+    postProcessor: () => settings.textPostProcessor,
+  );
+}
+
+/// 润色回退为原文后的处理：模型缺失时后台下载并通知，其余只写诊断日志。
+void _onPolishFallback(PolishOutcome outcome, ModelManager modelManager) {
+  final reason = outcome.reason ?? 'unknown';
+  DiagnosticLogger.instance.warn('main', '润色回退为原文: $reason');
+  if (reason != 'model_missing' || _polishModelDownloading) return;
+  _polishModelDownloading = true;
+  unawaited(_downloadPolishModelWithNotice(modelManager));
+}
+
+Future<void> _notifyDesktop(String zh, String en) async {
+  try {
+    await Process.run('notify-send', [
+      '-a',
+      'Nextalk',
+      '-i',
+      'dialog-information',
+      'Nextalk',
+      LanguageService.instance.isZh ? zh : en,
+    ]);
+  } catch (e) {
+    DiagnosticLogger.instance.warn('main', '发送通知失败: $e');
+  }
+}
+
+Future<void> _downloadPolishModelWithNotice(ModelManager modelManager) async {
+  try {
+    await _notifyDesktop('润色模型尚未下载，已在后台开始下载，本次已上屏原文',
+        'Polish model is not downloaded yet. Downloading in background; original text was committed');
+    final error = await modelManager
+        .ensurePolishModelReady(SettingsService.instance.polishModel);
+    if (error == ModelError.none) {
+      await _notifyDesktop('润色模型下载完成，可以使用润色/翻译了',
+          'Polish model downloaded. Polish and translate are ready');
+    } else {
+      DiagnosticLogger.instance.warn('main', '润色模型下载失败: $error');
+      await _notifyDesktop('润色模型下载失败，请检查网络后重试',
+          'Polish model download failed. Check the network and retry');
+    }
+  } catch (e) {
+    DiagnosticLogger.instance.warn('main', '润色模型下载异常: $e');
+  } finally {
+    _polishModelDownloading = false;
+  }
+}
 
 /// Story 3-10: Portal 全局快捷键服务 (可选，backend 不支持时保持 null)
 PortalHotkeyService? _portalHotkeyService;
@@ -515,7 +604,10 @@ Future<void> main(List<String> args) async {
       pipeline: _pipeline!,
       fcitxClient: _fcitxClient!,
       stateController: _stateController,
+      polisher: _createPolishService(modelManager),
     );
+    HotkeyController.instance.onPolishFallback =
+        (outcome) => _onPolishFallback(outcome, modelManager);
 
     // 9.1 设置单实例命令回调 (SCP-002: 系统快捷键 + --toggle 参数支持)
     SingleInstance.instance.onCommand = (command) {
@@ -523,6 +615,10 @@ Future<void> main(List<String> args) async {
       if (command == 'toggle') {
         // 触发与快捷键相同的动作
         HotkeyController.instance.toggle();
+      } else if (command == 'toggle-polish') {
+        HotkeyController.instance.toggle(mode: SubmitMode.polish);
+      } else if (command == 'toggle-translate') {
+        HotkeyController.instance.toggle(mode: SubmitMode.translate);
       } else if (command == 'show') {
         HotkeyController.instance.show();
       } else if (command == 'hide') {
@@ -560,6 +656,13 @@ Future<void> main(List<String> args) async {
 
       // 释放控制器
       await HotkeyController.instance.dispose();
+
+      // 结束 llama-server 子进程 (限时，避免拖慢退出)
+      try {
+        await _llamaServer?.stop().timeout(const Duration(seconds: 3));
+      } catch (e) {
+        DiagnosticLogger.instance.warn('main', '停止 llama-server 失败: $e');
+      }
 
       // 释放 Esc 取消键 (删除录音标记、归还 GNOME 扩展的 Esc 抢占)
       await CancelKeyService.instance.dispose();

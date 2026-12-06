@@ -6,7 +6,7 @@
 # 本脚本用 python3 直接向单实例 socket 写入命令（协议：4字节LE长度 + UTF-8 文本），
 # 耗时约 20-50ms。仅当应用未运行时才回退到启动完整应用。
 #
-# 用法: nextalk-toggle.sh [toggle|show|hide|cancel]   (默认 toggle)
+# 用法: nextalk-toggle.sh [toggle|toggle-polish|toggle-translate|show|hide|cancel]   (默认 toggle)
 
 set -u
 

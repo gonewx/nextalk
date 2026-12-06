@@ -25,6 +25,17 @@ void main() {
           reason: '不记意图, 用户这一次按键就白按了');
     });
 
+    test('润色/翻译命令: 无实例冷启动并记下意图, 有实例只当信使', () {
+      for (final cmd in ['--toggle-polish', '--toggle-translate']) {
+        final cold = decideCommandAction(cmd, commandSent: false);
+        expect(cold.shouldContinue, isTrue);
+        expect(cold.pendingCommand, cmd.substring(2));
+        final sent = decideCommandAction(cmd, commandSent: true);
+        expect(sent.shouldContinue, isFalse);
+        expect(sent.pendingCommand, isNull);
+      }
+    });
+
     test('无实例时 --show 冷启动并记下意图', () {
       final d = decideCommandAction('--show', commandSent: false);
       expect(d.shouldContinue, isTrue);

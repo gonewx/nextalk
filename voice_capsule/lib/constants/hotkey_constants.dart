@@ -28,6 +28,13 @@ class HotkeyConstants {
   /// - README.md / README_zh.md、docs/prd*.md、docs/architecture*.md
   static const String portalDefaultTrigger = 'LOGO+z';
 
+  /// 润色键 id 与建议触发键 (Super+Shift+Z)
+  static const String portalPolishShortcutId = 'polish-voice-input';
+  static const String portalPolishDefaultTrigger = 'LOGO+SHIFT+z';
+
+  /// 翻译键 id（无建议触发键，由用户在系统对话框中指定）
+  static const String portalTranslateShortcutId = 'translate-voice-input';
+
   /// GlobalShortcuts D-Bus 接口名
   static const String portalInterface = 'org.freedesktop.portal.GlobalShortcuts';
 
