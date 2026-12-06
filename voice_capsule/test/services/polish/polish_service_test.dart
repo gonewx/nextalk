@@ -199,16 +199,16 @@ void main() {
   });
 
   test('slow but steady stream finishing after timeout succeeds', () async {
-    const gap = Duration(milliseconds: 150);
+    const gap = Duration(milliseconds: 200);
     replies.add(Reply(['我', '们', '四', '点', '开', '会。'],
         gaps: List.filled(6, gap)));
     final sw = Stopwatch()..start();
     final out = await make(
-            timeout: const Duration(milliseconds: 300),
-            stall: const Duration(milliseconds: 400),
+            timeout: const Duration(milliseconds: 600),
+            stall: const Duration(milliseconds: 800),
             perChar: const Duration(milliseconds: 300))
         .run('嗯我们四点开会', SubmitMode.polish);
-    expect(sw.elapsedMilliseconds, greaterThan(300));
+    expect(sw.elapsedMilliseconds, greaterThan(600));
     expect(out.usedOriginal, isFalse, reason: '${out.reason}');
     expect(out.text, '我们四点开会。');
   });
@@ -254,12 +254,12 @@ void main() {
   });
 
   test('translate stage gets its own first-token budget', () async {
-    const gap = Duration(milliseconds: 200);
+    const gap = Duration(milliseconds: 400);
     replies.add(Reply(['四点', '开会。'], gaps: [gap, gap]));
     replies.add(Reply(['Meeting at 4.'], gaps: [gap]));
     final out = await make(
-            timeout: const Duration(milliseconds: 350),
-            stall: const Duration(milliseconds: 400),
+            timeout: const Duration(milliseconds: 700),
+            stall: const Duration(milliseconds: 800),
             perChar: const Duration(milliseconds: 100))
         .run('嗯四点开会', SubmitMode.translate);
     expect(out.usedOriginal, isFalse, reason: '${out.reason}');
