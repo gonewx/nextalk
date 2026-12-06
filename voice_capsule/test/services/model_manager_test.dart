@@ -426,6 +426,40 @@ void main() {
       expect(File(target).existsSync(), isFalse);
     });
 
+    test('同一模型并发调用只下载一次且结果一致，失败后可重试', () async {
+      const m = PolishModel.qwen35_0_8b;
+      final bytes = [1, 2, 3, 4, 5];
+      var gets = 0;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server!.listen((req) async {
+        if (req.method != 'HEAD') gets++;
+        req.response.contentLength = bytes.length;
+        if (req.method != 'HEAD') {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          req.response.add(bytes);
+        }
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server!.port}/m.gguf';
+      var secondProgress = 0;
+      final first = manager.ensurePolishModelReady(m,
+          urlOverride: url, sha256Override: 'b' * 64);
+      final second = manager.ensurePolishModelReady(m,
+          urlOverride: url,
+          sha256Override: 'b' * 64,
+          onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
+              secondProgress++);
+      final results = await Future.wait([first, second]);
+      expect(results, [ModelError.checksumMismatch, ModelError.checksumMismatch]);
+      expect(gets, 1);
+      expect(secondProgress, greaterThan(0));
+      // 失败后条目已清除，再次调用会重新下载。
+      final retry = await manager.ensurePolishModelReady(m,
+          urlOverride: url, sha256Override: sha256.convert(bytes).toString());
+      expect(retry, ModelError.none);
+      expect(gets, 2);
+    });
+
     test('校验通过后落盘并幂等', () async {
       const m = PolishModel.qwen35_0_8b;
       final bytes = [9, 8, 7, 6, 5];

@@ -1239,21 +1239,53 @@ models/vad/
     return File(builtin).existsSync() ? builtin : null;
   }
 
+  /// 进行中的润色模型下载 (同一模型只允许一个下载写同一个 .part 文件)
+  final Map<PolishModel, Future<ModelError>> _polishDownloads = {};
+  final Map<PolishModel, List<ProgressCallback>> _polishProgressListeners = {};
+
   /// 确保润色模型就绪 (单文件下载 + SHA-256 校验)
+  ///
+  /// 同一模型的并发调用共享同一次下载，后来者的 [onProgress] 也会收到进度。
   Future<ModelError> ensurePolishModelReady(
     PolishModel m, {
     ProgressCallback? onProgress,
     @visibleForTesting String? urlOverride,
     @visibleForTesting String? sha256Override,
+  }) {
+    final listeners = _polishProgressListeners.putIfAbsent(m, () => []);
+    if (onProgress != null) listeners.add(onProgress);
+    final running = _polishDownloads[m];
+    if (running != null) return running;
+    final future = _downloadPolishModel(
+      m,
+      onProgress: (progress, status, {int downloaded = 0, int total = 0}) {
+        for (final l in List.of(_polishProgressListeners[m] ?? const [])) {
+          l(progress, status, downloaded: downloaded, total: total);
+        }
+      },
+      urlOverride: urlOverride,
+      sha256Override: sha256Override,
+    ).whenComplete(() {
+      _polishDownloads.remove(m);
+      _polishProgressListeners.remove(m);
+    });
+    return _polishDownloads[m] = future;
+  }
+
+  Future<ModelError> _downloadPolishModel(
+    PolishModel m, {
+    required ProgressCallback onProgress,
+    String? urlOverride,
+    String? sha256Override,
   }) async {
     final targetPath = polishModelFilePath(m);
     if (File(targetPath).existsSync()) {
-      onProgress?.call(1.0, '润色模型已就绪', downloaded: 0, total: 0);
+      onProgress.call(1.0, '润色模型已就绪', downloaded: 0, total: 0);
       return ModelError.none;
     }
     try {
       Directory(polishModelDir).createSync(recursive: true);
-      onProgress?.call(0.0, '开始下载润色模型...', downloaded: 0, total: 0);
+      onProgress.call(0.0, '开始下载润色模型...', downloaded: 0, total: 0);
       final downloaded = await _downloadFile(
         url: urlOverride ?? m.url,
         tempPath: '$targetPath.part',
@@ -1265,7 +1297,7 @@ models/vad/
         return ModelError.checksumMismatch;
       }
       await File(downloaded).rename(targetPath);
-      onProgress?.call(1.0, '润色模型准备完成', downloaded: 0, total: 0);
+      onProgress.call(1.0, '润色模型准备完成', downloaded: 0, total: 0);
       return ModelError.none;
     } on DioException catch (e) {
       return e.type == DioExceptionType.cancel
