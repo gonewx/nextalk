@@ -32,6 +32,7 @@ Thumbs.db
 *.log
 core
 dist/
+libs/llama/
 
 .claude/
 

@@ -320,6 +320,16 @@ assemble_common() {
         warn "libonnxruntime.so not found in libs/"
     fi
 
+    # Copy llama-server and its libraries (local LLM polish)
+    info "  Copying llama-server..."
+    if [[ ! -x "$LIBS_DIR/llama/llama-server" ]]; then
+        error "libs/llama/llama-server not found, run scripts/fetch-llama.sh first"
+        return 1
+    fi
+    mkdir -p "$staging_dir/opt/nextalk/lib/llama"
+    cp -a "$LIBS_DIR/llama/." "$staging_dir/opt/nextalk/lib/llama/"
+    rm -f "$staging_dir/opt/nextalk/lib/llama/.tag"
+
     # Copy lightweight hotkey trigger (symlinked to /usr/bin/nextalk-toggle at install)
     info "  Copying hotkey trigger..."
     cp "$SCRIPT_DIR/nextalk-toggle.sh" "$staging_dir/opt/nextalk/nextalk-toggle"
