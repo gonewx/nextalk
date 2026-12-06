@@ -83,7 +83,7 @@ void main() {
       expect(runs, 1);
     });
 
-    test('无法对应前缀时立即补标点', () {
+    test('无法对应前缀时窗口内显示原文，不调用模型', () {
       String upper(String s) {
         runs++;
         return s.toUpperCase();
@@ -91,8 +91,26 @@ void main() {
 
       throttle.apply('hello world', upper);
       now = const Duration(milliseconds: 50);
-      expect(throttle.apply('hello world again', upper), 'HELLO WORLD AGAIN');
+      expect(throttle.apply('hello world again', upper), 'hello world again');
+      expect(runs, 1);
+      now = const Duration(milliseconds: 300);
+      expect(throttle.apply('hello world again!', upper), 'HELLO WORLD AGAIN!');
       expect(runs, 2);
+    });
+
+    test('模型删掉中英之间的空格时仍能复用前缀', () {
+      // 实测标点模型会去掉中文与英文之间的空格
+      String dropSpaces(String s) {
+        runs++;
+        return '${s.replaceAll(' ', '').replaceAll('PR', 'PR，')}。';
+      }
+
+      expect(throttle.apply('我们用 GitHub 提交 PR 然后', dropSpaces),
+          '我们用GitHub提交PR，然后。');
+      now = const Duration(milliseconds: 50);
+      expect(throttle.apply('我们用 GitHub 提交 PR 然后跑 CI', dropSpaces),
+          '我们用GitHub提交PR，然后跑 CI');
+      expect(runs, 1);
     });
 
     test('reset 后第一次调用立即补标点', () {

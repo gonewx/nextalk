@@ -96,8 +96,8 @@ class PunctuationService {
 
 /// 录音预览的补标点节流。标点模型在主 isolate 上同步运行，200 字约 34 ms，
 /// 每个识别片段都跑会掉帧，所以最多每 [interval] 跑一次；
-/// 其余时间复用上次结果里与当前原文相同的前缀，再拼上未加标点的新尾巴。
-/// 上屏不经过本类，总是完整补标点。
+/// 其余时间复用上次结果里与当前原文相同的前缀，再拼上未加标点的新尾巴，
+/// 对应不上时显示原文，窗口内绝不调用模型。上屏不经过本类，总是完整补标点。
 class PreviewPunctuationThrottle {
   PreviewPunctuationThrottle(
       {this.interval = const Duration(milliseconds: 300),
@@ -127,8 +127,7 @@ class PreviewPunctuationThrottle {
     final last = _at;
     if (_raw == raw) return _out;
     if (_raw != null && last != null && now - last < interval) {
-      final reused = _reusePrefix(raw);
-      if (reused != null) return reused;
+      return _reusePrefix(raw) ?? raw;
     }
     _raw = raw;
     _out = punctuate(raw);
@@ -148,21 +147,26 @@ class PreviewPunctuationThrottle {
     if (common == 0) return null;
     var j = 0;
     var k = 0;
-    while (k < common && j < _out.length) {
-      if (_out.codeUnitAt(j) == prev.codeUnitAt(k)) {
+    while (k < common) {
+      if (j < _out.length && _out.codeUnitAt(j) == prev.codeUnitAt(k)) {
         k++;
-      } else if (!_insertedByPunctuator.hasMatch(_out[j])) {
+        j++;
+      } else if (_whitespace.hasMatch(prev[k])) {
+        // 标点模型会删掉中英文之间的空格
+        k++;
+      } else if (j < _out.length && _insertedByPunctuator.hasMatch(_out[j])) {
+        j++;
+      } else {
         return null;
       }
-      j++;
     }
-    if (k < common) return null;
     // 停在第 common 个原文字符之后，前缀末尾的标点（如句号）不带入
     return _out.substring(0, j) + raw.substring(common);
   }
 }
 
 final RegExp _insertedByPunctuator = RegExp(r'[，。？！、；：,.?!;:\s]');
+final RegExp _whitespace = RegExp(r'\s');
 
 /// 仅在 Zipformer 引擎、开关打开且标点器可用时补标点；失败时返回原文
 String applyPunctuation(
