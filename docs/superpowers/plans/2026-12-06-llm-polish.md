@@ -34,7 +34,7 @@
 
 ---
 
-### 任务 1：Zipformer 自动补标点
+### Task 1: Zipformer 自动补标点
 
 **文件：**
 - 新建：`voice_capsule/lib/ffi/sherpa_punctuation_bindings.dart`
@@ -74,7 +74,7 @@
 - [ ] **步骤 8：提交**
   `git commit -m "feat: 流式 Zipformer 结果自动补标点"`
 
-### 任务 2：润色配置与模型下载
+### Task 2: 润色配置与模型下载
 
 **文件：**
 - 新建：`voice_capsule/lib/constants/polish_constants.dart`
@@ -99,7 +99,7 @@
 - [ ] **步骤 4：运行测试，确认通过**
 - [ ] **步骤 5：提交** `git commit -m "feat: 润色模型配置与下载"`
 
-### 任务 3：提示词与输出校验
+### Task 3: 提示词与输出校验
 
 **文件：**
 - 新建：`voice_capsule/lib/services/polish/polish_prompts.dart`
@@ -153,7 +153,7 @@
 - [ ] **步骤 4：运行测试，确认通过**
 - [ ] **步骤 5：提交** `git commit -m "feat: 润色提示词与输出校验"`
 
-### 任务 4：`llama-server` 子进程管理
+### Task 4: `llama-server` 子进程管理
 
 **文件：**
 - 新建：`voice_capsule/lib/services/polish/llama_server_process.dart`
@@ -193,7 +193,7 @@
   用测速时编译好的 `/tmp/claude-1000/s/865504275969/scratchpad/spike/llama.cpp/build/bin/llama-server`（不存在时按任务 9 先下载固定版本）和 `~/Downloads/nextalk-llm-spike/` 下的 2B 模型，写一个临时 Dart 脚本调用 `ensureRunning()`，再用 `curl --unix-socket $XDG_RUNTIME_DIR/nextalk-llm.sock http://x/health` 确认返回 `{"status":"ok"}`。记下冷启动耗时，写进设计文档“待补数据”一节。
 - [ ] **步骤 6：提交** `git commit -m "feat: llama-server 子进程管理"`
 
-### 任务 5：润色服务
+### Task 5: 润色服务
 
 **文件：**
 - 新建：`voice_capsule/lib/services/polish/polish_client.dart`
@@ -238,7 +238,7 @@
   预期：11 条用例全部有输出，能看到汇总的通过数。结果不要求全部通过（改口定位为尽力而为），把通过数写进执行记录。
 - [ ] **步骤 6：提交** `git commit -m "feat: 本地润色服务与评测工具"`
 
-### 任务 6：快捷键控制器与胶囊接入
+### Task 6: 快捷键控制器与胶囊接入
 
 **文件：**
 - 修改：`voice_capsule/lib/state/capsule_state.dart`（新增 `CapsuleState.polishing`、`CapsuleStateData.polishing`）
@@ -282,7 +282,7 @@
 - [ ] **步骤 5：运行测试，确认通过**，再回归 `flutter test test/services/hotkey_controller_test.dart test/services/deepseek_hotkey_session_test.dart test/integration/full_flow_test.dart`
 - [ ] **步骤 6：提交** `git commit -m "feat: 快捷键按结束键选择润色或翻译"`
 
-### 任务 7：命令行参数与 Portal 快捷键
+### Task 7: 命令行参数与 Portal 快捷键
 
 **文件：**
 - 修改：`voice_capsule/lib/main.dart`（参数解析、`decideCommandAction`、`onCommand`、帮助文字、装配 `PolishService`）
@@ -308,7 +308,7 @@
 - [ ] **步骤 4：运行测试，确认通过**
 - [ ] **步骤 5：提交** `git commit -m "feat: 新增润色与翻译快捷键命令和 Portal 绑定"`
 
-### 任务 8：托盘与设置窗口
+### Task 8: 托盘与设置窗口
 
 **文件：**
 - 修改：`voice_capsule/lib/services/tray_service.dart`（“复制上一次原文”菜单项）
@@ -338,7 +338,7 @@
 - [ ] **步骤 4：运行测试，确认通过**，再回归 `flutter test test/ui/settings_responsive_test.dart`
 - [ ] **步骤 5：提交** `git commit -m "feat: 润色设置、翻译目标语言与复制上一次原文"`
 
-### 任务 9：打包 `llama-server`
+### Task 9: 打包 `llama-server`
 
 **文件：**
 - 新建：`scripts/fetch-llama.sh`
@@ -359,7 +359,7 @@
   预期：能看到 `./opt/nextalk/lib/llama/llama-server`，权限为 `-rwxr-xr-x`。rpm 用 `rpm -qlp` 检查，Arch 用 `tar -tf` 检查。
 - [ ] **步骤 5：提交** `git commit -m "build: 打包 llama-server"`
 
-### 任务 10：文档、空闲测速与实机验证
+### Task 10: 文档、空闲测速与实机验证
 
 **文件：**
 - 修改：`README.md`、`README_zh.md`、`docs/architecture_zh.md`、`docs/architecture.md`、`docs/superpowers/specs/2026-12-06-llm-polish-design.md`（“待补数据”）、配置模板（`settings.yaml` 的默认模板，位置参照 `SettingsService._ensureConfigFile`）
