@@ -8,6 +8,7 @@ import '../constants/polish_constants.dart';
 import '../constants/settings_constants.dart';
 import 'text_post_processor.dart';
 import 'deepseek_settings_store.dart';
+import 'polish_settings_store.dart';
 
 /// 模型切换回调类型 (Zipformer 版本切换)
 typedef ModelSwitchCallback = Future<void> Function(ModelType newType);
@@ -305,6 +306,17 @@ class SettingsService {
   Future<void> saveDeepSeekApiKey(String key) async {
     await DeepSeekSettingsStore.save(
         File(SettingsConstants.settingsFilePath), key);
+    await _loadYamlConfig();
+  }
+
+  /// 保存润色设置并立即生效：重新加载配置会清掉缓存的 TextPostProcessor，
+  /// 润色服务的取值函数每次都读取 SettingsService，因此下一次调用即读到新值。
+  Future<void> savePolishSettings(
+      {String? model, String? translateTo, bool? autoPunctuation}) async {
+    await PolishSettingsStore.save(File(SettingsConstants.settingsFilePath),
+        model: model,
+        translateTo: translateTo,
+        autoPunctuation: autoPunctuation);
     await _loadYamlConfig();
   }
 

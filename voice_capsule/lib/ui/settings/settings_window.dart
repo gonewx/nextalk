@@ -11,6 +11,7 @@ import '../../services/tray_service.dart';
 import '../deepseek_settings_view.dart';
 import '../init_wizard/init_wizard.dart';
 import 'model_selection_view.dart';
+import 'polish_settings_section.dart';
 import 'recording_blocked_notice.dart';
 import 'update_section.dart';
 
@@ -412,6 +413,27 @@ class _SettingsWindowState extends State<SettingsWindow> {
                     ? 'tray_hotkey_mode_portal'
                     : 'tray_hotkey_mode_system'))),
         _audioSettings(),
+        PolishSettingsSection(
+            isZh: isZh,
+            model: SettingsService.instance.polishModel,
+            translateTarget: SettingsService.instance.translateTarget,
+            autoPunctuation: SettingsService.instance.autoPunctuation,
+            hotkeyMode: HotkeyService.instance.hotkeyMode,
+            isDownloaded: (model) =>
+                widget.modelManager.resolvePolishModelPath(model,
+                    customPath:
+                        SettingsService.instance.polishCustomModelPath) !=
+                null,
+            onDownload: (model, onProgress) {
+              _setBusy(true);
+              return widget.modelManager
+                  .ensurePolishModelReady(model,
+                      onProgress: (progress, status,
+                              {int downloaded = 0, int total = 0}) =>
+                          onProgress(progress))
+                  .whenComplete(() => _setBusy(false));
+            },
+            onSave: SettingsService.instance.savePolishSettings),
         UpdateSection(isZh: isZh, onBusyChanged: _setBusy),
         const SizedBox(height: 16),
         const Divider(),

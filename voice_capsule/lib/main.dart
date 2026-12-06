@@ -606,6 +606,8 @@ Future<void> main(List<String> args) async {
       stateController: _stateController,
       polisher: _createPolishService(modelManager),
     );
+    TrayService.instance.lastOriginalProvider =
+        () => HotkeyController.instance.lastOriginalText;
     HotkeyController.instance.onPolishFallback =
         (outcome) => _onPolishFallback(outcome, modelManager);
 

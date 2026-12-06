@@ -86,4 +86,19 @@ void main() {
     expect(settings.polishModel, PolishModel.qwen35_2b);
     expect(settings.polishMaxChars, 500);
   });
+
+  test('savePolishSettings 写入后立即生效并清掉缓存的后处理器', () async {
+    await load('text:\n  auto_punctuation: true\n');
+    final before = settings.textPostProcessor;
+    await IOOverrides.runZoned(
+        () => settings.savePolishSettings(
+            model: '0.8b', translateTo: '日本語', autoPunctuation: false),
+        createFile: (path) => Zone.root.run(() => File(
+            path == SettingsConstants.settingsFilePath ? file.path : path)));
+    expect(settings.polishModel, PolishModel.qwen35_0_8b);
+    expect(settings.translateTarget, '日本語');
+    expect(settings.autoPunctuation, isFalse);
+    expect(identical(settings.textPostProcessor, before), isFalse);
+    expect(file.readAsStringSync(), contains('日本語'));
+  });
 }

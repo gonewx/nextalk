@@ -6,6 +6,7 @@ import 'package:system_tray/system_tray.dart';
 import '../constants/app_info.dart';
 import '../constants/settings_constants.dart';
 import '../constants/tray_constants.dart';
+import '../utils/clipboard_helper.dart';
 import 'hotkey_service.dart';
 import 'language_service.dart';
 import 'window_service.dart';
@@ -50,6 +51,9 @@ class TrayService {
   void Function()? onShowModelSelection;
   void Function()? onShowSettings;
   void Function(EngineType)? onEngineChanged;
+
+  /// 最近一次上屏的原文来源 (由 main.dart 注入 HotkeyController.lastOriginalText)
+  String? Function()? lastOriginalProvider;
 
   final SystemTray _systemTray = SystemTray();
   bool _isInitialized = false;
@@ -134,6 +138,22 @@ class TrayService {
     debugPrint('TrayService: 菜单已重建');
   }
 
+  /// "复制上一次原文"菜单项：没有可复制的原文时禁用
+  @visibleForTesting
+  MenuItemLabel buildCopyLastOriginalItem() {
+    final text = lastOriginalProvider?.call();
+    return MenuItemLabel(
+      label: LanguageService.instance.tr('tray_copy_last_original'),
+      enabled: text != null && text.isNotEmpty,
+      onClicked: (_) {
+        final current = lastOriginalProvider?.call();
+        if (current != null && current.isNotEmpty) {
+          ClipboardHelper.copyText(current);
+        }
+      },
+    );
+  }
+
   /// 获取托盘图标绝对路径
   Future<String> _getIconPath() async {
     final executableDir = File(Platform.resolvedExecutable).parent;
@@ -169,6 +189,7 @@ class TrayService {
         },
       ),
       MenuSeparator(),
+      buildCopyLastOriginalItem(),
       MenuItemLabel(
         label: lang.tr('tray_reconnect'),
         onClicked: (_) => _reconnectFcitx(),

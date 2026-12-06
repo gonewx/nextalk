@@ -125,6 +125,7 @@ class LanguageService {
       // 托盘菜单 (AC5)
       'tray_show_hide': '显示 / 隐藏',
       'tray_reconnect': '重新连接 Fcitx5',
+      'tray_copy_last_original': '复制上一次原文',
       // Story 3-10: 快捷键模式展示（只读）
       'tray_hotkey_mode_portal': '快捷键: Super+Z，润色: Super+Shift+Z (Portal 自动注册)',
       'tray_hotkey_mode_system': '快捷键: 系统设置 (nextalk-toggle)',
@@ -202,6 +203,7 @@ class LanguageService {
       // 托盘菜单 (AC6)
       'tray_show_hide': 'Show / Hide',
       'tray_reconnect': 'Reconnect Fcitx5',
+      'tray_copy_last_original': 'Copy last original',
       // Story 3-10: hotkey mode display (read-only)
       'tray_hotkey_mode_portal': 'Hotkey: Super+Z, polish: Super+Shift+Z (Portal auto-registered)',
       'tray_hotkey_mode_system': 'Hotkey: System settings (nextalk-toggle)',

@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/constants/tray_constants.dart';
@@ -195,6 +197,48 @@ void main() {
 
       // 清理
       service.onReconnectFcitx = null;
+    });
+  });
+
+  group('复制上一次原文菜单项', () {
+    tearDown(() {
+      TrayService.instance.lastOriginalProvider = null;
+      LanguageService.instance.localeNotifier.value = const Locale('zh');
+    });
+
+    test('lastOriginalText 为 null 时禁用', () {
+      TrayService.instance.lastOriginalProvider = () => null;
+      final item = TrayService.instance.buildCopyLastOriginalItem();
+      expect(item.enabled, isFalse);
+      expect(item.label, '复制上一次原文');
+    });
+
+    test('未设置来源或为空串时同样禁用', () {
+      expect(TrayService.instance.buildCopyLastOriginalItem().enabled, isFalse);
+      TrayService.instance.lastOriginalProvider = () => '';
+      expect(TrayService.instance.buildCopyLastOriginalItem().enabled, isFalse);
+    });
+
+    test('有值时启用，点击写入剪贴板，英文标签', () async {
+      LanguageService.instance.localeNotifier.value = const Locale('en');
+      TrayService.instance.lastOriginalProvider = () => '你好 world';
+      final item = TrayService.instance.buildCopyLastOriginalItem();
+      expect(item.enabled, isTrue);
+      expect(item.label, 'Copy last original');
+      String? copied;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding
+          .instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+      item.onClicked?.call(item);
+      await Future<void>.delayed(Duration.zero);
+      expect(copied, '你好 world');
     });
   });
 }

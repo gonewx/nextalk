@@ -590,7 +590,11 @@ class HotkeyController {
     }
 
     // 记住本次上屏的原文 (供托盘"复制上一次原文")
-    if (finalText.isNotEmpty) _lastOriginalText = finalText;
+    if (finalText.isNotEmpty) {
+      _lastOriginalText = finalText;
+      // 托盘菜单项的可用状态依赖该文本，重建菜单 (托盘未初始化时为空操作)
+      TrayService.instance.rebuildMenu();
+    }
 
     // 4. SCP-002: 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)
     final backend = await decideInjectBackend(
