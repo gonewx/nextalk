@@ -34,11 +34,13 @@ class FakeProcess implements Process {
   }
 }
 
-/// 一次 chat 请求的预设响应：依次发送 chunks；hang 为 true 时发完不结束
+/// 一次 chat 请求的预设响应：依次发送 chunks；hang 为 true 时发完不结束；
+/// tail 不为 null 时用它代替结尾的 `data: [DONE]`
 class Reply {
   final List<String> chunks;
   final bool hang;
-  Reply(this.chunks, {this.hang = false});
+  final String? tail;
+  Reply(this.chunks, {this.hang = false, this.tail});
 }
 
 void main() {
@@ -71,7 +73,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     if (reply.hang) return;
-    req.response.write('data: [DONE]\n\n');
+    req.response.write(reply.tail ?? 'data: [DONE]\n\n');
     await req.response.close();
   }
 
@@ -230,6 +232,50 @@ void main() {
     final out = await make().run('嗯提交 PR 然后跑 CI', SubmitMode.polish);
     expect(out.text, contains('PR'));
     expect(out.text, contains('CI'));
+    expect(out.usedOriginal, isFalse);
+  });
+
+  test('error event mid-stream returns original', () async {
+    replies.add(Reply(['我们'],
+        tail: 'data: ${jsonEncode({
+          'error': {'code': 500, 'message': 'boom', 'type': 'server_error'}
+        })}\n\n'));
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'error');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('stream ending without DONE returns original', () async {
+    replies.add(Reply(['我们'], tail: ''));
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'error');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('finish_reason length returns original', () async {
+    replies.add(Reply(['我们'],
+        tail: 'data: ${jsonEncode({
+          'choices': [
+            {'delta': {}, 'finish_reason': 'length'}
+          ]
+        })}\n\ndata: [DONE]\n\n'));
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'error');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('finish_reason stop without DONE succeeds', () async {
+    replies.add(Reply(['我们四点开会。'],
+        tail: 'data: ${jsonEncode({
+          'choices': [
+            {'delta': {}, 'finish_reason': 'stop'}
+          ]
+        })}\n\n'));
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.text, '我们四点开会。');
     expect(out.usedOriginal, isFalse);
   });
 }

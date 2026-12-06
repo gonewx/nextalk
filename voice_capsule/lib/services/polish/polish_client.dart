@@ -42,6 +42,9 @@ class PolishClient {
           final body = await resp.transform(utf8.decoder).join();
           throw HttpException('llama-server ${resp.statusCode}: $body');
         }
+        // 只有收到 [DONE] 或 finish_reason == 'stop' 才算完成；
+        // 中途出错时 llama-server 发 error 事件后直接结束流，不发 [DONE]
+        var completed = false;
         await for (final line in resp
             .transform(utf8.decoder)
             .transform(const LineSplitter())) {
@@ -49,15 +52,30 @@ class PolishClient {
           final t = line.trim();
           if (!t.startsWith('data:')) continue;
           final data = t.substring(5).trim();
-          if (data == '[DONE]') break;
+          if (data == '[DONE]') {
+            completed = true;
+            break;
+          }
           final json = jsonDecode(data);
           if (json is! Map) continue;
+          if (json['error'] != null) {
+            throw HttpException('llama-server error: ${json['error']}');
+          }
           final choices = json['choices'];
           if (choices is! List || choices.isEmpty) continue;
           final first = choices.first;
           final delta = first is Map ? first['delta'] : null;
           final content = delta is Map ? delta['content'] : null;
           if (content is String && content.isNotEmpty) controller.add(content);
+          final finish = first is Map ? first['finish_reason'] : null;
+          if (finish == 'stop') {
+            completed = true;
+          } else if (finish != null) {
+            throw HttpException('llama-server finish_reason: $finish');
+          }
+        }
+        if (!cancelled && !completed) {
+          throw const HttpException('stream ended without [DONE]');
         }
       } catch (e, st) {
         if (!cancelled) controller.addError(e, st);
