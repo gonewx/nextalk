@@ -12,6 +12,9 @@ class FakeProcess implements Process {
   /// kill 时是否立即"退出"
   bool exitOnKill = true;
 
+  /// 不为 null 时，首次 kill 后延迟这么久才"退出"（模拟慢退出）
+  Duration? exitDelay;
+
   void crash([int code = 1]) {
     if (!_exit.isCompleted) _exit.complete(code);
   }
@@ -35,7 +38,12 @@ class FakeProcess implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     kills.add(signal);
-    if (exitOnKill) crash(-15);
+    final delay = exitDelay;
+    if (delay != null) {
+      if (kills.length == 1) Timer(delay, () => crash(-15));
+    } else if (exitOnKill) {
+      crash(-15);
+    }
     return true;
   }
 }
@@ -217,6 +225,20 @@ void main() {
     await m.stop();
     expect(m.isRunning, isFalse);
     expect(procs.single.kills, [ProcessSignal.sigterm]);
+  });
+
+  test('ensureRunning during in-flight stop keeps new files', () async {
+    final m = make();
+    await m.ensureRunning();
+    procs.single.exitDelay = const Duration(milliseconds: 300);
+    final stopping = m.stop();
+    final starting = m.ensureRunning();
+    await Future.wait([stopping, starting]);
+    expect(calls.length, 2);
+    expect(m.isRunning, isTrue);
+    expect(FileSystemEntity.typeSync(sock), isNot(FileSystemEntityType.notFound));
+    expect(File(pidFile).existsSync(), isTrue);
+    expect(File(pidFile).readAsStringSync().trim(), '${procs.last.pid}');
   });
 
   test('stop escalates to SIGKILL when SIGTERM is ignored', () async {

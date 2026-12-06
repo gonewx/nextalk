@@ -53,6 +53,7 @@ class LlamaServerProcess {
   Process? _process;
   bool _ready = false;
   Future<void>? _starting;
+  Future<void>? _stopping;
   Timer? _idleTimer;
 
   /// stop() 递增，用于让进行中的启动流程感知已被取消
@@ -100,11 +101,18 @@ class LlamaServerProcess {
   }
 
   Future<void> _start() async {
+    final gen = _generation;
+    // 等待进行中的 stop() 结束，否则它稍后会删掉新进程的 socket/pid 文件
+    while (_stopping != null) {
+      await _stopping;
+    }
+    if (gen != _generation) {
+      throw LlamaStartException('stopped during startup');
+    }
     final model = _modelPath();
     if (model == null) {
       throw LlamaStartException('polish model not found');
     }
-    final gen = _generation;
 
     await _cleanupStale();
 
@@ -218,28 +226,38 @@ class LlamaServerProcess {
   }
 
   /// 结束子进程：先 SIGTERM，2 秒后仍未退出再 SIGKILL；删除 socket 和 pid 文件
-  Future<void> stop() async {
+  Future<void> stop() {
     _generation++;
     _idleTimer?.cancel();
     _idleTimer = null;
     final proc = _process;
     _process = null;
     _ready = false;
-    if (proc != null) {
-      proc.kill(ProcessSignal.sigterm);
+    if (proc == null) return _stopping ?? Future.value();
+    late final Future<void> f;
+    f = _terminate(proc).whenComplete(() {
+      if (identical(_stopping, f)) _stopping = null;
+    });
+    return _stopping = f;
+  }
+
+  Future<void> _terminate(Process proc) async {
+    // 若有更早的 stop() 尚未结束，等它删完文件再继续
+    final previous = _stopping;
+    proc.kill(ProcessSignal.sigterm);
+    try {
+      await proc.exitCode.timeout(_killGrace);
+    } on TimeoutException {
+      proc.kill(ProcessSignal.sigkill);
       try {
         await proc.exitCode.timeout(_killGrace);
       } on TimeoutException {
-        proc.kill(ProcessSignal.sigkill);
-        try {
-          await proc.exitCode.timeout(_killGrace);
-        } on TimeoutException {
-          // 放弃等待
-        }
+        // 放弃等待
       }
-      _deleteQuietly(_socketPath);
-      _deleteQuietly(_pidFilePath);
     }
+    if (previous != null) await previous;
+    _deleteQuietly(_socketPath);
+    _deleteQuietly(_pidFilePath);
   }
 
   /// 启动前清理：结束 pid 文件里仍存活的 llama-server，删除残留 socket
