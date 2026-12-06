@@ -10,6 +10,13 @@ class FakePunctuator implements Punctuator {
   String addPunct(String text) => '$text。';
 }
 
+class FixedPunctuator implements Punctuator {
+  final String output;
+  FixedPunctuator(this.output);
+  @override
+  String addPunct(String text) => output;
+}
+
 class ThrowingPunctuator implements Punctuator {
   @override
   String addPunct(String text) => throw StateError('boom');
@@ -40,6 +47,22 @@ void main() {
           applyPunctuation('你好',
               punctuator: FakePunctuator(), enabled: true, isZipformer: true),
           '你好。');
+    });
+    test('纯英文结果的全角标点转半角并补空格', () {
+      expect(
+          applyPunctuation('hello how are you today i am fine',
+              punctuator: FixedPunctuator('hello，how are you today？i am fine。'),
+              enabled: true,
+              isZipformer: true),
+          'hello, how are you today? i am fine.');
+    });
+    test('含中文的结果保持模型输出', () {
+      expect(
+          applyPunctuation('我们用python写代码',
+              punctuator: FixedPunctuator('我们用 python 写代码，hello，world。'),
+              enabled: true,
+              isZipformer: true),
+          '我们用 python 写代码，hello，world。');
     });
     test('addPunct 抛异常时返回原文', () {
       expect(

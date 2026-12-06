@@ -94,8 +94,29 @@ String applyPunctuation(
 }) {
   if (!isZipformer || !enabled || punctuator == null || raw.isEmpty) return raw;
   try {
-    return punctuator.addPunct(raw);
+    return _halfWidthIfNoCjk(punctuator.addPunct(raw));
   } catch (_) {
     return raw;
   }
+}
+
+final RegExp _hasCjk = RegExp('[㐀-䶿一-鿿豈-﫿]');
+final RegExp _fullWidthPunct = RegExp(r'[，。？！；：]');
+const Map<String, String> _halfWidthMap = {
+  '，': ',',
+  '。': '.',
+  '？': '?',
+  '！': '!',
+  '；': ';',
+  '：': ':',
+};
+
+/// 纯英文结果把全角标点转半角，并在后面缺空格时补一个空格；含中文时保持原样
+String _halfWidthIfNoCjk(String text) {
+  if (_hasCjk.hasMatch(text)) return text;
+  return text.replaceAllMapped(_fullWidthPunct, (m) {
+    final end = m.end;
+    final needSpace = end < text.length && !RegExp(r'\s').hasMatch(text[end]);
+    return '${_halfWidthMap[m.group(0)]}${needSpace ? ' ' : ''}';
+  });
 }
