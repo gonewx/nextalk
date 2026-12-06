@@ -424,15 +424,12 @@ class _SettingsWindowState extends State<SettingsWindow> {
                     customPath:
                         SettingsService.instance.polishCustomModelPath) !=
                 null,
-            onDownload: (model, onProgress) {
-              _setBusy(true);
-              return widget.modelManager
-                  .ensurePolishModelReady(model,
-                      onProgress: (progress, status,
-                              {int downloaded = 0, int total = 0}) =>
-                          onProgress(progress))
-                  .whenComplete(() => _setBusy(false));
-            },
+            // 不锁定窗口：同一模型的下载由 ModelManager 共享，关窗后在后台继续
+            onDownload: (model, onProgress) => widget.modelManager
+                .ensurePolishModelReady(model,
+                    onProgress: (progress, status,
+                            {int downloaded = 0, int total = 0}) =>
+                        onProgress(progress)),
             onSave: SettingsService.instance.savePolishSettings),
         UpdateSection(isZh: isZh, onBusyChanged: _setBusy),
         const SizedBox(height: 16),

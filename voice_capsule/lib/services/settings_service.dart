@@ -46,6 +46,9 @@ class SettingsService {
   /// Story 2-7: 引擎切换回调 (由 main.dart 注入)
   EngineSwitchCallback? onEngineSwitch;
 
+  /// 在设置里打开自动补标点后调用 (由 main.dart 注入，后台装配标点器，无需重启)
+  void Function()? onAutoPunctuationEnabled;
+
   /// 是否已初始化
   bool get isInitialized => _isInitialized;
 
@@ -318,6 +321,7 @@ class SettingsService {
         translateTo: translateTo,
         autoPunctuation: autoPunctuation);
     await _loadYamlConfig();
+    if (autoPunctuation == true) onAutoPunctuationEnabled?.call();
   }
 
   Map get _qwen3AsrSettings {

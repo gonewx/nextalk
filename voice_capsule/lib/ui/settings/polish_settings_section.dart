@@ -85,6 +85,7 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
 
   Future<void> _download() async {
     final target = _model;
+    if (!mounted) return;
     setState(() {
       _downloading = target;
       _progress = 0;

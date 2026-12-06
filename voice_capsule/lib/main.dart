@@ -598,6 +598,9 @@ Future<void> main(List<String> args) async {
     // 7.1 预初始化 ASR 引擎 (触发 onnxruntime JIT 编译，避免第一次录音延迟)
     await _preInitializeEngine(modelManager);
     _setUpPunctuatorIfZipformer(modelManager);
+    // 运行时在设置里打开自动补标点：后台装配标点器，下次录音即生效
+    SettingsService.instance.onAutoPunctuationEnabled =
+        () => _setUpPunctuatorIfZipformer(modelManager);
 
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();

@@ -74,16 +74,95 @@ class PunctuationService {
 
   static Punctuator? current;
 
+  /// 进行中的装配；启动与设置里打开开关可能同时触发，只跑一次
+  static Future<void>? _settingUp;
+
   /// 后台确保标点模型就绪并创建标点器；任何失败都静默降级为不加标点
   static Future<void> setUp(
+      Future<bool> Function() ensureModel, String modelFile) {
+    if (current != null) return Future.value();
+    return _settingUp ??= _setUp(ensureModel, modelFile)
+        .whenComplete(() => _settingUp = null);
+  }
+
+  static Future<void> _setUp(
       Future<bool> Function() ensureModel, String modelFile) async {
-    if (current != null) return;
     try {
       if (!await ensureModel()) return;
       current ??= SherpaPunctuator.tryCreate(modelFile);
     } catch (_) {}
   }
 }
+
+/// 录音预览的补标点节流。标点模型在主 isolate 上同步运行，200 字约 34 ms，
+/// 每个识别片段都跑会掉帧，所以最多每 [interval] 跑一次；
+/// 其余时间复用上次结果里与当前原文相同的前缀，再拼上未加标点的新尾巴。
+/// 上屏不经过本类，总是完整补标点。
+class PreviewPunctuationThrottle {
+  PreviewPunctuationThrottle(
+      {this.interval = const Duration(milliseconds: 300),
+      Duration Function()? clock})
+      : _clock = clock ?? _monotonicClock();
+
+  static Duration Function() _monotonicClock() {
+    final sw = Stopwatch()..start();
+    return () => sw.elapsed;
+  }
+
+  final Duration interval;
+  final Duration Function() _clock;
+  String? _raw;
+  String _out = '';
+  Duration? _at;
+
+  /// 新一次录音开始时调用
+  void reset() {
+    _raw = null;
+    _out = '';
+    _at = null;
+  }
+
+  String apply(String raw, String Function(String raw) punctuate) {
+    final now = _clock();
+    final last = _at;
+    if (_raw == raw) return _out;
+    if (_raw != null && last != null && now - last < interval) {
+      final reused = _reusePrefix(raw);
+      if (reused != null) return reused;
+    }
+    _raw = raw;
+    _out = punctuate(raw);
+    _at = now;
+    return _out;
+  }
+
+  /// 把原文与上次原文的公共前缀对应到上次结果上；对应不上返回 null
+  String? _reusePrefix(String raw) {
+    final prev = _raw!;
+    var common = 0;
+    while (common < raw.length &&
+        common < prev.length &&
+        raw.codeUnitAt(common) == prev.codeUnitAt(common)) {
+      common++;
+    }
+    if (common == 0) return null;
+    var j = 0;
+    var k = 0;
+    while (k < common && j < _out.length) {
+      if (_out.codeUnitAt(j) == prev.codeUnitAt(k)) {
+        k++;
+      } else if (!_insertedByPunctuator.hasMatch(_out[j])) {
+        return null;
+      }
+      j++;
+    }
+    if (k < common) return null;
+    // 停在第 common 个原文字符之后，前缀末尾的标点（如句号）不带入
+    return _out.substring(0, j) + raw.substring(common);
+  }
+}
+
+final RegExp _insertedByPunctuator = RegExp(r'[，。？！、；：,.?!;:\s]');
 
 /// 仅在 Zipformer 引擎、开关打开且标点器可用时补标点；失败时返回原文
 String applyPunctuation(

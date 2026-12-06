@@ -106,6 +106,9 @@ class HotkeyController {
   /// 最近一次预览文本 (处理中状态继续显示，避免胶囊文字突然清空)
   String _lastPreviewText = '';
 
+  /// 预览补标点节流 (上屏仍完整补标点)
+  final _previewPunctuation = PreviewPunctuationThrottle();
+
   /// Story 3-7: 保存提交失败的文本 (AC15: 文本保护)
   String? _lastRecognizedText;
 
@@ -462,6 +465,7 @@ class HotkeyController {
     _state = HotkeyState.recording;
     _submitCancelled = false;
     _lastPreviewText = '';
+    _previewPunctuation.reset();
 
     // 1. 先显示"麦克风准备中"：麦克风从挂起恢复的前 ~1s 输出不可用，
     //    等流水线确认稳定后再切到"正在聆听"，引导用户在可用时开口
@@ -778,14 +782,24 @@ class HotkeyController {
     return true;
   }
 
-  /// 识别文本后处理 (自动纠错)，失败时退回原文，绝不丢字
-  String _postProcess(String text) {
+  /// 识别文本后处理 (自动纠错)，失败时退回原文，绝不丢字。
+  /// [preview] 为 true 时补标点经节流 (最多每 300ms 跑一次模型)
+  String _postProcess(String text, {bool preview = false}) {
     try {
       final settings = SettingsService.instance;
-      final punctuated = applyPunctuation(text,
-          punctuator: PunctuationService.current,
+      final punctuator = PunctuationService.current;
+      final isZipformer = settings.actualEngineType == EngineType.zipformer;
+      String punctuate(String raw) => applyPunctuation(raw,
+          punctuator: punctuator,
           enabled: settings.autoPunctuation,
-          isZipformer: settings.actualEngineType == EngineType.zipformer);
+          isZipformer: isZipformer);
+      final throttled = preview &&
+          isZipformer &&
+          settings.autoPunctuation &&
+          punctuator != null;
+      final punctuated = throttled
+          ? _previewPunctuation.apply(text, punctuate)
+          : punctuate(text);
       return settings.textPostProcessor.process(punctuated);
     } catch (e) {
       // ignore: avoid_print
@@ -987,7 +1001,7 @@ class HotkeyController {
   void _onRecognitionResult(String text) {
     if (_state == HotkeyState.recording) {
       // 预览与上屏走同一个后处理器，所见即所得
-      _lastPreviewText = _postProcess(text);
+      _lastPreviewText = _postProcess(text, preview: true);
       _updateState(CapsuleStateData.listening(text: _lastPreviewText));
     }
   }

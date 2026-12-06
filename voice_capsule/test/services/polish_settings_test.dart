@@ -101,4 +101,24 @@ void main() {
     expect(identical(settings.textPostProcessor, before), isFalse);
     expect(file.readAsStringSync(), contains('日本語'));
   });
+
+  test('运行时打开自动补标点会触发标点器装配回调', () async {
+    await load('text:\n  auto_punctuation: false\n');
+    var calls = 0;
+    settings.onAutoPunctuationEnabled = () => calls++;
+    addTearDown(() => settings.onAutoPunctuationEnabled = null);
+    Future<void> save({String? translateTo, bool? autoPunctuation}) =>
+        IOOverrides.runZoned(
+            () => settings.savePolishSettings(
+                translateTo: translateTo, autoPunctuation: autoPunctuation),
+            createFile: (path) => Zone.root.run(() => File(
+                path == SettingsConstants.settingsFilePath ? file.path : path)));
+    await save(translateTo: '日本語');
+    expect(calls, 0);
+    await save(autoPunctuation: false);
+    expect(calls, 0);
+    await save(autoPunctuation: true);
+    expect(settings.autoPunctuation, isTrue);
+    expect(calls, 1);
+  });
 }

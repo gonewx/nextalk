@@ -23,6 +23,87 @@ class ThrowingPunctuator implements Punctuator {
 }
 
 void main() {
+  test('并发 setUp 只准备一次模型', () async {
+    var calls = 0;
+    final gate = Completer<bool>();
+    Future<bool> ensure() {
+      calls++;
+      return gate.future;
+    }
+
+    final a = PunctuationService.setUp(ensure, '/nonexistent/model.onnx');
+    final b = PunctuationService.setUp(ensure, '/nonexistent/model.onnx');
+    gate.complete(false);
+    await Future.wait([a, b]);
+    expect(calls, 1);
+    expect(PunctuationService.current, isNull);
+  });
+
+  group('PreviewPunctuationThrottle', () {
+    late Duration now;
+    late int runs;
+    late PreviewPunctuationThrottle throttle;
+    // 模拟标点模型：在"会"后加逗号，末尾加句号
+    String punct(String s) {
+      runs++;
+      return '${s.replaceAll('会', '会，')}。';
+    }
+
+    setUp(() {
+      now = Duration.zero;
+      runs = 0;
+      throttle = PreviewPunctuationThrottle(clock: () => now);
+    });
+
+    test('窗口内复用上次结果的前缀并拼上新尾巴，不重复调用模型', () {
+      expect(throttle.apply('今天开会我们', punct), '今天开会，我们。');
+      expect(runs, 1);
+      now = const Duration(milliseconds: 100);
+      // 末尾句号不会出现在句中
+      expect(throttle.apply('今天开会我们讨论', punct), '今天开会，我们讨论');
+      expect(runs, 1);
+      now = const Duration(milliseconds: 200);
+      expect(throttle.apply('今天开会我们', punct), '今天开会，我们。');
+      expect(runs, 1);
+    });
+
+    test('距上次运行满间隔后重新补标点', () {
+      throttle.apply('今天开会', punct);
+      now = const Duration(milliseconds: 300);
+      expect(throttle.apply('今天开会我们讨论', punct), '今天开会，我们讨论。');
+      expect(runs, 2);
+    });
+
+    test('识别结果改写了末尾时用公共前缀', () {
+      throttle.apply('今天开会我们讨', punct);
+      now = const Duration(milliseconds: 50);
+      expect(throttle.apply('今天开会我们讨论', punct), '今天开会，我们讨论');
+      now = const Duration(milliseconds: 60);
+      expect(throttle.apply('今天开会我门', punct), '今天开会，我门');
+      expect(runs, 1);
+    });
+
+    test('无法对应前缀时立即补标点', () {
+      String upper(String s) {
+        runs++;
+        return s.toUpperCase();
+      }
+
+      throttle.apply('hello world', upper);
+      now = const Duration(milliseconds: 50);
+      expect(throttle.apply('hello world again', upper), 'HELLO WORLD AGAIN');
+      expect(runs, 2);
+    });
+
+    test('reset 后第一次调用立即补标点', () {
+      throttle.apply('今天开会', punct);
+      throttle.reset();
+      now = const Duration(milliseconds: 10);
+      expect(throttle.apply('明天开会', punct), '明天开会，。');
+      expect(runs, 2);
+    });
+  });
+
   group('applyPunctuation', () {
     test('非 Zipformer 引擎原样返回', () {
       expect(
