@@ -35,12 +35,13 @@ class FakeProcess implements Process {
 }
 
 /// 一次 chat 请求的预设响应：依次发送 chunks；hang 为 true 时发完不结束；
-/// tail 不为 null 时用它代替结尾的 `data: [DONE]`
+/// tail 不为 null 时用它代替结尾的 `data: [DONE]`；gaps[i] 为发送第 i 块前的等待
 class Reply {
   final List<String> chunks;
   final bool hang;
   final String? tail;
-  Reply(this.chunks, {this.hang = false, this.tail});
+  final List<Duration>? gaps;
+  Reply(this.chunks, {this.hang = false, this.tail, this.gaps});
 }
 
 void main() {
@@ -67,7 +68,12 @@ void main() {
     req.response.headers.contentType =
         ContentType('text', 'event-stream', charset: 'utf-8');
     req.response.bufferOutput = false;
-    for (final c in reply.chunks) {
+    for (var i = 0; i < reply.chunks.length; i++) {
+      final c = reply.chunks[i];
+      final gap = reply.gaps != null && i < reply.gaps!.length
+          ? reply.gaps![i]
+          : Duration.zero;
+      if (gap > Duration.zero) await Future<void>.delayed(gap);
       req.response.write(sse(c));
       await req.response.flush();
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -100,6 +106,8 @@ void main() {
   PolishService make({
     String? Function()? modelPath,
     Duration timeout = const Duration(seconds: 5),
+    Duration stall = PolishService.stallTimeout,
+    Duration perChar = PolishService.perCharBudget,
     TextPostProcessor processor = const TextPostProcessor(),
   }) {
     final mp = modelPath ?? () => '/models/m.gguf';
@@ -120,6 +128,8 @@ void main() {
       maxChars: () => 500,
       translateTarget: () => 'English',
       postProcessor: () => processor,
+      stallTimeout: stall,
+      perCharBudget: perChar,
     );
   }
 
@@ -186,6 +196,74 @@ void main() {
     expect(out.reason, 'timeout');
     expect(out.text, '嗯我们四点开会');
     expect(out.usedOriginal, isTrue);
+  });
+
+  test('slow but steady stream finishing after timeout succeeds', () async {
+    const gap = Duration(milliseconds: 150);
+    replies.add(Reply(['我', '们', '四', '点', '开', '会。'],
+        gaps: List.filled(6, gap)));
+    final sw = Stopwatch()..start();
+    final out = await make(
+            timeout: const Duration(milliseconds: 300),
+            stall: const Duration(milliseconds: 400),
+            perChar: const Duration(milliseconds: 300))
+        .run('嗯我们四点开会', SubmitMode.polish);
+    expect(sw.elapsedMilliseconds, greaterThan(300));
+    expect(out.usedOriginal, isFalse, reason: '${out.reason}');
+    expect(out.text, '我们四点开会。');
+  });
+
+  test('stall mid-stream returns original with timeout', () async {
+    replies.add(Reply(['我们'], hang: true));
+    final sw = Stopwatch()..start();
+    final out = await make(
+            timeout: const Duration(seconds: 2),
+            stall: const Duration(milliseconds: 200),
+            perChar: const Duration(milliseconds: 500))
+        .run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'timeout');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+    expect(sw.elapsedMilliseconds, lessThan(1500));
+  });
+
+  test('no first token within timeout returns original', () async {
+    replies.add(Reply([], hang: true));
+    final sw = Stopwatch()..start();
+    final out = await make(
+            timeout: const Duration(milliseconds: 300),
+            stall: const Duration(seconds: 5),
+            perChar: const Duration(seconds: 1))
+        .run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'timeout');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+    expect(sw.elapsedMilliseconds, lessThan(2000));
+  });
+
+  test('steady stream beyond the hard cap returns original', () async {
+    replies.add(Reply(List.filled(20, '我'),
+        gaps: List.filled(20, const Duration(milliseconds: 50))));
+    final out = await make(
+            timeout: const Duration(milliseconds: 200),
+            stall: const Duration(milliseconds: 300),
+            perChar: const Duration(milliseconds: 10))
+        .run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'timeout');
+    expect(out.text, '嗯我们四点开会');
+  });
+
+  test('translate stage gets its own first-token budget', () async {
+    const gap = Duration(milliseconds: 200);
+    replies.add(Reply(['四点', '开会。'], gaps: [gap, gap]));
+    replies.add(Reply(['Meeting at 4.'], gaps: [gap]));
+    final out = await make(
+            timeout: const Duration(milliseconds: 350),
+            stall: const Duration(milliseconds: 400),
+            perChar: const Duration(milliseconds: 100))
+        .run('嗯四点开会', SubmitMode.translate);
+    expect(out.usedOriginal, isFalse, reason: '${out.reason}');
+    expect(out.text, 'Meeting at 4.');
   });
 
   test('cancel mid-stream returns original', () async {

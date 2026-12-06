@@ -66,13 +66,26 @@ class PolishService implements Polisher {
     required int Function() maxChars,
     required String Function() translateTarget,
     required TextPostProcessor Function() postProcessor,
+    Duration stallTimeout = PolishService.stallTimeout,
+    Duration perCharBudget = PolishService.perCharBudget,
   })  : _server = server,
         _client = PolishClient(server),
         _modelPath = modelPath,
         _timeout = timeout,
         _maxChars = maxChars,
         _translateTarget = translateTarget,
-        _postProcessor = postProcessor;
+        _postProcessor = postProcessor,
+        _stallTimeout = stallTimeout,
+        _perCharBudget = perCharBudget;
+
+  /// 开始出字后，超过这么久没有新内容就视为卡住
+  static const Duration stallTimeout = Duration(seconds: 5);
+
+  /// 每阶段硬上限中按输入字数追加的时间
+  static const Duration perCharBudget = Duration(milliseconds: 100);
+
+  final Duration _stallTimeout;
+  final Duration _perCharBudget;
 
   final LlamaServerProcess _server;
   final PolishClient _client;
@@ -111,11 +124,12 @@ class PolishService implements Polisher {
     if (trimmed.length > _maxChars()) return fallback('too_long_input');
     if (_modelPath() == null) return fallback('model_missing');
 
-    // 超时与取消共用一个"中止"信号，整个 run（含启动和两步请求）共用一个超时
+    // 超时与取消共用一个"中止"信号。超时按进度计算（见 _Watchdog）：
+    // 第一阶段的首字预算从这里开始，包含 llama-server 冷启动
     final abort = Completer<String>();
-    final timer = Timer(_timeout(), () {
-      if (!abort.isCompleted) abort.complete('timeout');
-    });
+    final timeout = _timeout();
+    final watchdog = _Watchdog(abort)
+      ..startStage(timeout, timeout + _perCharBudget * trimmed.length);
     if (cancel != null) {
       unawaited(cancel.whenCancelled.then((_) {
         if (!abort.isCompleted) abort.complete('cancelled');
@@ -137,6 +151,7 @@ class PolishService implements Polisher {
         stage: PolishStage.polishing,
         onPartial: onPartial,
         abort: abort,
+        watchdog: watchdog,
       );
       if (polishedRaw.$2 != null) return fallback(polishedRaw.$2!);
       final rejected =
@@ -151,12 +166,15 @@ class PolishService implements Polisher {
         return PolishOutcome(text: polished, usedOriginal: false);
       }
 
+      // 翻译阶段重新给首字预算和硬上限（字数取润色结果的长度）
+      watchdog.startStage(timeout, timeout + _perCharBudget * polished.length);
       final translatedRaw = await _stream(
         translateMessages(polished, _translateTarget()),
         maxTokens: min(1024, polished.length * 3 + 64),
         stage: PolishStage.translating,
         onPartial: onPartial,
         abort: abort,
+        watchdog: watchdog,
       );
       if (translatedRaw.$2 != null) return fallback(translatedRaw.$2!);
       final rejectedT =
@@ -166,7 +184,7 @@ class PolishService implements Polisher {
     } catch (_) {
       return fallback('error');
     } finally {
-      timer.cancel();
+      watchdog.cancel();
     }
   }
 
@@ -191,6 +209,7 @@ class PolishService implements Polisher {
     required PolishStage stage,
     required void Function(PolishStage stage, String partial)? onPartial,
     required Completer<String> abort,
+    required _Watchdog watchdog,
   }) async {
     if (abort.isCompleted) return (null, await abort.future);
     final buf = StringBuffer();
@@ -199,6 +218,7 @@ class PolishService implements Polisher {
       (chunk) {
         if (abort.isCompleted || done.isCompleted) return;
         buf.write(chunk);
+        watchdog.progress(_stallTimeout);
         onPartial?.call(stage, buf.toString());
       },
       onError: (Object _) {
@@ -215,5 +235,41 @@ class PolishService implements Polisher {
       return (null, r);
     }
     return (buf.toString(), null);
+  }
+}
+
+/// 按进度计算的超时，同一时刻只有一个计时器：
+/// - 每个阶段开始时给 `timeout_seconds` 的首字预算（第一阶段还包含冷启动）；
+/// - 开始出字后，每收到一块就把计时器重置为卡顿阈值（默认 5 秒）；
+/// - 每个阶段另有硬上限：`timeout_seconds + 输入字数 × 0.1 秒`，从阶段开始计，
+///   计时器到期时间不会超过它，避免模型不停输出拖住上屏。
+/// 任一计时到期都以 'timeout' 完成中止信号，调用方据此上屏原文。
+class _Watchdog {
+  _Watchdog(this._abort);
+
+  final Completer<String> _abort;
+  final Stopwatch _clock = Stopwatch()..start();
+  Timer? _timer;
+  Duration _hardDeadline = Duration.zero;
+
+  void startStage(Duration firstToken, Duration hardCap) {
+    _hardDeadline = _clock.elapsed + hardCap;
+    _arm(firstToken);
+  }
+
+  void progress(Duration stall) => _arm(stall);
+
+  void _arm(Duration wait) {
+    _timer?.cancel();
+    final remaining = _hardDeadline - _clock.elapsed;
+    final d = wait < remaining ? wait : remaining;
+    _timer = Timer(d.isNegative ? Duration.zero : d, () {
+      if (!_abort.isCompleted) _abort.complete('timeout');
+    });
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
   }
 }

@@ -190,7 +190,8 @@ polish:
   # threads: 4
   # 空闲多少分钟后结束 llama-server (1-1440，默认 10)
   # idle_exit_minutes: 10
-  # 单次润色/翻译的超时秒数 (3-120，默认 20)，超时则上屏原文
+  # 首字超时秒数 (3-120，默认 20)：每个阶段 (润色、翻译) 从开始到出第一个字的上限，含冷启动；
+  # 出字后连续 5 秒没有新内容，或超过 该值 + 字数×0.1 秒，也算超时；超时则上屏原文
   # timeout_seconds: 20
   # 超过该字数不润色，直接上屏原文
   # max_chars: 500
@@ -297,7 +298,8 @@ polish:
   # threads: 4
   # Minutes of idleness before llama-server exits (1-1440, default 10)
   # idle_exit_minutes: 10
-  # Timeout in seconds for one polish/translate request (3-120, default 20); on timeout the original text is committed
+  # Time-to-first-token timeout in seconds (3-120, default 20) for each stage (polish, translate), including cold start;
+  # once text flows, 5 s without new text, or more than this value + 0.1 s per character, also times out; on timeout the original text is committed
   # timeout_seconds: 20
   # Texts longer than this many characters are committed as-is without polishing
   # max_chars: 500
