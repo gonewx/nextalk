@@ -4,6 +4,7 @@ import '../constants/settings_constants.dart';
 import 'language_service.dart';
 import 'asr/deepseek_asr_client.dart';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import 'asr/asr_engine.dart';
@@ -108,6 +109,10 @@ class HotkeyController {
 
   /// 预览补标点节流 (上屏仍完整补标点)
   final _previewPunctuation = PreviewPunctuationThrottle();
+
+  /// 重建托盘菜单 (测试可替换)
+  @visibleForTesting
+  Future<void> Function() rebuildTrayMenu = TrayService.instance.rebuildMenu;
 
   /// Story 3-7: 保存提交失败的文本 (AC15: 文本保护)
   String? _lastRecognizedText;
@@ -595,9 +600,15 @@ class HotkeyController {
 
     // 记住本次上屏的原文 (供托盘"复制上一次原文")
     if (finalText.isNotEmpty) {
+      final hadOriginal = _lastOriginalText?.isNotEmpty ?? false;
       _lastOriginalText = finalText;
-      // 托盘菜单项的可用状态依赖该文本，重建菜单 (托盘未初始化时为空操作)
-      TrayService.instance.rebuildMenu();
+      // 菜单项只在第一次有原文时从禁用变为可用，之后点击时才读取文本，无需每次重建
+      if (!hadOriginal) {
+        unawaited(rebuildTrayMenu().catchError((Object e) {
+          // ignore: avoid_print
+          print('[HotkeyController] ⚠️ 重建托盘菜单失败: $e');
+        }));
+      }
     }
 
     // 4. SCP-002: 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)

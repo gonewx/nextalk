@@ -180,6 +180,27 @@ void main() {
     expect(controller.state, HotkeyState.idle);
   });
 
+  test('tray menu is rebuilt only when last original becomes available',
+      () async {
+    await setUpController();
+    var rebuilds = 0;
+    final original = controller.rebuildTrayMenu;
+    controller.rebuildTrayMenu = () async {
+      rebuilds++;
+      throw StateError('tray failed');
+    };
+    addTearDown(() => controller.rebuildTrayMenu = original);
+    await controller.toggle();
+    await controller.toggle();
+    expect(rebuilds, 1);
+    pipeline.transcript = '第二次';
+    await controller.toggle();
+    await controller.toggle();
+    expect(rebuilds, 1);
+    expect(fcitx.sent, ['原文', '第二次']);
+    expect(controller.lastOriginalText, '第二次');
+  });
+
   test('polish stop commits polished text', () async {
     await setUpController();
     await controller.toggle();
