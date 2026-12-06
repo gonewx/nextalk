@@ -21,6 +21,7 @@ import 'services/hotkey_service.dart';
 import 'services/language_service.dart';
 import 'services/model_manager.dart';
 import 'services/portal_hotkey_service.dart';
+import 'services/punctuation_service.dart';
 import 'services/settings_service.dart';
 import 'services/single_instance.dart';
 import 'services/tray_service.dart';
@@ -243,6 +244,21 @@ Future<void> _preInitializeEngine(ModelManager modelManager) async {
   } else {
     DiagnosticLogger.instance.warn('main', '⚠️ ASR 引擎预初始化失败: $error');
   }
+}
+
+/// Zipformer 引擎就绪后在后台确保标点模型并创建标点器，不阻塞启动和上屏
+void _setUpPunctuatorIfZipformer(ModelManager modelManager) {
+  if (SettingsService.instance.actualEngineType != EngineType.zipformer ||
+      !SettingsService.instance.autoPunctuation) {
+    return;
+  }
+  unawaited(PunctuationService.setUp(() async {
+    final error = await modelManager.ensurePunctuationModelReady();
+    if (error != ModelError.none) {
+      DiagnosticLogger.instance.warn('main', '⚠️ 标点模型准备失败: $error');
+    }
+    return error == ModelError.none;
+  }, modelManager.punctuationModelFilePath));
 }
 
 /// 用静音数据跑一轮真实推理，触发 onnxruntime 的懒初始化
@@ -489,6 +505,7 @@ Future<void> main(List<String> args) async {
 
     // 7.1 预初始化 ASR 引擎 (触发 onnxruntime JIT 编译，避免第一次录音延迟)
     await _preInitializeEngine(modelManager);
+    _setUpPunctuatorIfZipformer(modelManager);
 
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();
@@ -628,6 +645,7 @@ Future<void> main(List<String> args) async {
         // 切换后重新预初始化+预热 (switchEngine 换入的新引擎未初始化，
         // 此处立即预热，首次按键不付模型加载代价)
         await _preInitializeEngine(modelManager);
+        _setUpPunctuatorIfZipformer(modelManager);
 
         DiagnosticLogger.instance.info('main', 'ASR 引擎切换完成: $newEngineType');
       }

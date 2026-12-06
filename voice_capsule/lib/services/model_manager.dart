@@ -125,6 +125,19 @@ class ModelConfigs {
     isSingleFile: true,
   );
 
+  /// CT-Transformer 中英标点模型 (int8，约 62 MiB)，仅 Zipformer 使用
+  static const punctuation = ModelConfig(
+    displayName: 'CT-Transformer 标点 (int8)',
+    dirName: 'punct',
+    archiveTopDir:
+        'sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8',
+    defaultUrl:
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/'
+        'sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2',
+    sha256: 'c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1',
+    requiredFilePrefixes: ['model.int8.onnx'],
+  );
+
   /// 根据引擎类型获取配置
   static ModelConfig forEngine(EngineType type) {
     switch (type) {
@@ -1197,6 +1210,61 @@ models/vad/
         return ModelError.diskSpaceError;
       }
       return ModelError.permissionDenied;
+    } catch (_) {
+      return ModelError.networkError;
+    }
+  }
+
+  /// 标点模型目录
+  String get punctuationModelPath =>
+      '$_modelBaseDir/${ModelConfigs.punctuation.dirName}';
+
+  /// 标点模型文件路径
+  String get punctuationModelFilePath =>
+      '$punctuationModelPath/model.int8.onnx';
+
+  /// 标点模型是否就绪
+  bool get isPunctuationModelReady {
+    final file = File(punctuationModelFilePath);
+    return file.existsSync() && file.lengthSync() > 0;
+  }
+
+  /// 确保标点模型就绪 (下载 → 校验 → 解压，剥离顶层目录)
+  Future<ModelError> ensurePunctuationModelReady(
+      {ProgressCallback? onProgress}) async {
+    final config = ModelConfigs.punctuation;
+    if (isPunctuationModelReady) {
+      onProgress?.call(1.0, '${config.displayName} 模型已就绪',
+          downloaded: 0, total: 0);
+      return ModelError.none;
+    }
+    final tempPath = '$_xdgDataHome/nextalk/temp_${config.dirName}.tar.bz2';
+    final tempFile = File(tempPath);
+    try {
+      await _downloadFile(
+        url: config.defaultUrl,
+        tempPath: tempPath,
+        onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
+            onProgress?.call(p * 0.8, s, downloaded: downloaded, total: total),
+      );
+      if (!await _verifyChecksumForFile(tempPath, config.sha256!)) {
+        tempFile.deleteSync();
+        return ModelError.checksumMismatch;
+      }
+      onProgress?.call(0.8, '解压中...', downloaded: 0, total: 0);
+      final targetPath = punctuationModelPath;
+      await Isolate.run(
+          () => _extractInIsolate(tempPath, targetPath, config.archiveTopDir));
+      if (tempFile.existsSync()) tempFile.deleteSync();
+      if (!isPunctuationModelReady) return ModelError.extractionFailed;
+      onProgress?.call(1.0, '${config.displayName} 模型准备完成',
+          downloaded: 0, total: 0);
+      return ModelError.none;
+    } on FileSystemException catch (e) {
+      _cleanupTempFile(tempFile);
+      return e.message.contains('No space')
+          ? ModelError.diskSpaceError
+          : ModelError.permissionDenied;
     } catch (_) {
       return ModelError.networkError;
     }

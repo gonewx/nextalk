@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'asr/asr_engine.dart';
 import 'audio_inference_pipeline.dart';
 import 'cancel_key_service.dart';
+import 'punctuation_service.dart';
 import 'settings_service.dart';
 import 'tray_service.dart';
 import 'window_service.dart';
@@ -647,7 +648,12 @@ class HotkeyController {
   /// 识别文本后处理 (自动纠错)，失败时退回原文，绝不丢字
   String _postProcess(String text) {
     try {
-      return SettingsService.instance.textPostProcessor.process(text);
+      final settings = SettingsService.instance;
+      final punctuated = applyPunctuation(text,
+          punctuator: PunctuationService.current,
+          enabled: settings.autoPunctuation,
+          isZipformer: settings.actualEngineType == EngineType.zipformer);
+      return settings.textPostProcessor.process(punctuated);
     } catch (e) {
       // ignore: avoid_print
       print('[HotkeyController] ⚠️ 文本后处理失败，使用原文: $e');

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ffi/ffi.dart';
 import 'package:voice_capsule/ffi/sherpa_offline_bindings.dart';
 import 'package:voice_capsule/ffi/sherpa_onnx_bindings.dart';
+import 'package:voice_capsule/ffi/sherpa_punctuation_bindings.dart';
 import 'package:voice_capsule/ffi/sherpa_vad_bindings.dart';
 
 void main() {
@@ -87,6 +88,10 @@ void main() {
         reason: 'SherpaOnnxVadModelConfig');
     expect(sizeOf<SherpaOnnxSpeechSegment>(), 24,
         reason: 'SherpaOnnxSpeechSegment');
+    expect(sizeOf<SherpaOnnxOfflinePunctuationModelConfig>(), 24,
+        reason: 'SherpaOnnxOfflinePunctuationModelConfig');
+    expect(sizeOf<SherpaOnnxOfflinePunctuationConfig>(), 24,
+        reason: 'SherpaOnnxOfflinePunctuationConfig');
   });
   test('新增字段偏移与 C offsetof 一致，VAD 起点保留 64 位', () {
     using((arena) {
@@ -119,6 +124,15 @@ void main() {
       final segment = arena<SherpaOnnxSpeechSegment>();
       segment.ref.start = 0x100000001;
       expect(segment.cast<Int64>().value, 0x100000001);
+      final punct = arena<SherpaOnnxOfflinePunctuationConfig>();
+      punct.ref.model.ctTransformer = marker;
+      punct.ref.model.numThreads = 3;
+      punct.ref.model.debug = 5;
+      punct.ref.model.provider = marker;
+      expect(punct.cast<Pointer<Utf8>>().value, marker);
+      expect((punct.cast<Uint8>() + 8).cast<Int32>().value, 3);
+      expect((punct.cast<Uint8>() + 12).cast<Int32>().value, 5);
+      expect((punct.cast<Uint8>() + 16).cast<Pointer<Utf8>>().value, marker);
     });
   });
 }

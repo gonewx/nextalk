@@ -354,6 +354,13 @@ class SettingsService {
         text is Map<String, dynamic> ? text : null);
   }
 
+  /// Zipformer 自动补标点开关，读取 `text.auto_punctuation`，默认开启
+  bool get autoPunctuation {
+    final text = _yamlConfig?['text'];
+    final value = text is Map ? text['auto_punctuation'] : null;
+    return value is bool ? value : true;
+  }
+
   /// 获取 SenseVoice language 配置
   String get senseVoiceLanguage {
     final value = _yamlConfig?['model']?['sensevoice']?['language'] as String?;

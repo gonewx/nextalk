@@ -157,6 +157,8 @@ audio:
 
 # 文本后处理 (自动纠错)，上屏前对识别结果进行修正
 text:
+  # Zipformer 流式结果自动补标点 (首次使用会后台下载约 62 MiB 标点模型)
+  auto_punctuation: true
   # 总开关
   auto_correct: true
   # 全大写英文转小写 (Zipformer 输出 "HELLO" → "hello")
@@ -243,6 +245,8 @@ audio:
 
 # Text post-processing (auto-correction) applied before committing text
 text:
+  # Auto punctuation for streaming Zipformer results (downloads a ~62 MiB model in the background on first use)
+  auto_punctuation: true
   # Master switch
   auto_correct: true
   # Lowercase all-caps English (Zipformer outputs "HELLO" → "hello")
