@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yaml/yaml.dart';
 
+import '../constants/polish_constants.dart';
 import '../constants/settings_constants.dart';
 import 'text_post_processor.dart';
 import 'deepseek_settings_store.dart';
@@ -359,6 +360,51 @@ class SettingsService {
     final text = _yamlConfig?['text'];
     final value = text is Map ? text['auto_punctuation'] : null;
     return value is bool ? value : true;
+  }
+
+  Map get _polishSettings {
+    final value = _yamlConfig?['polish'];
+    return value is Map ? value : const {};
+  }
+
+  PolishModel get polishModel {
+    final value = _polishSettings['model'];
+    return PolishModel.fromConfig(value is String ? value : null);
+  }
+
+  String? get polishCustomModelPath {
+    final value = _polishSettings['model_path'];
+    return value is String && value.trim().isNotEmpty ? value.trim() : null;
+  }
+
+  String get translateTarget {
+    final value = _polishSettings['translate_to'];
+    return value is String && value.trim().isNotEmpty
+        ? value.trim()
+        : 'English';
+  }
+
+  int get polishThreads {
+    final value = _polishSettings['threads'];
+    if (value is int && value >= 1 && value <= 64) return value;
+    return (Platform.numberOfProcessors ~/ 2).clamp(2, 8);
+  }
+
+  Duration get polishIdleExit {
+    final value = _polishSettings['idle_exit_minutes'];
+    return Duration(
+        minutes: value is int && value >= 1 && value <= 1440 ? value : 10);
+  }
+
+  Duration get polishTimeout {
+    final value = _polishSettings['timeout_seconds'];
+    return Duration(
+        seconds: value is int && value >= 3 && value <= 120 ? value : 20);
+  }
+
+  int get polishMaxChars {
+    final value = _polishSettings['max_chars'];
+    return value is int && value > 0 ? value : 500;
   }
 
   /// 获取 SenseVoice language 配置

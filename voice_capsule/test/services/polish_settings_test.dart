@@ -1,0 +1,89 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/constants/polish_constants.dart';
+import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/services/settings_service.dart';
+
+void main() {
+  late Directory dir;
+  late File file;
+  final settings = SettingsService.instance;
+  final defaultThreads = (Platform.numberOfProcessors ~/ 2).clamp(2, 8);
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('nextalk_polish_settings_');
+    file = File('${dir.path}/settings.yaml');
+  });
+  tearDown(() async {
+    await settings.reload();
+    dir.deleteSync(recursive: true);
+  });
+
+  Future<void> load(String yaml) => IOOverrides.runZoned(() async {
+        file.writeAsStringSync(yaml);
+        await settings.reload();
+      },
+          createFile: (path) => Zone.root.run(() => File(
+              path == SettingsConstants.settingsFilePath ? file.path : path)));
+
+  test('PolishModel.fromConfig 与模型常量', () {
+    expect(PolishModel.fromConfig('2b'), PolishModel.qwen35_2b);
+    expect(PolishModel.fromConfig('0.8b'), PolishModel.qwen35_0_8b);
+    expect(PolishModel.fromConfig('x'), PolishModel.qwen35_2b);
+    expect(PolishModel.fromConfig(null), PolishModel.qwen35_2b);
+    expect(PolishModel.qwen35_2b.fileName, 'Qwen3.5-2B-Q4_K_M.gguf');
+    expect(PolishModel.qwen35_2b.sizeBytes, 1280835840);
+    expect(PolishModel.qwen35_0_8b.sizeBytes, 532517120);
+    expect(PolishModel.qwen35_0_8b.sha256, hasLength(64));
+  });
+
+  test('默认值、合法值与非法值', () async {
+    await load('polish: {}\n');
+    expect(settings.polishModel, PolishModel.qwen35_2b);
+    expect(settings.polishCustomModelPath, isNull);
+    expect(settings.translateTarget, 'English');
+    expect(settings.polishThreads, defaultThreads);
+    expect(settings.polishIdleExit, const Duration(minutes: 10));
+    expect(settings.polishTimeout, const Duration(seconds: 20));
+    expect(settings.polishMaxChars, 500);
+
+    await load('''polish:
+  model: 0.8b
+  model_path: /tmp/a.gguf
+  translate_to: Japanese
+  threads: 6
+  idle_exit_minutes: 30
+  timeout_seconds: 45
+  max_chars: 800
+''');
+    expect(settings.polishModel, PolishModel.qwen35_0_8b);
+    expect(settings.polishCustomModelPath, '/tmp/a.gguf');
+    expect(settings.translateTarget, 'Japanese');
+    expect(settings.polishThreads, 6);
+    expect(settings.polishIdleExit, const Duration(minutes: 30));
+    expect(settings.polishTimeout, const Duration(seconds: 45));
+    expect(settings.polishMaxChars, 800);
+
+    await load('''polish:
+  model: x
+  model_path: ""
+  translate_to: ""
+  threads: 0
+  idle_exit_minutes: 2000
+  timeout_seconds: 1
+  max_chars: -5
+''');
+    expect(settings.polishModel, PolishModel.qwen35_2b);
+    expect(settings.polishCustomModelPath, isNull);
+    expect(settings.translateTarget, 'English');
+    expect(settings.polishThreads, defaultThreads);
+    expect(settings.polishIdleExit, const Duration(minutes: 10));
+    expect(settings.polishTimeout, const Duration(seconds: 20));
+    expect(settings.polishMaxChars, 500);
+
+    await load('polish: invalid\n');
+    expect(settings.polishModel, PolishModel.qwen35_2b);
+    expect(settings.polishMaxChars, 500);
+  });
+}

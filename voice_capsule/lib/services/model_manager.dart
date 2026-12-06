@@ -5,7 +5,9 @@ import 'dart:isolate';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
+import '../constants/polish_constants.dart';
 import '../constants/settings_constants.dart';
 import '../constants/qwen3_asr_constants.dart';
 import 'settings_service.dart';
@@ -188,8 +190,13 @@ class ModelManager {
   /// 获取模型根目录路径 (用于手动安装引导显示)
   static String get modelDirectory => _modelBaseDir;
 
+  /// 仅测试使用：覆盖数据目录，避免写入真实用户目录
+  @visibleForTesting
+  static String? dataHomeOverride;
+
   /// XDG 数据目录 (遵循 XDG Base Directory 规范)
   static String get _xdgDataHome {
+    if (dataHomeOverride != null) return dataHomeOverride!;
     final xdgData = Platform.environment['XDG_DATA_HOME'];
     if (xdgData != null && xdgData.isNotEmpty) return xdgData;
     final home = Platform.environment['HOME']!;
@@ -1210,6 +1217,64 @@ models/vad/
         return ModelError.diskSpaceError;
       }
       return ModelError.permissionDenied;
+    } catch (_) {
+      return ModelError.networkError;
+    }
+  }
+
+  /// 润色 GGUF 模型目录
+  String get polishModelDir => '$_modelBaseDir/polish';
+
+  /// 内置润色模型文件路径
+  String polishModelFilePath(PolishModel m) => '$polishModelDir/${m.fileName}';
+
+  /// 自定义路径存在则用它，否则用已下载的内置文件，都没有返回 null
+  String? resolvePolishModelPath(PolishModel m, {String? customPath}) {
+    if (customPath != null &&
+        customPath.isNotEmpty &&
+        File(customPath).existsSync()) {
+      return customPath;
+    }
+    final builtin = polishModelFilePath(m);
+    return File(builtin).existsSync() ? builtin : null;
+  }
+
+  /// 确保润色模型就绪 (单文件下载 + SHA-256 校验)
+  Future<ModelError> ensurePolishModelReady(
+    PolishModel m, {
+    ProgressCallback? onProgress,
+    @visibleForTesting String? urlOverride,
+    @visibleForTesting String? sha256Override,
+  }) async {
+    final targetPath = polishModelFilePath(m);
+    if (File(targetPath).existsSync()) {
+      onProgress?.call(1.0, '润色模型已就绪', downloaded: 0, total: 0);
+      return ModelError.none;
+    }
+    try {
+      Directory(polishModelDir).createSync(recursive: true);
+      onProgress?.call(0.0, '开始下载润色模型...', downloaded: 0, total: 0);
+      final downloaded = await _downloadFile(
+        url: urlOverride ?? m.url,
+        tempPath: '$targetPath.part',
+        onProgress: onProgress,
+      );
+      if (!await _verifyChecksumForFile(
+          downloaded, sha256Override ?? m.sha256)) {
+        await File(downloaded).delete();
+        return ModelError.checksumMismatch;
+      }
+      await File(downloaded).rename(targetPath);
+      onProgress?.call(1.0, '润色模型准备完成', downloaded: 0, total: 0);
+      return ModelError.none;
+    } on DioException catch (e) {
+      return e.type == DioExceptionType.cancel
+          ? ModelError.downloadCancelled
+          : ModelError.networkError;
+    } on FileSystemException catch (e) {
+      return e.message.contains('No space')
+          ? ModelError.diskSpaceError
+          : ModelError.permissionDenied;
     } catch (_) {
       return ModelError.networkError;
     }

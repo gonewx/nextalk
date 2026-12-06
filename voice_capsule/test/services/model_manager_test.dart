@@ -1,5 +1,9 @@
 
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/constants/polish_constants.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 
@@ -363,6 +367,76 @@ void main() {
         // hasAnyEngineReady 应该是两者的 OR 关系
         expect(anyReady, equals(zipformerReady || sensevoiceReady));
       });
+    });
+  });
+
+  group('ModelManager 润色模型', () {
+    late Directory dir;
+    late ModelManager manager;
+    HttpServer? server;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('nextalk_polish_model_');
+      ModelManager.dataHomeOverride = dir.path;
+      manager = ModelManager();
+    });
+    tearDown(() async {
+      await server?.close(force: true);
+      server = null;
+      ModelManager.dataHomeOverride = null;
+      dir.deleteSync(recursive: true);
+    });
+
+    Future<String> serve(List<int> bytes) async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server!.listen((req) {
+        req.response.contentLength = bytes.length;
+        if (req.method != 'HEAD') req.response.add(bytes);
+        req.response.close();
+      });
+      return 'http://127.0.0.1:${server!.port}/m.gguf';
+    }
+
+    test('路径位于 models/polish 下', () {
+      expect(manager.polishModelFilePath(PolishModel.qwen35_2b),
+          '${dir.path}/nextalk/models/polish/Qwen3.5-2B-Q4_K_M.gguf');
+    });
+
+    test('custom path missing falls back to built-in', () {
+      const m = PolishModel.qwen35_2b;
+      final custom = '${dir.path}/custom.gguf';
+      expect(manager.resolvePolishModelPath(m, customPath: custom), isNull);
+      final builtin = File(manager.polishModelFilePath(m))
+        ..createSync(recursive: true);
+      expect(manager.resolvePolishModelPath(m, customPath: custom),
+          builtin.path);
+      expect(manager.resolvePolishModelPath(m), builtin.path);
+      File(custom).writeAsStringSync('x');
+      expect(manager.resolvePolishModelPath(m, customPath: custom), custom);
+    });
+
+    test('校验失败返回 checksumMismatch 并删除 .part', () async {
+      const m = PolishModel.qwen35_0_8b;
+      final url = await serve([1, 2, 3, 4]);
+      final error = await manager.ensurePolishModelReady(m,
+          urlOverride: url, sha256Override: 'a' * 64);
+      expect(error, ModelError.checksumMismatch);
+      final target = manager.polishModelFilePath(m);
+      expect(File('$target.part').existsSync(), isFalse);
+      expect(File(target).existsSync(), isFalse);
+    });
+
+    test('校验通过后落盘并幂等', () async {
+      const m = PolishModel.qwen35_0_8b;
+      final bytes = [9, 8, 7, 6, 5];
+      final url = await serve(bytes);
+      final error = await manager.ensurePolishModelReady(m,
+          urlOverride: url, sha256Override: sha256.convert(bytes).toString());
+      expect(error, ModelError.none);
+      final target = manager.polishModelFilePath(m);
+      expect(File(target).readAsBytesSync(), bytes);
+      expect(File('$target.part').existsSync(), isFalse);
+      expect(await manager.ensurePolishModelReady(m), ModelError.none);
     });
   });
 }
