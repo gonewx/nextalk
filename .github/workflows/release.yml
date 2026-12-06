@@ -93,6 +93,9 @@ jobs:
           echo "version=$PKG_VERSION" >> $GITHUB_OUTPUT
           echo "Package version: $PKG_VERSION"
 
+      - name: Fetch llama-server
+        run: ./scripts/fetch-llama.sh
+
       - name: Build DEB package
         run: |
           ./scripts/build-pkg.sh --deb --skip-build

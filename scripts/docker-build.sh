@@ -294,6 +294,8 @@ main() {
 
     # 如果指定了打包选项，需要先编译全部组件
     if $PACKAGE_DEB || $PACKAGE_RPM || $PACKAGE_ARCH; then
+        # 容器内无网络：在宿主机拉取 llama-server (已是固定版本时脚本会跳过)
+        "$PROJECT_DIR/scripts/fetch-llama.sh"
         build_flutter
         build_plugin
 

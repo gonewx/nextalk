@@ -54,4 +54,4 @@ cp -a "$SRC/llama-server" "$SRC/LICENSE" "$DEST/"
 echo "$TAG" > "$DEST/.tag"
 
 echo "已安装到 $DEST"
-"$DEST/llama-server" --version 2>&1 | head -1
+"$DEST/llama-server" --version 2>&1 | head -1 || true
