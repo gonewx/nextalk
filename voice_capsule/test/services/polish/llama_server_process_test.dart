@@ -191,7 +191,7 @@ void main() {
     final script = File('${binDir.path}/llama-server')
       ..writeAsStringSync('#!/bin/sh\nsleep 30\n');
     await Process.run('chmod', ['+x', script.path]);
-    final fakeServer = await Process.start(script.path, []);
+    final fakeServer = await Process.start(script.path, ['--host', sock]);
     realProcs.add(fakeServer.pid);
     // 记录 sh 的子进程（sleep），tearDown 时一并清理
     for (var i = 0; i < 50; i++) {
@@ -208,6 +208,140 @@ void main() {
     m = make();
     await m.ensureRunning();
     await fakeServer.exitCode.timeout(const Duration(seconds: 3));
+  });
+
+  test('model change restarts server with new model', () async {
+    var model = '/models/a.gguf';
+    final m = make(modelPath: () => model);
+    await m.ensureRunning();
+    model = '/models/b.gguf';
+    await m.ensureRunning();
+    expect(calls.length, 2);
+    expect(procs.first.kills, isNotEmpty);
+    expect(calls.last[calls.last.indexOf('-m') + 1], '/models/b.gguf');
+    expect(m.isRunning, isTrue);
+    await m.ensureRunning();
+    expect(calls.length, 2);
+  });
+
+  Future<Process> startFakeServer(List<String> args) async {
+    final binDir = Directory('${dir.path}/bin');
+    if (!binDir.existsSync()) binDir.createSync();
+    final script = File('${binDir.path}/llama-server')
+      ..writeAsStringSync('#!/bin/sh\nsleep 30\n');
+    await Process.run('chmod', ['+x', script.path]);
+    final p = await Process.start(script.path, args);
+    realProcs.add(p.pid);
+    // 记录 sh 的子进程（sleep），tearDown 时一并清理
+    for (var i = 0; i < 50; i++) {
+      final children = File('/proc/${p.pid}/task/${p.pid}/children');
+      final text = children.existsSync() ? children.readAsStringSync() : '';
+      if (text.trim().isNotEmpty) {
+        realProcs.addAll(text.trim().split(' ').map(int.parse));
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    return p;
+  }
+
+  test('cleanupStale kills only a llama-server using our socket', () async {
+    final ours = await startFakeServer(['--host', sock]);
+    File(pidFile).writeAsStringSync('${ours.pid}');
+    await make().cleanupStale();
+    await ours.exitCode.timeout(const Duration(seconds: 3));
+    expect(File(pidFile).existsSync(), isFalse);
+  });
+
+  test('cleanupStale leaves a llama-server with another socket alone',
+      () async {
+    final other = await startFakeServer(['--host', '${dir.path}/other.sock']);
+    var exited = false;
+    unawaited(other.exitCode.then((_) => exited = true));
+    File(pidFile).writeAsStringSync('${other.pid}');
+    await make().cleanupStale();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(exited, isFalse);
+  });
+
+  test('cleanupStale does nothing while our server runs', () async {
+    final m = make();
+    await m.ensureRunning();
+    await m.cleanupStale();
+    expect(procs.single.kills, isEmpty);
+    expect(File(pidFile).existsSync(), isTrue);
+    expect(FileSystemEntity.typeSync(sock), isNot(FileSystemEntityType.notFound));
+  });
+
+  group('runtime dir', () {
+    test('uses XDG_RUNTIME_DIR when set', () {
+      expect(
+          LlamaServerProcess.defaultRuntimeDir(
+              environment: {'XDG_RUNTIME_DIR': '/run/user/7'}, uid: '7'),
+          '/run/user/7');
+      expect(
+          LlamaServerProcess.privateFallbackDir(
+              environment: {'XDG_RUNTIME_DIR': '/run/user/7'}, uid: '7'),
+          isNull);
+    });
+
+    test('falls back to a per-user dir under tmp', () {
+      expect(
+          LlamaServerProcess.defaultRuntimeDir(
+              environment: const {}, tmpRoot: '/tmp', uid: '7'),
+          '/tmp/nextalk-llm-7');
+      expect(
+          LlamaServerProcess.privateFallbackDir(
+              environment: const {}, tmpRoot: '/tmp', uid: '7'),
+          '/tmp/nextalk-llm-7');
+    });
+
+    test('ensurePrivateDir creates the dir with mode 0700', () {
+      final d = '${dir.path}/nextalk-llm-x';
+      LlamaServerProcess.ensurePrivateDir(d);
+      expect(FileSystemEntity.typeSync(d, followLinks: false),
+          FileSystemEntityType.directory);
+      expect(FileStat.statSync(d).mode & 0x1ff, 0x1c0);
+      // 再次调用（已存在且合规）不抛异常
+      LlamaServerProcess.ensurePrivateDir(d);
+    });
+
+    test('ensurePrivateDir refuses a dir with a loose mode', () {
+      final d = '${dir.path}/nextalk-llm-loose';
+      Directory(d).createSync();
+      Process.runSync('chmod', ['755', d]);
+      expect(() => LlamaServerProcess.ensurePrivateDir(d),
+          throwsA(isA<LlamaStartException>()));
+    });
+
+    test('ensurePrivateDir refuses a symlink', () {
+      final target = Directory('${dir.path}/target')..createSync();
+      Process.runSync('chmod', ['700', target.path]);
+      final d = '${dir.path}/nextalk-llm-link';
+      Link(d).createSync(target.path);
+      expect(() => LlamaServerProcess.ensurePrivateDir(d),
+          throwsA(isA<LlamaStartException>()));
+    });
+
+    test('unsafe fallback dir makes ensureRunning throw', () async {
+      final d = '${dir.path}/nextalk-llm-bad';
+      Directory(d).createSync();
+      Process.runSync('chmod', ['777', d]);
+      final m = mgr = LlamaServerProcess(
+        binaryPath: '/opt/nx/lib/llama/llama-server',
+        modelPath: () => '/models/m.gguf',
+        threads: 4,
+        idleExit: const Duration(minutes: 10),
+        privateDir: d,
+        starter: starter,
+      );
+      expect(m.socketPath, '$d/nextalk-llm.sock');
+      await expectLater(
+          m.ensureRunning(), throwsA(isA<LlamaStartException>()));
+      expect(calls, isEmpty);
+      // 启动时清理遇到不安全目录静默跳过
+      await m.cleanupStale();
+    });
   });
 
   test('model path null throws', () async {

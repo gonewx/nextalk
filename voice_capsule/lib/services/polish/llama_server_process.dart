@@ -27,14 +27,21 @@ class LlamaServerProcess {
     required Duration idleExit,
     String? socketPath,
     String? pidFilePath,
+    String? privateDir,
     ProcessStarter? starter,
     Duration readyTimeout = const Duration(seconds: 30),
   })  : _binaryPath = binaryPath,
         _modelPath = modelPath,
         _threads = threads,
         _idleExit = idleExit,
-        _socketPath = socketPath ?? _defaultRuntimePath('sock'),
-        _pidFilePath = pidFilePath ?? _defaultRuntimePath('pid'),
+        _privateDir = privateDir ??
+            (socketPath == null || pidFilePath == null
+                ? privateFallbackDir()
+                : null),
+        _socketPath = socketPath ??
+            '${privateDir ?? defaultRuntimeDir()}/nextalk-llm.sock',
+        _pidFilePath = pidFilePath ??
+            '${privateDir ?? defaultRuntimeDir()}/nextalk-llm.pid',
         _starter = starter ?? _defaultStarter,
         _readyTimeout = readyTimeout;
 
@@ -42,6 +49,9 @@ class LlamaServerProcess {
   final String? Function() _modelPath;
   final int _threads;
   final Duration _idleExit;
+
+  /// 没有 XDG_RUNTIME_DIR 时使用的 /tmp 私有目录；启动前校验属主和权限
+  final String? _privateDir;
   final String _socketPath;
   final String _pidFilePath;
   final ProcessStarter _starter;
@@ -54,7 +64,11 @@ class LlamaServerProcess {
   bool _ready = false;
   Future<void>? _starting;
   Future<void>? _stopping;
+  Future<void>? _cleaning;
   Timer? _idleTimer;
+
+  /// 当前子进程加载的模型路径，用于发现设置里切换了模型
+  String? _runningModel;
 
   /// stop() 递增，用于让进行中的启动流程感知已被取消
   int _generation = 0;
@@ -71,12 +85,37 @@ class LlamaServerProcess {
     return '$exeDir/lib/llama/llama-server';
   }
 
-  static String _defaultRuntimePath(String ext) {
-    final runtimeDir = Platform.environment['XDG_RUNTIME_DIR'];
-    if (runtimeDir != null && runtimeDir.isNotEmpty) {
-      return '$runtimeDir/nextalk-llm.$ext';
+  /// 默认运行时目录：有 XDG_RUNTIME_DIR 时用它，否则为 `/tmp/nextalk-llm-<uid>`
+  static String defaultRuntimeDir(
+      {Map<String, String>? environment, String tmpRoot = '/tmp', String? uid}) {
+    final runtimeDir = (environment ?? Platform.environment)['XDG_RUNTIME_DIR'];
+    if (runtimeDir != null && runtimeDir.isNotEmpty) return runtimeDir;
+    return '$tmpRoot/nextalk-llm-${uid ?? _uid()}';
+  }
+
+  /// 没有 XDG_RUNTIME_DIR 时返回 /tmp 下的私有目录，否则返回 null
+  static String? privateFallbackDir(
+      {Map<String, String>? environment, String tmpRoot = '/tmp', String? uid}) {
+    final runtimeDir = (environment ?? Platform.environment)['XDG_RUNTIME_DIR'];
+    if (runtimeDir != null && runtimeDir.isNotEmpty) return null;
+    return defaultRuntimeDir(environment: environment, tmpRoot: tmpRoot, uid: uid);
+  }
+
+  /// 确保私有目录存在、属于当前用户且权限为 0700；不满足时抛 LlamaStartException。
+  /// 已存在的符号链接或其他类型一律拒绝，避免 /tmp 下被他人抢先创建。
+  static void ensurePrivateDir(String dir) {
+    if (FileSystemEntity.typeSync(dir, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      Process.runSync('mkdir', ['-m', '700', dir]);
     }
-    return '/tmp/nextalk-llm-${_uid()}.$ext';
+    if (FileSystemEntity.typeSync(dir, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw LlamaStartException('runtime dir is not a directory: $dir');
+    }
+    final r = Process.runSync('stat', ['-c', '%u %a', dir]);
+    if (r.exitCode != 0 || (r.stdout as String).trim() != '${_uid()} 700') {
+      throw LlamaStartException('runtime dir has wrong owner or mode: $dir');
+    }
   }
 
   static String _uid() {
@@ -96,7 +135,11 @@ class LlamaServerProcess {
 
   /// 确保子进程已启动并就绪；并发调用只启动一次
   Future<void> ensureRunning() {
-    if (isRunning) return Future.value();
+    if (isRunning) {
+      if (_modelPath() == _runningModel) return Future.value();
+      // 设置里切换了模型：先结束旧进程（同步递增 generation），再按新模型启动
+      unawaited(stop());
+    }
     return _starting ??= _start().whenComplete(() => _starting = null);
   }
 
@@ -113,8 +156,10 @@ class LlamaServerProcess {
     if (model == null) {
       throw LlamaStartException('polish model not found');
     }
+    final privateDir = _privateDir;
+    if (privateDir != null) ensurePrivateDir(privateDir);
 
-    await _cleanupStale();
+    await _cleanupShared();
 
     final binDir = File(_binaryPath).parent.path;
     final oldLd = Platform.environment['LD_LIBRARY_PATH'];
@@ -143,6 +188,7 @@ class LlamaServerProcess {
 
     _process = proc;
     _ready = false;
+    _runningModel = model;
     if (gen != _generation) {
       // 启动过程中被 stop()，结束刚启动的进程
       await stop();
@@ -260,12 +306,34 @@ class LlamaServerProcess {
     _deleteQuietly(_pidFilePath);
   }
 
-  /// 启动前清理：结束 pid 文件里仍存活的 llama-server，删除残留 socket
+  /// 清理上次崩溃或被 kill 后残留的 llama-server 和 socket。
+  /// 应用启动时调用一次（不必等待）；本实例已有子进程或正在启动时不做任何事。
+  Future<void> cleanupStale() {
+    if (_process != null || _starting != null) {
+      return _cleaning ?? Future.value();
+    }
+    return _cleanupShared();
+  }
+
+  /// 进行中的清理只跑一次，启动流程会等它结束后再起新进程，
+  /// 避免清理稍后删掉新进程的 socket/pid 文件
+  Future<void> _cleanupShared() =>
+      _cleaning ??= _cleanupStale().whenComplete(() => _cleaning = null);
+
+  /// 结束 pid 文件里仍存活、且使用本实例 socket 的 llama-server，删除残留 socket
   Future<void> _cleanupStale() async {
+    final privateDir = _privateDir;
+    if (privateDir != null) {
+      try {
+        ensurePrivateDir(privateDir);
+      } on LlamaStartException {
+        return;
+      }
+    }
     final pidFile = File(_pidFilePath);
     if (pidFile.existsSync()) {
       final pid = int.tryParse(pidFile.readAsStringSync().trim());
-      if (pid != null && pid > 0 && _isLlamaServer(pid)) {
+      if (pid != null && pid > 0 && _isOurLlamaServer(pid)) {
         Process.killPid(pid, ProcessSignal.sigterm);
         final deadline = DateTime.now().add(_killGrace);
         while (_isAlive(pid) && DateTime.now().isBefore(deadline)) {
@@ -278,10 +346,14 @@ class LlamaServerProcess {
     _deleteQuietly(_socketPath);
   }
 
-  static bool _isLlamaServer(int pid) {
+  /// cmdline 既含 llama-server，又有一个参数正好是本实例的 socket 路径，
+  /// 才认为是本实例留下的进程，避免误杀用户自己运行的 llama-server
+  bool _isOurLlamaServer(int pid) {
     try {
       final raw = File('/proc/$pid/cmdline').readAsBytesSync();
-      return String.fromCharCodes(raw).contains('llama-server');
+      final cmdline = utf8.decode(raw, allowMalformed: true);
+      return cmdline.contains('llama-server') &&
+          cmdline.split('\u0000').contains(_socketPath);
     } catch (_) {
       return false;
     }

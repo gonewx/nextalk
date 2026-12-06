@@ -409,9 +409,9 @@ audio:
 
 润色与翻译由随包附带的 `llama-server`（llama.cpp）子进程运行本地 Qwen3.5 GGUF 模型，Flutter 进程内不加载模型。
 
-* **子进程**：`LlamaServerProcess` 只在用润色键或翻译键开始录音（或普通键开始、润色/翻译键结束）时启动 `llama-server`；空闲 `polish.idle_exit_minutes`（默认 10 分钟）后退出，Nextalk 退出时一并结束（先 SIGTERM，2 秒后仍未退出再 SIGKILL）。二进制在应用包旁的 `lib/llama/` 查找，也可由 `NEXTALK_LLAMA_SERVER` 指定。
-* **Unix socket**：服务通过 `--host` 监听 `$XDG_RUNTIME_DIR/nextalk-llm.sock`（无该变量时回退 `/tmp/nextalk-llm-<uid>.sock`），`PolishClient` 经此 socket 调用 OpenAI 兼容的 `/v1/chat/completions`，参数为 `stream: true`、`temperature: 0`、`enable_thinking: false`，流式结果实时显示在胶囊中。
-* **残留清理**：子进程 PID 写入 `nextalk-llm.pid`。Nextalk 崩溃或被 `kill -9` 后，下次启动会检查该 PID（用 `/proc/<pid>/cmdline` 确认确实是 `llama-server`），结束残留进程并删除过期 socket。
+* **子进程**：`LlamaServerProcess` 只在用润色键或翻译键开始录音（或普通键开始、润色/翻译键结束）时启动 `llama-server`；空闲 `polish.idle_exit_minutes`（默认 10 分钟）后退出，Nextalk 退出时一并结束（先 SIGTERM，2 秒后仍未退出再 SIGKILL）：托盘“退出”会结束它，Nextalk 自身收到 SIGTERM 或 SIGINT 时也会先结束子进程（最多等 3 秒）再退出。服务运行期间在设置里切换模型，下一次润色会先结束旧进程，再用新的 `-m` 启动。二进制在应用包旁的 `lib/llama/` 查找，也可由 `NEXTALK_LLAMA_SERVER` 指定。
+* **Unix socket**：服务通过 `--host` 监听 `$XDG_RUNTIME_DIR/nextalk-llm.sock`（无该变量时使用私有目录 `/tmp/nextalk-llm-<uid>/` 下的 `nextalk-llm.sock`，目录以 0700 权限创建；目录已存在但属主或权限不对、或不是普通目录时拒绝启动，上屏原文），`PolishClient` 经此 socket 调用 OpenAI 兼容的 `/v1/chat/completions`，参数为 `stream: true`、`temperature: 0`、`enable_thinking: false`，流式结果实时显示在胶囊中。
+* **残留清理**：子进程 PID 写入 `nextalk-llm.pid`。Nextalk 崩溃或被 `kill -9` 后，下次应用启动时在后台清理一次，不必等到按润色键：检查该 PID，只有 `/proc/<pid>/cmdline` 含 `llama-server` 且某个参数正好是本实例的 socket 路径时才结束该进程，然后删除过期 socket。用户自己运行的 `llama-server` 不受影响。每次启动子进程前也会再清理一次。
 * **流程**：由结束录音的键决定普通 / 润色 / 翻译。润色和翻译走 `PolishService`：输入先经规则后处理 `TextPostProcessor`，模型输出再经 `PolishOutputGuard` 校验并再次后处理。
 * **回退策略**：任何失败都上屏原文，不会什么都不上屏：模型文件缺失（同时后台开始下载）、二进制缺失、进程启动失败、请求出错、超时（`polish.timeout_seconds`，默认 20 秒）、输出为空、输出明显比输入长、文本超过 `polish.max_chars`、用户取消（润色中按 Esc 或任意 Nextalk 快捷键）。最近一次上屏的原文保存在内存里，供托盘“复制上一次原文”。普通键路径没有新增 `await` 或模型调用。
 * **模型**：Qwen3.5-2B Q4_K_M（默认）或 0.8B，存放在 `$XDG_DATA_HOME/nextalk/models/polish/`，下载后校验 SHA-256，也可用 `polish.model_path` 指定自定义文件。

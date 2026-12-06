@@ -24,6 +24,7 @@ import 'services/polish/llama_server_process.dart';
 import 'services/polish/polish_service.dart';
 import 'services/portal_hotkey_service.dart';
 import 'services/punctuation_service.dart';
+import 'utils/exit_signal_handler.dart';
 import 'services/settings_service.dart';
 import 'services/single_instance.dart';
 import 'services/tray_service.dart';
@@ -329,6 +330,8 @@ PolishService _createPolishService(ModelManager modelManager) {
     idleExit: settings.polishIdleExit,
   );
   _llamaServer = server;
+  // 清理上次崩溃或被 kill 后残留的 llama-server，不阻塞启动
+  unawaited(server.cleanupStale());
   return PolishService(
     server: server,
     modelPath: modelPath,
@@ -610,6 +613,8 @@ Future<void> main(List<String> args) async {
         () => HotkeyController.instance.lastOriginalText;
     HotkeyController.instance.onPolishFallback =
         (outcome) => _onPolishFallback(outcome, modelManager);
+    // SIGTERM/SIGINT：先结束 llama-server 子进程 (最多 3 秒) 再退出
+    watchExitSignals(cleanup: () async => _llamaServer?.stop());
 
     // 9.1 设置单实例命令回调 (SCP-002: 系统快捷键 + --toggle 参数支持)
     SingleInstance.instance.onCommand = (command) {
