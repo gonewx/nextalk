@@ -105,7 +105,7 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 **Polish and translate hotkeys:** the polish and translate features (see [Polish & Translate](#polish--translate)) have their own hotkeys.
 
-- **Portal mode:** three shortcuts are registered together: normal `Super+Z`, polish `Super+Shift+Z`, and translate (unbound by default). Change them in your desktop's shortcut settings. Upgrading users see the one-time authorization dialog again.
+- **Portal mode:** three shortcuts are registered together: normal `Super+Z`, polish `Super+Shift+Z`, and translate (unbound by default). Change them in your desktop's shortcut settings. After upgrading you may need to confirm the new shortcuts again in the system dialog or in your desktop's shortcut settings.
 - **System mode:** bind `nextalk --toggle-polish` and `nextalk --toggle-translate`, or the lightweight scripts `nextalk-toggle.sh toggle-polish` / `nextalk-toggle.sh toggle-translate` (same approach as `nextalk-toggle`).
 
 ### Usage
@@ -136,7 +136,7 @@ A local LLM (Qwen3.5, run through a bundled `llama-server`) can tidy up what you
 - The tray menu has **Copy last original**, which puts the original text of the last commit on the clipboard.
 - Self-correction handling is **best effort**: simple "X, no, Y" cases work; omitted-marker or multiple corrections in one sentence may be wrong.
 
-**Model and cost:** the polish model (Qwen3.5-2B, about 1.3 GB) downloads on first use or from Settings; the first polish press before it is ready commits the original and starts the download. A lighter 0.8B model (about 530 MB, faster, weaker) is selectable in Settings. `llama-server` only starts when you begin recording with the polish or translate key, and exits after 10 idle minutes. Expect roughly 1 to 3 seconds of waiting after you stop (about 1 s for a short sentence, 2.6 s for a 93-character paragraph on an idle desktop CPU with 8 threads; slower on a loaded machine). The normal key is unaffected. Tune the `polish:` section of `settings.yaml` (threads, timeout, idle exit, target language).
+**Model and cost:** the polish model (Qwen3.5-2B, about 1.3 GB) downloads on first use or from Settings; the first polish press before it is ready commits the original and starts the download. A lighter 0.8B model (about 530 MB, faster, weaker) is selectable in Settings. `llama-server` only starts when you begin recording with the polish or translate key, and exits after 10 idle minutes. Expect roughly 1 to 3 seconds of waiting after you stop (about 1 s for a short sentence, 2.6 s for a 93-character paragraph on a desktop CPU with 8 threads under typical desktop load; longer passages take proportionally longer, and slower on a heavily loaded machine). The normal key is unaffected. Tune the `polish:` section of `settings.yaml` (threads, timeout, idle exit, target language).
 
 ### Command Line Options
 

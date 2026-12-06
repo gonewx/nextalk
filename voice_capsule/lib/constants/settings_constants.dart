@@ -190,8 +190,8 @@ polish:
   # threads: 4
   # 空闲多少分钟后结束 llama-server (1-1440，默认 10)
   # idle_exit_minutes: 10
-  # 单次润色/翻译的超时秒数 (3-120，默认 15)，超时则上屏原文
-  # timeout_seconds: 15
+  # 单次润色/翻译的超时秒数 (3-120，默认 20)，超时则上屏原文
+  # timeout_seconds: 20
   # 超过该字数不润色，直接上屏原文
   # max_chars: 500
   # 使用自定义 GGUF 模型文件 (设置后忽略 model)
@@ -297,8 +297,8 @@ polish:
   # threads: 4
   # Minutes of idleness before llama-server exits (1-1440, default 10)
   # idle_exit_minutes: 10
-  # Timeout in seconds for one polish/translate request (3-120, default 15); on timeout the original text is committed
-  # timeout_seconds: 15
+  # Timeout in seconds for one polish/translate request (3-120, default 20); on timeout the original text is committed
+  # timeout_seconds: 20
   # Texts longer than this many characters are committed as-is without polishing
   # max_chars: 500
   # Use a custom GGUF model file (model is ignored when set)

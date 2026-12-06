@@ -411,7 +411,7 @@ class SettingsService {
   Duration get polishTimeout {
     final value = _polishSettings['timeout_seconds'];
     return Duration(
-        seconds: value is int && value >= 3 && value <= 120 ? value : 15);
+        seconds: value is int && value >= 3 && value <= 120 ? value : 20);
   }
 
   int get polishMaxChars {

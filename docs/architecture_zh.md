@@ -413,9 +413,11 @@ audio:
 * **Unix socket**：服务通过 `--host` 监听 `$XDG_RUNTIME_DIR/nextalk-llm.sock`（无该变量时回退 `/tmp/nextalk-llm-<uid>.sock`），`PolishClient` 经此 socket 调用 OpenAI 兼容的 `/v1/chat/completions`，参数为 `stream: true`、`temperature: 0`、`enable_thinking: false`，流式结果实时显示在胶囊中。
 * **残留清理**：子进程 PID 写入 `nextalk-llm.pid`。Nextalk 崩溃或被 `kill -9` 后，下次启动会检查该 PID（用 `/proc/<pid>/cmdline` 确认确实是 `llama-server`），结束残留进程并删除过期 socket。
 * **流程**：由结束录音的键决定普通 / 润色 / 翻译。润色和翻译走 `PolishService`：输入先经规则后处理 `TextPostProcessor`，模型输出再经 `PolishOutputGuard` 校验并再次后处理。
-* **回退策略**：任何失败都上屏原文，不会什么都不上屏：模型文件缺失（同时后台开始下载）、二进制缺失、进程启动失败、请求出错、超时（`polish.timeout_seconds`，默认 15 秒）、输出为空、输出明显比输入长、文本超过 `polish.max_chars`、用户取消（润色中按 Esc 或任意 Nextalk 快捷键）。最近一次上屏的原文保存在内存里，供托盘“复制上一次原文”。普通键路径没有新增 `await` 或模型调用。
+* **回退策略**：任何失败都上屏原文，不会什么都不上屏：模型文件缺失（同时后台开始下载）、二进制缺失、进程启动失败、请求出错、超时（`polish.timeout_seconds`，默认 20 秒）、输出为空、输出明显比输入长、文本超过 `polish.max_chars`、用户取消（润色中按 Esc 或任意 Nextalk 快捷键）。最近一次上屏的原文保存在内存里，供托盘“复制上一次原文”。普通键路径没有新增 `await` 或模型调用。
 * **模型**：Qwen3.5-2B Q4_K_M（默认）或 0.8B，存放在 `$XDG_DATA_HOME/nextalk/models/polish/`，下载后校验 SHA-256，也可用 `polish.model_path` 指定自定义文件。
 * **自动补标点**（仅流式 Zipformer）独立于该子进程，在进程内使用 sherpa-onnx 离线标点模型。
+
+## 5. 基础设施与构建系统
 
 ### 5.1 版本管理（v2.1 新增）
 
