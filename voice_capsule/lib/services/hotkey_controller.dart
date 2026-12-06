@@ -16,6 +16,7 @@ import 'window_service.dart';
 import 'fcitx_client.dart';
 import 'gnome_inject_client.dart';
 import 'hotkey_service.dart';
+import 'polish/polish_service.dart';
 import '../state/capsule_state.dart';
 
 /// 快捷键控制器状态
@@ -76,6 +77,7 @@ class HotkeyController {
   AudioInferencePipeline? _pipeline;
   FcitxClient? _fcitxClient;
   GnomeInjectClient? _gnomeClient;
+  Polisher? _polisher;
   StreamController<CapsuleStateData>? _stateController;
 
   // === 状态管理 ===
@@ -107,6 +109,16 @@ class HotkeyController {
   /// Story 3-7: 保存提交失败的文本 (AC15: 文本保护)
   String? _lastRecognizedText;
 
+  /// 润色会话的取消令牌：从进入润色到上屏结束一直存在，
+  /// 期间 Esc / 任意快捷键只取消润色 (上屏原文)，不丢弃文本、不开始新录音
+  PolishCancel? _polishCancel;
+
+  /// 最近一次上屏时的原文 (经过规则后处理，未经过润色)，只保存在内存中
+  String? _lastOriginalText;
+
+  /// 润色回退为原文时回调 (用户取消除外)
+  void Function(PolishOutcome outcome)? onPolishFallback;
+
   /// 当前状态
   HotkeyState get state => _state;
 
@@ -116,18 +128,24 @@ class HotkeyController {
   /// Story 3-7: 获取保存的文本 (用于复制/重试)
   String? get preservedText => _lastRecognizedText;
 
+  /// 最近一次上屏时的原文 (未经过润色)
+  String? get lastOriginalText => _lastOriginalText;
+
   // ===== 公开的控制方法 (供 CommandServer 调用) =====
 
   /// 切换录音状态 (模拟快捷键按下)
   ///
   /// 供 Fcitx5 插件通过 CommandServer 触发
-  Future<void> toggle() async {
-    await _onHotkeyPressed();
+  /// [mode] 结束录音时按的键决定处理方式 (普通 / 润色 / 翻译)
+  Future<void> toggle({SubmitMode mode = SubmitMode.plain}) async {
+    await _onHotkeyPressed(mode: mode);
   }
 
   /// 显示窗口并开始录音
   Future<void> show() async {
     await _cancelOperation;
+    // 润色中：取消润色、上屏原文，不打断提交、不开始新录音
+    if (_cancelPolish()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
       return;
@@ -203,6 +221,8 @@ class HotkeyController {
   }
 
   Future<void> _cancelCurrent() async {
+    // 润色中按 Esc：只取消润色，最终上屏原文 (不丢弃文本)
+    if (_cancelPolish()) return;
     _cloudLimitTimer?.cancel();
     if (configurationOpen) return;
     if (_pipeline?.isCloud == true && _state == HotkeyState.submitting) {
@@ -335,8 +355,12 @@ class HotkeyController {
     required FcitxClient fcitxClient,
     required StreamController<CapsuleStateData> stateController,
     GnomeInjectClient? gnomeInjectClient,
+    Polisher? polisher,
   }) async {
     if (_isInitialized) return;
+
+    // 润色器为 null 时润色键/翻译键按普通方式处理
+    _polisher = polisher;
 
     _pipeline = pipeline;
     _fcitxClient = fcitxClient;
@@ -364,8 +388,11 @@ class HotkeyController {
   /// AC1: 按下 Right Alt 键时主窗口瞬间出现
   /// AC2: 按下 Right Alt 键时自动开始录音
   /// AC3: 正在录音时再次按下 Right Alt 立即停止录音
-  Future<void> _onHotkeyPressed() async {
+  Future<void> _onHotkeyPressed({SubmitMode mode = SubmitMode.plain}) async {
     await _cancelOperation;
+    // 润色中按任意模式的快捷键：等同 Esc，取消润色、上屏原文
+    // (须在 _isProcessing 之前判断：润色期间上一次按键仍在处理中)
+    if (_cancelPolish()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
       return;
@@ -386,9 +413,21 @@ class HotkeyController {
       switch (_state) {
         case HotkeyState.idle:
           await _startRecording();
+          // 只有用润色键/翻译键开始录音时才预启动润色模型
+          final polisher = _polisher;
+          if (mode != SubmitMode.plain &&
+              polisher != null &&
+              _state == HotkeyState.recording) {
+            unawaited(polisher.prewarm().catchError((Object _) {}));
+          }
           break;
         case HotkeyState.recording:
-          await _stopAndSubmit();
+          try {
+            await _stopAndSubmit(mode: mode);
+          } finally {
+            // 润色会话的取消令牌保留到上屏结束
+            _polishCancel = null;
+          }
           break;
         case HotkeyState.submitting:
           // 正在提交中，忽略按键
@@ -480,7 +519,7 @@ class HotkeyController {
   /// 此时会跳过文本提交，让新的录音流程接管。
   ///
   /// SCP-002: 剪贴板模式时保持窗口显示，复制完成后显示提示
-  Future<void> _stopAndSubmit() async {
+  Future<void> _stopAndSubmit({SubmitMode mode = SubmitMode.plain}) async {
     _cloudLimitTimer?.cancel();
     final submission = _submissionId;
     _state = HotkeyState.submitting;
@@ -516,6 +555,17 @@ class HotkeyController {
     if (await _finishIfCancelled()) return;
     if (submission != _submissionId) return;
 
+    // 润色/翻译 (仅由润色键或翻译键结束时)；期间保持 Esc 捕获，任何非成功都上屏原文
+    var commitText = finalText;
+    final polisher = _polisher;
+    if (mode != SubmitMode.plain &&
+        polisher != null &&
+        finalText.isNotEmpty &&
+        !_submitInterrupted) {
+      commitText = await _polish(polisher, finalText, mode, submission);
+      if (submission != _submissionId) return;
+    }
+
     // 即将上屏，把 Esc 还给应用；若已被快速重按打断，新的录音仍需要它
     if (_state != HotkeyState.recording) {
       CancelKeyService.instance.disarm();
@@ -535,9 +585,12 @@ class HotkeyController {
       return;
     }
 
+    // 记住本次上屏的原文 (供托盘"复制上一次原文")
+    if (finalText.isNotEmpty) _lastOriginalText = finalText;
+
     // 4. SCP-002: 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)
     final backend = await decideInjectBackend(
-      text: finalText,
+      text: commitText,
       fcitxAvailable: _fcitxClient!.isAvailable,
       gnomeAvailable: _gnomeClient!.isAvailable,
     );
@@ -547,7 +600,8 @@ class HotkeyController {
       // GNOME 扩展或剪贴板模式
       // ignore: avoid_print
       print('[HotkeyController] Fcitx5 不可用，注入后端: $backend');
-      await _submitViaGnomeOrClipboard(finalText, backend, session: submission);
+      await _submitViaGnomeOrClipboard(commitText, backend,
+          session: submission);
       return;
     }
 
@@ -566,19 +620,84 @@ class HotkeyController {
     if (_submitInterrupted) {
       // ignore: avoid_print
       print('[HotkeyController] ⚡ 提交在焦点等待期间被中断');
-      if (finalText.isNotEmpty) {
-        _lastRecognizedText = finalText;
+      if (commitText.isNotEmpty) {
+        _lastRecognizedText = commitText;
       }
       return;
     }
 
     // 8. 提交文本到 Fcitx5 (AC4)
-    await _submitTextToFcitx(finalText, session: submission);
+    await _submitTextToFcitx(commitText, session: submission);
 
     if (submission != _submissionId) return;
     // 9. 重置状态
     _state = HotkeyState.idle;
     _updateState(CapsuleStateData.idle());
+  }
+
+  /// 润色中时取消润色 (最终上屏原文)，返回 true 表示本次操作已被处理
+  bool _cancelPolish() {
+    final token = _polishCancel;
+    if (token == null || _state != HotkeyState.submitting) return false;
+    // ignore: avoid_print
+    print('[HotkeyController] 🚫 取消润色，上屏原文');
+    token.cancel();
+    return true;
+  }
+
+  /// 润色/翻译原文；取消、失败、超时或结果无效时一律返回原文
+  ///
+  /// 与取消令牌赛跑：取消后立即返回原文，润色器迟到的结果和 partial 一律忽略。
+  Future<String> _polish(Polisher polisher, String original, SubmitMode mode,
+      int submission) async {
+    final token = PolishCancel();
+    _polishCancel = token;
+    _updateState(CapsuleStateData.polishing(original: original));
+    var polished = '';
+    PolishOutcome outcome;
+    try {
+      outcome = await Future.any([
+        polisher.run(original, mode, cancel: token,
+            onPartial: (stage, partial) {
+          if (token.isCancelled || submission != _submissionId) return;
+          if (stage == PolishStage.polishing) polished = partial;
+          // 翻译阶段上行显示润色结果，下行显示译文
+          _updateState(CapsuleStateData.polishing(
+            original: stage == PolishStage.translating && polished.isNotEmpty
+                ? polished
+                : original,
+            partial: partial,
+            stage: stage,
+          ));
+        }),
+        token.whenCancelled.then((_) => PolishOutcome(
+            text: original, usedOriginal: true, reason: 'cancelled')),
+      ]);
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HotkeyController] ⚠️ 润色异常，使用原文: $e');
+      outcome =
+          PolishOutcome(text: original, usedOriginal: true, reason: 'error');
+    }
+    if (token.isCancelled) return original;
+    if (!outcome.usedOriginal && outcome.text.trim().isEmpty) {
+      outcome = PolishOutcome(
+          text: original, usedOriginal: true, reason: 'rejected_empty');
+    }
+    if (outcome.usedOriginal) {
+      // ignore: avoid_print
+      print('[HotkeyController] ⚠️ 润色回退原文: ${outcome.reason}');
+      if (outcome.reason != 'cancelled') {
+        try {
+          onPolishFallback?.call(outcome);
+        } catch (e) {
+          // ignore: avoid_print
+          print('[HotkeyController] ⚠️ onPolishFallback 异常: $e');
+        }
+      }
+      return original;
+    }
+    return outcome.text;
   }
 
   /// GNOME 扩展或剪贴板提交 (fcitx5 不可用时的二级注入链)
@@ -964,6 +1083,10 @@ class HotkeyController {
     _isProcessing = false;
     _submitInterrupted = false;
     _submitCancelled = false;
+    _polishCancel?.cancel();
+    _polishCancel = null;
+    _polisher = null;
+    _lastOriginalText = null;
     _state = HotkeyState.idle;
   }
 }

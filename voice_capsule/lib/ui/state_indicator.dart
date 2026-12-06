@@ -74,6 +74,7 @@ class StateIndicator extends StatelessWidget {
         );
 
       case CapsuleState.processing:
+      case CapsuleState.polishing:
         return PulseIndicator(
           color: CapsuleColors.accentRed,
           size: size,

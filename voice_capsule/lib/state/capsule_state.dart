@@ -1,5 +1,6 @@
 import '../services/fcitx_client.dart';
 import '../services/language_service.dart';
+import '../services/polish/polish_service.dart';
 
 /// 胶囊状态枚举
 /// Story 3-3: 状态机与动画系统
@@ -40,6 +41,10 @@ enum CapsuleState {
   /// SCP-002: 已复制到剪贴板
   /// 视觉: 绿色勾 + "已复制到剪贴板，请粘贴"
   copiedToClipboard,
+
+  /// 润色/翻译中 - 显示原文 (翻译阶段为润色结果) 和模型逐步生成的结果
+  /// 视觉: 脉冲指示器 + 暗色原文 + 下一行正常文字的 partial
+  polishing,
 }
 
 /// 错误子类型
@@ -98,6 +103,8 @@ class CapsuleStateData {
     this.recognizedText = '',
     this.fcitxError,
     this.preservedText,
+    this.polishPartial = '',
+    this.polishStage,
   });
 
   final CapsuleState state;
@@ -110,6 +117,12 @@ class CapsuleStateData {
 
   /// Story 3-7: 提交失败时保护的文本
   final String? preservedText;
+
+  /// 润色中：模型已生成的部分结果 (recognizedText 为原文，翻译阶段为润色结果)
+  final String polishPartial;
+
+  /// 润色中：当前阶段，非润色状态为 null
+  final PolishStage? polishStage;
 
   /// 错误消息映射
   /// Story 3-8: 使用 LanguageService 国际化
@@ -181,6 +194,19 @@ class CapsuleStateData {
   factory CapsuleStateData.processing({String text = ''}) =>
       CapsuleStateData(state: CapsuleState.processing, recognizedText: text);
 
+  /// 润色/翻译中状态
+  factory CapsuleStateData.polishing({
+    required String original,
+    String partial = '',
+    PolishStage stage = PolishStage.polishing,
+  }) =>
+      CapsuleStateData(
+        state: CapsuleState.polishing,
+        recognizedText: original,
+        polishPartial: partial,
+        polishStage: stage,
+      );
+
   /// SCP-002: 已复制到剪贴板状态
   factory CapsuleStateData.copiedToClipboard({String text = ''}) =>
       CapsuleStateData(state: CapsuleState.copiedToClipboard, recognizedText: text);
@@ -208,6 +234,8 @@ class CapsuleStateData {
     String? recognizedText,
     FcitxError? fcitxError,
     String? preservedText,
+    String? polishPartial,
+    PolishStage? polishStage,
   }) {
     return CapsuleStateData(
       state: state ?? this.state,
@@ -216,6 +244,8 @@ class CapsuleStateData {
       recognizedText: recognizedText ?? this.recognizedText,
       fcitxError: fcitxError ?? this.fcitxError,
       preservedText: preservedText ?? this.preservedText,
+      polishPartial: polishPartial ?? this.polishPartial,
+      polishStage: polishStage ?? this.polishStage,
     );
   }
 
@@ -228,7 +258,9 @@ class CapsuleStateData {
         other.errorMessage == errorMessage &&
         other.recognizedText == recognizedText &&
         other.fcitxError == fcitxError &&
-        other.preservedText == preservedText;
+        other.preservedText == preservedText &&
+        other.polishPartial == polishPartial &&
+        other.polishStage == polishStage;
   }
 
   @override
@@ -238,7 +270,9 @@ class CapsuleStateData {
       errorMessage.hashCode ^
       recognizedText.hashCode ^
       fcitxError.hashCode ^
-      preservedText.hashCode;
+      preservedText.hashCode ^
+      polishPartial.hashCode ^
+      polishStage.hashCode;
 
   @override
   String toString() =>

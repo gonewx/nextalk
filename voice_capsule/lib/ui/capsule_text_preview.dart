@@ -17,6 +17,8 @@ class CapsuleTextPreview extends StatefulWidget {
     this.isProcessing = false,
     this.isError = false,
     this.trailingHint,
+    this.polishPartial,
+    this.polishHint,
   });
 
   /// 显示的文本内容
@@ -36,6 +38,15 @@ class CapsuleTextPreview extends StatefulWidget {
 
   /// 提示文字后的次要操作提示 (如 "Esc 取消")，仅在显示提示文字时出现
   final String? trailingHint;
+
+  /// 润色中的模型输出；非 null 时 text 显示为暗色上行，本字段显示在下一行
+  final String? polishPartial;
+
+  /// 润色中 polishPartial 为空时显示的阶段提示 (如 "正在润色…")
+  final String? polishHint;
+
+  /// 润色输出单行最多显示的尾部字数 (超出时显示最新生成的部分)
+  static const int polishTailChars = 20;
 
   @override
   State<CapsuleTextPreview> createState() => _CapsuleTextPreviewState();
@@ -60,8 +71,42 @@ class _CapsuleTextPreviewState extends State<CapsuleTextPreview> {
     });
   }
 
+  Widget _buildPolishing(String partial) {
+    final tail = partial.length > CapsuleTextPreview.polishTailChars
+        ? '…${partial.substring(partial.length - CapsuleTextPreview.polishTailChars)}'
+        : partial;
+    final showHint = partial.isEmpty;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.text,
+          style: CapsuleTextStyles.processingText.copyWith(fontSize: 14),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.left,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          showHint ? (widget.polishHint ?? '') : tail,
+          style: (showHint
+                  ? CapsuleTextStyles.hintText
+                  : CapsuleTextStyles.primaryText)
+              .copyWith(fontSize: 16),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.left,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final partial = widget.polishPartial;
+    if (partial != null) return _buildPolishing(partial);
+
     final displayText =
         widget.text.isEmpty && widget.showHint ? widget.hintText : widget.text;
     final isHint = widget.text.isEmpty && widget.showHint;

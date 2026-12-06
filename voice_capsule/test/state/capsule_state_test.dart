@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/services/fcitx_client.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
 
 void main() {
   group('CapsuleState Enum Tests', () {
@@ -8,7 +9,9 @@ void main() {
       // Story 3-7: 新增 initializing, downloading, extracting 状态
       // SCP-002: 新增 copiedToClipboard 状态
       // 麦克风冷启动: 新增 warmingUp 状态
-      expect(CapsuleState.values.length, 9);
+      // 润色: 新增 polishing 状态
+      expect(CapsuleState.values.length, 10);
+      expect(CapsuleState.values, contains(CapsuleState.polishing));
       expect(CapsuleState.values, contains(CapsuleState.idle));
       expect(CapsuleState.values, contains(CapsuleState.listening));
       expect(CapsuleState.values, contains(CapsuleState.warmingUp));
@@ -187,6 +190,38 @@ void main() {
       expect(state.state, CapsuleState.error);
       expect(state.errorMessage, '自定义错误');
       expect(state.displayMessage, '自定义错误');
+    });
+  });
+
+  group('CapsuleStateData polishing Tests', () {
+    test('polishing() stores original, partial and stage', () {
+      final state = CapsuleStateData.polishing(original: 'a', partial: 'b');
+      expect(state.state, CapsuleState.polishing);
+      expect(state.recognizedText, 'a');
+      expect(state.polishPartial, 'b');
+      expect(state.polishStage, PolishStage.polishing);
+    });
+
+    test('polishing() defaults and translating stage', () {
+      final state = CapsuleStateData.polishing(
+          original: 'a', stage: PolishStage.translating);
+      expect(state.polishPartial, '');
+      expect(state.polishStage, PolishStage.translating);
+      expect(CapsuleStateData.processing().polishStage, isNull);
+    });
+
+    test('partial and stage take part in equality', () {
+      expect(CapsuleStateData.polishing(original: 'a', partial: 'b'),
+          CapsuleStateData.polishing(original: 'a', partial: 'b'));
+      expect(
+          CapsuleStateData.polishing(original: 'a', partial: 'b') ==
+              CapsuleStateData.polishing(original: 'a', partial: 'c'),
+          isFalse);
+      expect(
+          CapsuleStateData.polishing(original: 'a') ==
+              CapsuleStateData.polishing(
+                  original: 'a', stage: PolishStage.translating),
+          isFalse);
     });
   });
 

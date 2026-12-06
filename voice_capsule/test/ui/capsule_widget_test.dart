@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/capsule_colors.dart';
 import 'package:voice_capsule/constants/window_constants.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/ui/capsule_widget.dart';
 import 'package:voice_capsule/ui/capsule_text_preview.dart';
@@ -403,6 +404,48 @@ void main() {
       final textWidget = tester.widget<Text>(find.byType(Text));
       // 处理中样式优先级高于提示样式
       expect(textWidget.style?.color, CapsuleColors.textProcessing);
+    });
+  });
+
+  group('CapsuleWidget Polishing Tests', () {
+    testWidgets('polishing state shows original and partial', (tester) async {
+      final state =
+          CapsuleStateData.polishing(original: '原文内容', partial: '润色结果');
+      await tester.pumpWidget(buildTestWidget(
+        CapsuleWidget(text: state.recognizedText, stateData: state),
+      ));
+
+      final original = tester.widget<Text>(find.text('原文内容'));
+      expect(original.style?.color, CapsuleColors.textProcessing);
+      final partial = tester.widget<Text>(find.text('润色结果'));
+      expect(partial.style?.color, CapsuleColors.textWhite);
+      expect(find.byType(CursorBlink), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('polishing state without partial shows stage hint',
+        (tester) async {
+      final state = CapsuleStateData.polishing(
+          original: '润色结果', stage: PolishStage.translating);
+      await tester.pumpWidget(buildTestWidget(
+        CapsuleWidget(text: state.recognizedText, stateData: state),
+      ));
+
+      expect(find.text('润色结果'), findsOneWidget);
+      expect(find.text('正在翻译…'), findsOneWidget);
+    });
+
+    testWidgets('long partial shows its tail within the capsule',
+        (tester) async {
+      final partial = '一二三四五六七八九十' * 5 + '结尾';
+      final state =
+          CapsuleStateData.polishing(original: '原文' * 30, partial: partial);
+      await tester.pumpWidget(buildTestWidget(
+        CapsuleWidget(text: state.recognizedText, stateData: state),
+      ));
+
+      expect(find.textContaining('结尾'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

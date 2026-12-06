@@ -3,6 +3,7 @@ import 'package:window_manager/window_manager.dart';
 import '../constants/capsule_colors.dart';
 import '../constants/window_constants.dart';
 import '../services/language_service.dart';
+import '../services/polish/polish_service.dart';
 import '../state/capsule_state.dart';
 import 'capsule_text_preview.dart';
 import 'cursor_blink.dart';
@@ -48,6 +49,7 @@ class CapsuleWidget extends StatelessWidget {
     final effectiveState = stateData ?? CapsuleStateData.listening(text: text);
     final isProcessing = effectiveState.state == CapsuleState.processing;
     final isError = effectiveState.state == CapsuleState.error;
+    final isPolishing = effectiveState.state == CapsuleState.polishing;
     final showCursor = effectiveState.state == CapsuleState.listening;
     final isRecording =
         showCursor || effectiveState.state == CapsuleState.warmingUp;
@@ -115,6 +117,15 @@ class CapsuleWidget extends StatelessWidget {
                   // 聆听中提示可按 Esc 取消本次输入
                   trailingHint: isRecording
                       ? LanguageService.instance.tr('esc_cancel_hint')
+                      : null,
+                  // 润色中：原文 (翻译阶段为润色结果) 下方追加模型输出
+                  polishPartial:
+                      isPolishing ? effectiveState.polishPartial : null,
+                  polishHint: isPolishing
+                      ? LanguageService.instance.tr(
+                          effectiveState.polishStage == PolishStage.translating
+                              ? 'translating_hint'
+                              : 'polishing_hint')
                       : null,
                 ),
               ),
