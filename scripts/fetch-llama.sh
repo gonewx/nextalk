@@ -50,6 +50,10 @@ rm -rf "$DEST"
 mkdir -p "$DEST"
 # 只保留 llama-server、共享库 (含符号链接) 和许可证，不要其他命令行工具
 cp -a "$SRC"/lib*.so* "$DEST/"
+# 其他命令行工具的实现库 llama-server 用不到 (见 NEEDED)，不打包
+for tool in cli bench batched-bench perplexity quantize completion fit-params; do
+    rm -f "$DEST/libllama-${tool}-impl.so"
+done
 cp -a "$SRC/llama-server" "$SRC/LICENSE" "$DEST/"
 echo "$TAG" > "$DEST/.tag"
 
