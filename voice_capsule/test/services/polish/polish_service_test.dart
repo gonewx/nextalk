@@ -1,0 +1,227 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/polish/llama_server_process.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/text_post_processor.dart';
+
+/// 假子进程：kill 后立即"退出"
+class FakeProcess implements Process {
+  final Completer<int> _exit = Completer<int>();
+
+  @override
+  int get pid => 2147483646;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  Stream<List<int>> get stdout => const Stream.empty();
+
+  @override
+  Stream<List<int>> get stderr => const Stream.empty();
+
+  @override
+  late final IOSink stdin =
+      IOSink(StreamController<List<int>>(sync: true)..stream.listen((_) {}));
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    if (!_exit.isCompleted) _exit.complete(-15);
+    return true;
+  }
+}
+
+/// 一次 chat 请求的预设响应：依次发送 chunks；hang 为 true 时发完不结束
+class Reply {
+  final List<String> chunks;
+  final bool hang;
+  Reply(this.chunks, {this.hang = false});
+}
+
+void main() {
+  late Directory dir;
+  late String sock;
+  late List<HttpServer> servers;
+  late List<Map<String, dynamic>> bodies;
+  late List<Reply> replies;
+  late int starts;
+  LlamaServerProcess? server;
+
+  String sse(String content) => 'data: ${jsonEncode({
+            'choices': [
+              {
+                'delta': {'content': content}
+              }
+            ]
+          })}\n\n';
+
+  Future<void> handleChat(HttpRequest req) async {
+    final body = await utf8.decoder.bind(req).join();
+    bodies.add(jsonDecode(body) as Map<String, dynamic>);
+    final reply = replies.removeAt(0);
+    req.response.headers.contentType =
+        ContentType('text', 'event-stream', charset: 'utf-8');
+    req.response.bufferOutput = false;
+    for (final c in reply.chunks) {
+      req.response.write(sse(c));
+      await req.response.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (reply.hang) return;
+    req.response.write('data: [DONE]\n\n');
+    await req.response.close();
+  }
+
+  Future<Process> starter(String exe, List<String> args,
+      {Map<String, String>? environment}) async {
+    starts++;
+    final s = await HttpServer.bind(
+        InternetAddress(sock, type: InternetAddressType.unix), 0);
+    servers.add(s);
+    s.listen((req) {
+      if (req.uri.path == '/health') {
+        req.response.write('{"status":"ok"}');
+        req.response.close();
+      } else if (req.uri.path == '/v1/chat/completions') {
+        unawaited(handleChat(req).catchError((_) {}));
+      } else {
+        req.response.statusCode = 404;
+        req.response.close();
+      }
+    });
+    return FakeProcess();
+  }
+
+  PolishService make({
+    String? Function()? modelPath,
+    Duration timeout = const Duration(seconds: 5),
+    TextPostProcessor processor = const TextPostProcessor(),
+  }) {
+    final mp = modelPath ?? () => '/models/m.gguf';
+    server = LlamaServerProcess(
+      binaryPath: '/opt/nx/lib/llama/llama-server',
+      modelPath: mp,
+      threads: 4,
+      idleExit: const Duration(minutes: 10),
+      socketPath: sock,
+      pidFilePath: '${dir.path}/s.pid',
+      starter: starter,
+      readyTimeout: const Duration(seconds: 5),
+    );
+    return PolishService(
+      server: server!,
+      modelPath: mp,
+      timeout: () => timeout,
+      maxChars: () => 500,
+      translateTarget: () => 'English',
+      postProcessor: () => processor,
+    );
+  }
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('nx_polish_');
+    sock = '${dir.path}/s.sock';
+    servers = [];
+    bodies = [];
+    replies = [];
+    starts = 0;
+    server = null;
+  });
+
+  tearDown(() async {
+    await server?.stop();
+    for (final s in servers) {
+      await s.close(force: true);
+    }
+    await dir.delete(recursive: true);
+  });
+
+  test('streams partials and returns polished', () async {
+    replies.add(Reply(['我们', '四点开会。']));
+    final partials = <String>[];
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish,
+        onPartial: (stage, p) {
+      expect(stage, PolishStage.polishing);
+      partials.add(p);
+    });
+    expect(partials, ['我们', '我们四点开会。']);
+    expect(out.text, '我们四点开会。');
+    expect(out.usedOriginal, isFalse);
+  });
+
+  test('request body', () async {
+    replies.add(Reply(['四点开会。']));
+    await make().run('四点开会', SubmitMode.polish);
+    final body = bodies.single;
+    expect(body['stream'], true);
+    expect(body['temperature'], 0);
+    expect(body['chat_template_kwargs']['enable_thinking'], false);
+    expect((body['messages'] as List).length, 10);
+  });
+
+  test('translate uses polished text', () async {
+    replies.add(Reply(['四点开会。']));
+    replies.add(Reply(['Meeting at 4.']));
+    final stages = <PolishStage>[];
+    final out = await make().run('嗯四点开会', SubmitMode.translate,
+        onPartial: (stage, p) => stages.add(stage));
+    expect(bodies.length, 2);
+    final msgs = (bodies[1]['messages'] as List).cast<Map>();
+    final lastUser = msgs.lastWhere((m) => m['role'] == 'user');
+    expect(lastUser['content'], '四点开会。');
+    expect(out.text, 'Meeting at 4.');
+    expect(out.usedOriginal, isFalse);
+    expect(stages, [PolishStage.polishing, PolishStage.translating]);
+  });
+
+  test('timeout returns original', () async {
+    replies.add(Reply(['我们'], hang: true));
+    final out = await make(timeout: const Duration(milliseconds: 300))
+        .run('嗯我们四点开会', SubmitMode.polish);
+    expect(out.reason, 'timeout');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('cancel mid-stream returns original', () async {
+    replies.add(Reply(['我们'], hang: true));
+    final cancel = PolishCancel();
+    final out = await make().run('嗯我们四点开会', SubmitMode.polish,
+        onPartial: (_, __) => cancel.cancel(), cancel: cancel);
+    expect(out.reason, 'cancelled');
+    expect(out.text, '嗯我们四点开会');
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('model missing returns original', () async {
+    final out =
+        await make(modelPath: () => null).run('四点开会', SubmitMode.polish);
+    expect(out.reason, 'model_missing');
+    expect(out.text, '四点开会');
+    expect(out.usedOriginal, isTrue);
+    expect(starts, 0);
+    expect(bodies, isEmpty);
+  });
+
+  test('rejected too long', () async {
+    final original = '我们明天下午四点在三楼会议室开会讨论发布计划' * 2;
+    expect(original.length, greaterThanOrEqualTo(40));
+    replies.add(Reply([original * 3]));
+    final out = await make().run(original, SubmitMode.polish);
+    expect(out.reason, 'rejected_too_long');
+    expect(out.text, original);
+    expect(out.usedOriginal, isTrue);
+  });
+
+  test('replacement dictionary applied after polish', () async {
+    replies.add(Reply(['把杰森发给我。']));
+    final out = await make(
+            processor: const TextPostProcessor(replacements: {'杰森': 'JSON'}))
+        .run('嗯把杰森发给我', SubmitMode.polish);
+    expect(out.text, contains('JSON'));
+    expect(out.usedOriginal, isFalse);
+  });
+}
