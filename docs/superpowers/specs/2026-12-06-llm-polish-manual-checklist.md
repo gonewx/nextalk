@@ -25,6 +25,10 @@
 | A8 | 录音过程中按 Esc | 整段作废，什么都不上屏（不变） |
 | A9 | 做完润色后空闲 10 分钟（不再触发任何录音），然后执行 `pgrep -a llama-server` | 没有输出（子进程已空闲退出）；再按一次润色键能重新启动并正常润色 |
 | A10 | 润色模型文件不存在时（重命名 `~/.local/share/nextalk/models/polish/` 下的 gguf，测完改回）按润色键说一句话 | 上屏原文，有提示，并开始下载模型 |
+| A11 | 引擎为流式 Zipformer、设置里打开“自动补标点”，用普通键连续口述约 2 分钟（几百字），观察胶囊预览 | 预览一直流畅，不卡顿、不掉帧；标点最多约 0.3 秒刷新一次，新说的字先不带标点、随后补上，已有文字不闪烁；结束后上屏全文带完整标点 |
+| A12 | 先用润色键润色一次，`pgrep -a llama-server` 记下当前的 `-m`；在设置里把润色模型换成另一个（两个模型都已下载），不重启 Nextalk，再用润色键录一句话 | 这次润色用的是新模型：`pgrep -a llama-server` 只有一个进程，其 `-m` 指向新模型文件，旧进程已不存在 |
+| A13 | 引擎为流式 Zipformer，先在设置里关闭“自动补标点”并重启 Nextalk，再在设置里打开它，不重启，用普通键录一句话 | 第一次录音就带标点（首次打开时会在后台下载标点模型，下载完成后生效） |
+| A14 | 在设置里点“下载模型”下载润色模型，下载进行中点“完成”关闭设置窗口，然后用普通键录一句话 | 设置窗口能立即关闭；录音不被阻止；下载在后台继续，重新打开设置后显示“已下载” |
 
 ## B. GNOME + ibus 环境（Fedora 43 虚拟机）
 
@@ -36,6 +40,12 @@
 | B2 | 用翻译键录一句话并结束 | 译文经 GNOME 扩展上屏 |
 | B3 | 没有任何输入焦点时做一次润色 | 结果回退到剪贴板，胶囊提示已复制 |
 
+## P. Portal 模式升级（旧版本升级到本分支）
+
+| # | 操作 | 预期 |
+|---|------|------|
+| P1 | 在已用 Portal 模式绑定过 `Super+Z` 的旧版本上安装本分支的包并启动；弹出新的快捷键授权对话框（新增润色、翻译快捷键）时点“取消” | 记录实际现象：`Super+Z` 是否仍能开始和结束录音；润色键是否可用。若 `Super+Z` 失效，记下桌面环境、对话框内容和日志，本轮不改代码 |
+
 ## C. 进程清理（`kill -9`）
 
 | # | 操作 | 预期 |
@@ -44,6 +54,21 @@
 | C2 | `pkill -9 -x nextalk`（只杀 Nextalk；用 `pgrep -a nextalk` 确认进程名和 PID，必要时 `kill -9 <PID>`） | Nextalk 消失；`llama-server` 可能残留（`pgrep -a llama-server` 仍有结果），这正是要验证的场景 |
 | C3 | 重新启动 Nextalk（`nextalk`），再按一次润色键触发子进程启动，然后执行 `pgrep -a llama-server` | 只有一个新的 `llama-server`，旧 PID 已不存在（`ls /proc/<旧PID>` 失败）；`$XDG_RUNTIME_DIR/nextalk-llm.sock` 是新进程的 |
 | C4 | 正常退出 Nextalk（托盘菜单“退出”），执行 `pgrep -a llama-server; ls $XDG_RUNTIME_DIR/nextalk-llm.*` | `pgrep` 没有输出，没有残留的 sock 和 pid 文件 |
+| C5 | 按润色键让子进程启动，然后 `kill -9 <Nextalk PID>`（或 `pkill -9 -x nextalk`）；重新启动 Nextalk，**不按润色键**，等几秒后执行 `pgrep -a llama-server` | 没有输出：应用启动时已在后台清理残留的 `llama-server` |
+| C6 | 按润色键让子进程启动，然后 `pkill -x nextalk`（SIGTERM，不加 `-9`）；几秒后执行 `pgrep -a nextalk; pgrep -a llama-server` | 两者都没有输出：Nextalk 收到 SIGTERM 后先结束子进程（最多 3 秒）再退出 |
+| C7 | 自己在终端运行一个 `llama-server`（任意模型和端口），然后按 C5 的步骤杀掉并重启 Nextalk | 自己运行的 `llama-server` 不受影响，仍在运行 |
+
+## D. 发布前打包检查（发布门槛）
+
+在主检出目录（不是 worktree）里按计划 Task 9 步骤 4 构建三种包并检查内容，任何一项不通过都不能发布。
+
+| # | 操作 | 预期 |
+|---|------|------|
+| D1 | `scripts/fetch-llama.sh`，然后 `./scripts/docker-build.sh`（或项目现有的打包入口）构建 deb、rpm、Arch 三种包 | 三个包都构建成功 |
+| D2 | `dpkg -c dist/*.deb \| grep llama`；`dpkg -I dist/*.deb \| grep Depends` | 有 `./opt/nextalk/lib/llama/llama-server`，权限 `-rwxr-xr-x`；有 `libllama-server-impl.so`、`libggml-cpu-*.so`，没有 `libllama-cli-impl.so` 等其他工具的库；Depends 含 `libc6 (>= 2.34)`、`libgomp1`、`libssl3` |
+| D3 | `rpm -qlp dist/*.rpm \| grep llama`；`rpm -qRp dist/*.rpm` | 文件同 D2；依赖含 `glibc >= 2.34`、`libgomp`、`openssl-libs` |
+| D4 | `tar -tf dist/*.pkg.tar.zst \| grep llama`；`tar -xOf dist/*.pkg.tar.zst .PKGINFO \| grep depend` | 文件同 D2；依赖含 `openssl`、`gcc-libs` |
+| D5 | 在一台装好包的机器上，从任意目录执行 `ldd /opt/nextalk/lib/llama/llama-server \| grep 'not found'` 和 `/opt/nextalk/lib/llama/llama-server --version` | 第一条没有输出；第二条打印固定的版本号 |
 
 ## 记录
 
