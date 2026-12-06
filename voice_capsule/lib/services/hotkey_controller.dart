@@ -110,9 +110,10 @@ class HotkeyController {
   /// 预览补标点节流 (上屏仍完整补标点)
   final _previewPunctuation = PreviewPunctuationThrottle();
 
-  /// 重建托盘菜单 (测试可替换)
+  /// 重建托盘菜单 (测试可替换；调用时才取 TrayService 单例)
   @visibleForTesting
-  Future<void> Function() rebuildTrayMenu = TrayService.instance.rebuildMenu;
+  Future<void> Function() rebuildTrayMenu =
+      () => TrayService.instance.rebuildMenu();
 
   /// Story 3-7: 保存提交失败的文本 (AC15: 文本保护)
   String? _lastRecognizedText;
