@@ -224,4 +224,12 @@ void main() {
     expect(out.text, contains('JSON'));
     expect(out.usedOriginal, isFalse);
   });
+
+  test('post-polish keeps acronym case', () async {
+    replies.add(Reply(['提交 PR，然后跑 CI。']));
+    final out = await make().run('嗯提交 PR 然后跑 CI', SubmitMode.polish);
+    expect(out.text, contains('PR'));
+    expect(out.text, contains('CI'));
+    expect(out.usedOriginal, isFalse);
+  });
 }

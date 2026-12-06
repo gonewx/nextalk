@@ -49,6 +49,19 @@ class TextPostProcessor {
   /// 不做任何处理的实例
   static const TextPostProcessor disabled = TextPostProcessor(enabled: false);
 
+  /// 用于模型润色输出：只保留替换词典、标点规范化和输出格式偏好，
+  /// 关闭大小写规范化、填充词删除和重复词合并
+  TextPostProcessor forPolishOutput() => TextPostProcessor(
+        enabled: enabled,
+        normalizeCase: false,
+        removeFillers: false,
+        removeRepeatedWords: false,
+        normalizePunctuation: normalizePunctuation,
+        cjkSpacing: cjkSpacing,
+        stripTrailingPeriod: stripTrailingPeriod,
+        replacements: replacements,
+      );
+
   /// 从 settings.yaml 的 `text:` 节解析配置；缺省项使用默认值
   factory TextPostProcessor.fromConfig(Map<String, dynamic>? config) {
     if (config == null) return const TextPostProcessor();

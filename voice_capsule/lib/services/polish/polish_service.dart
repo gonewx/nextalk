@@ -142,7 +142,9 @@ class PolishService implements Polisher {
       final rejected =
           _reject(trimmed, polishedRaw.$1!, isTranslation: false);
       if (rejected != null) return fallback(rejected);
-      final polished = _postProcessor().process(polishedRaw.$1!.trim());
+      final polished = _postProcessor()
+          .forPolishOutput()
+          .process(polishedRaw.$1!.trim());
       if (polished.trim().isEmpty) return fallback('rejected_empty');
 
       if (mode == SubmitMode.polish) {
