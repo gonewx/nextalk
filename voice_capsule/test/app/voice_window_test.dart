@@ -37,6 +37,33 @@ void main() {
   late List<Rect?> regions;
   late Completer<void>? stuckBounds;
   late Completer<void>? stuckHide;
+  late bool finished;
+
+  Future<void> finish(WidgetTester tester) async {
+    finished = true;
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+    await service.dispose();
+    await states.close();
+  }
+
+  /// 用例中途失败时 finish 不会执行：服务、状态流和卡住的假通道调用要在用例自己的
+  /// 假时钟里收拾 (addTearDown 里已经没有假时钟，dispose 会永远等不到)，
+  /// 否则下一个用例的 initialize 沿用旧的后端，后面的用例全部卡住
+  void windowTest(String name, Future<void> Function(WidgetTester) body) {
+    testWidgets(name, (tester) async {
+      finished = true;
+      try {
+        await body(tester);
+      } finally {
+        if (!finished) {
+          if (stuckBounds?.isCompleted == false) stuckBounds!.complete();
+          if (stuckHide?.isCompleted == false) stuckHide!.complete();
+          await finish(tester);
+        }
+      }
+    });
+  }
 
   Future<void> start(WidgetTester tester, Offset at,
       {int prewarmFrames = 12}) async {
@@ -50,6 +77,7 @@ void main() {
     regions = [];
     stuckBounds = null;
     stuckHide = null;
+    finished = false;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = dotSize;
     addTearDown(tester.view.reset);
@@ -133,13 +161,6 @@ void main() {
     });
   }
 
-  Future<void> finish(WidgetTester tester) async {
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump(const Duration(seconds: 1));
-    await service.dispose();
-    await states.close();
-  }
-
   /// 与 HotkeyController._startRecording 相同的顺序：先更新状态，再显示
   Future<void> press(WidgetTester tester) async {
     states.add(CapsuleStateData.warmingUp());
@@ -164,7 +185,7 @@ void main() {
     }
   }
 
-  testWidgets('隐藏时没有圆点，也不再请求新的帧', (tester) async {
+  windowTest('隐藏时没有圆点，也不再请求新的帧', (tester) async {
     await start(tester, middle);
     expect(find.byType(VoiceOrb), findsNothing);
     expect(tester.binding.hasScheduledFrame, isFalse);
@@ -180,7 +201,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('预画途中按键：直接从圆点开始，看不到预画的文字', (tester) async {
+  windowTest('预画途中按键：直接从圆点开始，看不到预画的文字', (tester) async {
     await start(tester, middle, prewarmFrames: 5);
     final sample = find.textContaining('Nextalk');
     expect(sample, findsOneWidget, reason: '隐藏时正在预画');
@@ -203,7 +224,7 @@ void main() {
     ('向下', middle, false),
     ('向上', bottom, true),
   ]) {
-    testWidgets('$name展开：圆点在屏幕上不动，卡片只在放大后的窗口里出现', (tester) async {
+    windowTest('$name展开：圆点在屏幕上不动，卡片只在放大后的窗口里出现', (tester) async {
       await start(tester, at);
       await press(tester);
       final dot = at + tester.getCenter(find.byType(VoiceOrb));
@@ -248,7 +269,7 @@ void main() {
     });
   }
 
-  testWidgets('再次按键从圆点开始，没有上一次的文字、大小和位置', (tester) async {
+  windowTest('再次按键从圆点开始，没有上一次的文字、大小和位置', (tester) async {
     await start(tester, bottom);
     await press(tester);
     await send(tester, CapsuleStateData.listening(text: '上一次'));
@@ -276,7 +297,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('先显示后发状态：看不到上一次的卡片和圆点', (tester) async {
+  windowTest('先显示后发状态：看不到上一次的卡片和圆点', (tester) async {
     for (final old in ['上一次', '']) {
       await start(tester, bottom);
       await press(tester);
@@ -307,7 +328,7 @@ void main() {
     }
   });
 
-  testWidgets('隐藏时先发状态再显示：内容不丢，窗口照样放大', (tester) async {
+  windowTest('隐藏时先发状态再显示：内容不丢，窗口照样放大', (tester) async {
     await start(tester, middle);
     await press(tester);
     await service.hide();
@@ -322,7 +343,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('隐藏还没完成就再次按键：新状态不被清掉', (tester) async {
+  windowTest('隐藏还没完成就再次按键：新状态不被清掉', (tester) async {
     await start(tester, middle);
     await press(tester);
     await send(tester, CapsuleStateData.listening(text: '上一次'));
@@ -342,7 +363,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('隐藏超过等待上限，补显示时保留期间的新内容', (tester) async {
+  windowTest('隐藏超过等待上限，补显示时保留期间的新内容', (tester) async {
     await start(tester, middle);
     await press(tester);
     stuckHide = Completer();
@@ -369,7 +390,7 @@ void main() {
     ('未检测到麦克风', CapsuleStateData.error(CapsuleErrorType.audioNoDevice)),
     ('已复制', CapsuleStateData.copiedToClipboard(text: '文字')),
   ]) {
-    testWidgets('停留的卡片不再请求帧，重试后恢复 ($name)', (tester) async {
+    windowTest('停留的卡片不再请求帧，重试后恢复 ($name)', (tester) async {
       await start(tester, middle);
       await press(tester);
       await send(tester, CapsuleStateData.listening(text: '文字'));
@@ -386,7 +407,7 @@ void main() {
     });
   }
 
-  testWidgets('窗口可见时重试：回到圆点，位置不变，不再缩放窗口', (tester) async {
+  windowTest('窗口可见时重试：回到圆点，位置不变，不再缩放窗口', (tester) async {
     await start(tester, bottom);
     await press(tester);
     final dot = bottom + const Offset(200, 60);
@@ -405,7 +426,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('放大一直没有完成：卡片和按钮照样出现，用整窗接收点击', (tester) async {
+  windowTest('放大一直没有完成：卡片和按钮照样出现，用整窗接收点击', (tester) async {
     await start(tester, middle);
     await press(tester);
     stuckBounds = Completer();
@@ -418,7 +439,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('点击区域跟随圆点和卡片，大小不变时不重复设置', (tester) async {
+  windowTest('点击区域跟随圆点和卡片，大小不变时不重复设置', (tester) async {
     await start(tester, middle);
     await press(tester);
     expect(regions.single!.center, const Offset(200, 60));
@@ -439,7 +460,7 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('错误按钮都在点击区域内', (tester) async {
+  windowTest('错误按钮都在点击区域内', (tester) async {
     for (final at in [middle, bottom]) {
       await start(tester, at);
       await press(tester);

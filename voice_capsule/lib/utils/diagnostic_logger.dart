@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 /// 诊断日志工具
 /// Story 3-7: 用于记录应用运行时的诊断信息和异常
 class DiagnosticLogger {
@@ -7,8 +9,15 @@ class DiagnosticLogger {
 
   static final DiagnosticLogger instance = DiagnosticLogger._();
 
+  /// 仅供测试：覆盖数据目录。`Platform.environment` 运行时无法修改，
+  /// 测试靠它把日志写到临时目录，而不是用户的真实日志
+  @visibleForTesting
+  static String? dataHomeOverride;
+
   /// XDG 数据目录
   static String get _xdgDataHome {
+    final override = dataHomeOverride;
+    if (override != null) return override;
     final xdgData = Platform.environment['XDG_DATA_HOME'];
     if (xdgData != null && xdgData.isNotEmpty) return xdgData;
     final home = Platform.environment['HOME']!;

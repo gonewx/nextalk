@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:ffi';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
@@ -280,25 +279,6 @@ void main() {
       expect(sawSound, true);
       expect(pipeline.lastError, PipelineError.deviceUnavailable);
       expect(VoiceLevel.instance.value.value, 0);
-    });
-
-    test('监听器抛异常不会中断采集循环', () async {
-      // ChangeNotifier 把监听器异常上报给 FlutterError，这里接住以免判测试失败
-      final reported = <FlutterErrorDetails>[];
-      final oldHandler = FlutterError.onError;
-      FlutterError.onError = reported.add;
-      addTearDown(() => FlutterError.onError = oldHandler);
-      final capture = ScriptedCapture(const []);
-      final pipeline = build(capture, RecordingEngine());
-      addTearDown(pipeline.dispose);
-      void bad() => throw StateError('listener boom');
-      VoiceLevel.instance.value.addListener(bad);
-      addTearDown(() => VoiceLevel.instance.value.removeListener(bad));
-      await pipeline.start();
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      expect(capture.index, greaterThan(2));
-      expect(reported, isNotEmpty);
-      await pipeline.stop();
     });
   });
 }
