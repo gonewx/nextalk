@@ -12,6 +12,7 @@ import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
 import 'package:voice_capsule/services/window_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
+import 'package:voice_capsule/ui/breathing_dot.dart';
 import 'package:voice_capsule/ui/voice_card.dart';
 import 'package:voice_capsule/ui/voice_orb.dart';
 
@@ -284,6 +285,34 @@ void main() {
     expect(resizes, 0);
     await finish(tester);
   });
+
+  for (final text in ['', '明天开会']) {
+    windowTest('停止录音后平面圆点平滑变小，窗口不变 (文字: ${text.isNotEmpty})',
+        (tester) async {
+      VoiceOrb.debugReset(asset: 'shaders/missing.frag');
+      addTearDown(VoiceOrb.debugReset);
+      await start(tester, middle);
+      await press(tester);
+      await send(tester, CapsuleStateData.listening(text: text));
+      await run(tester, 600);
+      double size() =>
+          tester.widget<BreathingDot>(find.byType(BreathingDot)).size;
+      final recording = size();
+      final window = bounds;
+      final clickable = regions.length;
+      states.add(CapsuleStateData.processing(text: text));
+      final sizes = <double>{};
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sizes.add(size());
+        expect(bounds, window);
+      }
+      expect(sizes.length, greaterThan(5), reason: '平滑变化');
+      expect(size(), closeTo(recording * 0.85, 1e-9));
+      expect(regions, hasLength(clickable));
+      await finish(tester);
+    });
+  }
 
   for (final (name, at, upward) in [
     ('向下', middle, false),

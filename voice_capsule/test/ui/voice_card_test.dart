@@ -256,21 +256,22 @@ void main() {
         for (final text in ['', '明天开会']) {
           _setWindow(tester, text.isEmpty ? _dotWindow : _cardWindow);
           final regions = <Rect>[];
-          final layouts = <List<Rect>>[];
-          for (final data in [
-            CapsuleStateData.listening(text: text),
-            CapsuleStateData.processing(text: text),
-          ]) {
-            await tester.pumpWidget(_host(data, onRegionChanged: regions.add));
-            await _run(tester, 600);
-            layouts.add([
-              for (final finder in [find.byType(VoiceOrb), _card, find.byType(Text)])
-                for (final e in finder.evaluate())
-                  tester.getRect(find.byElementPredicate((x) => x == e)),
-              regions.last,
-            ]);
+          List<Rect> layout() => [
+                for (final finder in [find.byType(VoiceOrb), _card, find.byType(Text)])
+                  for (final e in finder.evaluate())
+                    tester.getRect(find.byElementPredicate((x) => x == e)),
+                regions.last,
+              ];
+          await tester.pumpWidget(_host(CapsuleStateData.listening(text: text),
+              onRegionChanged: regions.add));
+          await _run(tester, 600);
+          final recording = layout();
+          await tester.pumpWidget(_host(CapsuleStateData.processing(text: text),
+              onRegionChanged: regions.add));
+          for (var ms = 0; ms < 600; ms += 20) {
+            expect(layout(), recording, reason: '$ms ms');
+            await _run(tester, 20);
           }
-          expect(layouts[1], layouts[0]);
           await tester.pumpWidget(const SizedBox());
         }
       });

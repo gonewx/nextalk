@@ -220,14 +220,22 @@ class _VoiceOrbState extends State<VoiceOrb>
       OrbPhase.processing => const Color(0xFFFFA3AB),
       _ => widget.phase.base,
     };
+    const duration = Duration(milliseconds: 250);
+    const curve = Curves.easeOut;
+    final targetScale = OrbMotion.scaleFor(widget.phase);
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(end: target),
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeOut,
-      builder: (context, color, _) => BreathingDot(
-        color: color ?? target,
-        size: widget.size * 0.4 * OrbMotion.scaleFor(widget.phase),
-        animate: !_reduced && !widget.phase.resting,
+      duration: duration,
+      curve: curve,
+      builder: (context, color, _) => TweenAnimationBuilder<double>(
+        tween: Tween(end: targetScale),
+        duration: duration,
+        curve: curve,
+        builder: (context, scale, _) => BreathingDot(
+          color: color ?? target,
+          size: widget.size * 0.4 * (_reduced ? targetScale : scale),
+          animate: !_reduced && !widget.phase.resting,
+        ),
       ),
     );
   }

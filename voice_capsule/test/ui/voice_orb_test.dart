@@ -393,6 +393,48 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       });
     }
+
+    testWidgets('平面圆点的大小平滑变化，中途换阶段也不跳', (tester) async {
+      double size() => tester.widget<BreathingDot>(find.byType(BreathingDot)).size;
+      await tester.pumpWidget(_host(OrbPhase.preparing));
+      var last = size();
+      expect(last, closeTo(150 * 0.4 * 0.74, 1e-9), reason: '第一次出现不过渡');
+      for (final (phase, frames, scale) in [
+        (OrbPhase.recording, 30, 1.0),
+        (OrbPhase.processing, 5, null),
+        (OrbPhase.polishing, 30, 1.0),
+        (OrbPhase.processing, 30, 0.85),
+      ]) {
+        await tester.pumpWidget(_host(phase));
+        for (var i = 0; i < frames; i++) {
+          expect((size() - last).abs(), lessThan(4), reason: '$phase 第 $i 帧');
+          last = size();
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        if (scale != null) expect(size(), closeTo(60 * scale, 1e-9));
+      }
+
+      // 圆点移进卡片时画布逐帧缩小，直接跟随
+      await tester.pumpWidget(_host(OrbPhase.processing, size: 75));
+      expect(size(), closeTo(30 * 0.85, 1e-9));
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('减少动画时平面圆点直接换大小，过渡途中打开也一样', (tester) async {
+      double size() => tester.widget<BreathingDot>(find.byType(BreathingDot)).size;
+      await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: true));
+      await tester.pumpWidget(_host(OrbPhase.processing, reduceMotion: true));
+      expect(size(), closeTo(60 * 0.85, 1e-9));
+
+      await tester.pumpWidget(_host(OrbPhase.recording));
+      await _run(tester, 400);
+      await tester.pumpWidget(_host(OrbPhase.processing));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(size(), inExclusiveRange(60 * 0.85 + 1, 60));
+      await tester.pumpWidget(_host(OrbPhase.processing, reduceMotion: true));
+      expect(size(), closeTo(60 * 0.85, 1e-9));
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   group('停留的阶段', () {
