@@ -10,9 +10,11 @@ import 'package:voice_capsule/constants/window_constants.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/tray_service.dart';
 import 'package:voice_capsule/services/window_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/ui/breathing_dot.dart';
+import 'package:voice_capsule/ui/settings/settings_window.dart';
 import 'package:voice_capsule/ui/voice_card.dart';
 import 'package:voice_capsule/ui/voice_orb.dart';
 
@@ -283,6 +285,27 @@ void main() {
     }
     await showing;
     expect(resizes, 0);
+    await finish(tester);
+  });
+
+  windowTest('预画途中打开设置：不再预画', (tester) async {
+    await start(tester, middle, prewarmFrames: 3);
+    expect(find.byType(VoicePanel), findsOneWidget, reason: '隐藏时正在预画');
+    // 和真实的隐藏窗口一样不出普通帧，只剩预画请求的强制帧
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    addTearDown(() => tester.binding
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    // 设置已经画好，窗口还没有显示
+    stuckBounds = Completer();
+    TrayService.instance.onShowSettings!();
+    await run(tester, 100);
+    expect(find.byType(SettingsWindow), findsOneWidget);
+    expect(service.isVisible, isFalse);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    stuckBounds!.complete();
+    await run(tester, 100);
+    expect(service.isVisible, isTrue);
     await finish(tester);
   });
 

@@ -824,7 +824,7 @@ void main() {
       });
     }
 
-    sessionTest('上屏途中按过 Esc 又失败：之后重试不会把文字丢掉', (tester) async {
+    sessionTest('上屏途中执行过取消命令又失败：之后重试不会把文字丢掉', (tester) async {
       await speak(tester);
       fcitx.gate = Completer();
       fcitx.error = FcitxError.sendFailed;
@@ -1989,7 +1989,7 @@ void main() {
     for (final cloud in [false, true]) {
       final engine = cloud ? 'DeepSeek' : '本地';
       for (final connects in [true, false]) {
-        sessionTest('$engine，连接 Fcitx5 时按 Esc，之后${connects ? '连上了' : '连不上'}：文字作废',
+        sessionTest('$engine，连接 Fcitx5 时执行取消命令，之后${connects ? '连上了' : '连不上'}：文字作废',
             (tester) async {
           pipeline.cloud = cloud;
           gnome.available = true;
@@ -2024,7 +2024,7 @@ void main() {
         });
       }
 
-      sessionTest('$engine，重试提交连接时按 Esc：不上屏，没有卡片', (tester) async {
+      sessionTest('$engine，重试提交连接时执行取消命令：不上屏，没有卡片', (tester) async {
         await failCommit(tester);
         pipeline.cloud = cloud;
         fcitx
@@ -2055,7 +2055,7 @@ void main() {
         }
       ),
     ]) {
-      sessionTest('准备复制、窗口还没出来时按 Esc ($name)：不动剪贴板', (tester) async {
+      sessionTest('准备复制、窗口还没出来时执行取消命令 ($name)：不动剪贴板', (tester) async {
         setUp();
         await hold(tester);
         mapGate = Completer();
@@ -2071,7 +2071,7 @@ void main() {
       });
     }
 
-    sessionTest('润色之后连接时按 Esc：照常上屏', (tester) async {
+    sessionTest('润色之后连接时执行取消命令：照常上屏', (tester) async {
       fcitx.connectGate = Completer();
       await hold(tester);
       unawaited(controller.toggle(mode: SubmitMode.polish));
