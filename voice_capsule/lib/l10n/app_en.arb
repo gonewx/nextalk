@@ -80,7 +80,6 @@
   "notifyModelSwitched": "Model Switched",
   "notifyCopied": "Copied to Clipboard",
   "notifyLinkCopied": "Link Copied to Clipboard",
-  "notifyTextCopied": "Text Copied to Clipboard",
 
   "listening": "Listening...",
   "actionRefresh": "Refresh Detection",

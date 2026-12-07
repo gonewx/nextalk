@@ -9,6 +9,9 @@
 #endif
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "engine_liveness.h"
@@ -474,8 +477,37 @@ static GdkFilterReturn nextalk_root_event(GdkXEvent* xevent, GdkEvent* event,
 }
 #endif
 
+// 这个进程会不会成为主实例。已有实例在运行时，它只转发命令；help、audio、--hide
+// 等命令从不启动应用。命令和 socket 路径与 main.dart、single_instance.dart 一致
+static gboolean nextalk_becomes_main_instance(char** arguments) {
+  const char* command = arguments[0];
+  if (command != nullptr && !g_str_has_prefix(command, "--toggle") &&
+      g_strcmp0(command, "--show") != 0) {
+    return FALSE;
+  }
+  const char* runtime_dir = g_getenv("XDG_RUNTIME_DIR");
+  if (runtime_dir == nullptr || *runtime_dir == '\0') runtime_dir = "/tmp";
+  struct sockaddr_un address = {};
+  address.sun_family = AF_UNIX;
+  g_snprintf(address.sun_path, sizeof(address.sun_path), "%s/nextalk.sock",
+             runtime_dir);
+  const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) return TRUE;
+  // EAGAIN：有实例在监听，只是排队的连接满了
+  const gboolean running =
+      connect(fd, reinterpret_cast<struct sockaddr*>(&address),
+              sizeof(address)) == 0 ||
+      errno == EAGAIN;
+  close(fd);
+  return !running;
+}
+
+// main.dart 也看这个变量。只在不会成为主实例的进程里设置，不会传给应用的子进程
+constexpr char kNoStartupLog[] = "NEXTALK_NO_STARTUP_LOG";
+
 // 启动阶段写进 Dart 用的同一个诊断日志。Dart 开始运行之前卡住时，只有这里有记录
 static void nextalk_log_startup(const char* stage) {
+  if (g_getenv(kNoStartupLog) != nullptr) return;
   g_autofree gchar* dir =
       g_build_filename(g_get_user_data_dir(), "nextalk", "logs", nullptr);
   g_mkdir_with_parents(dir, 0755);
@@ -597,6 +629,9 @@ static gboolean my_application_local_command_line(GApplication* application, gch
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  if (!nextalk_becomes_main_instance(self->dart_entrypoint_arguments)) {
+    g_setenv(kNoStartupLog, "1", TRUE);
+  }
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {

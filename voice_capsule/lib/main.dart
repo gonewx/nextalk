@@ -449,8 +449,14 @@ final _sinceStart = Stopwatch();
 
 /// 每个启动阶段开始前写一行诊断日志，启动停住时最后一行就是停住的地方。
 /// 只写阶段名、进程号和耗时，不写设置内容
-void _logStage(String stage) => DiagnosticLogger.instance.info(
-    'startup', '进程 $pid：$stage (Dart 启动后 ${_sinceStart.elapsedMilliseconds} ms)');
+void _logStage(String stage) {
+  if (!_logsStartup) return;
+  DiagnosticLogger.instance.info('startup',
+      '进程 $pid：$stage (Dart 启动后 ${_sinceStart.elapsedMilliseconds} ms)');
+}
+
+/// 只有主实例写启动阶段；由 my_application.cc 在启动引擎之前判断
+bool _logsStartup = Platform.environment['NEXTALK_NO_STARTUP_LOG'] == null;
 
 Future<void> main(List<String> args) async {
   _sinceStart.start();
@@ -474,6 +480,8 @@ Future<void> main(List<String> args) async {
       print('[main] 已有实例运行，退出');
       exit(0);
     }
+    // 启动时还有别的实例，刚刚退出，由这个进程接替
+    _logsStartup = true;
 
     // Story 3-7: 初始化诊断日志系统
     await DiagnosticLogger.instance.initialize();

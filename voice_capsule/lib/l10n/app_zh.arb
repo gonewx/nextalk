@@ -82,7 +82,6 @@
   "notifyModelSwitched": "模型已切换",
   "notifyCopied": "已复制到剪贴板",
   "notifyLinkCopied": "链接已复制到剪贴板",
-  "notifyTextCopied": "文本已复制到剪贴板",
 
   "listening": "正在聆听...",
   "actionRefresh": "刷新检测",

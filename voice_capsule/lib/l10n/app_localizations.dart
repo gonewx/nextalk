@@ -542,12 +542,6 @@ abstract class AppLocalizations {
   /// **'链接已复制到剪贴板'**
   String get notifyLinkCopied;
 
-  /// No description provided for @notifyTextCopied.
-  ///
-  /// In zh, this message translates to:
-  /// **'文本已复制到剪贴板'**
-  String get notifyTextCopied;
-
   /// No description provided for @listening.
   ///
   /// In zh, this message translates to:

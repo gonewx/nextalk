@@ -236,9 +236,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get notifyLinkCopied => '链接已复制到剪贴板';
 
   @override
-  String get notifyTextCopied => '文本已复制到剪贴板';
-
-  @override
   String get listening => '正在聆听...';
 
   @override

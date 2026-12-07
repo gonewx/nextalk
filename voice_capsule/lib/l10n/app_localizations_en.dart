@@ -242,9 +242,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notifyLinkCopied => 'Link Copied to Clipboard';
 
   @override
-  String get notifyTextCopied => 'Text Copied to Clipboard';
-
-  @override
   String get listening => 'Listening...';
 
   @override
