@@ -7,6 +7,8 @@ import 'package:voice_capsule/ffi/sherpa_ffi.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
 import 'package:voice_capsule/services/sherpa_service.dart';
 
+import 'helpers/real_microphone.dart';
+
 void main() {
   late String modelDir;
   late bool modelExists;
@@ -107,6 +109,7 @@ void main() {
 
         print('测试完成');
       },
+      skip: skipRealMicrophone,
       tags: ['integration'],
       timeout: const Timeout(Duration(seconds: 30)),
     );

@@ -4,6 +4,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/ffi/portaudio_ffi.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
 
+import 'services/native_call_lifetime_test.dart' show FakeNative, FakePortAudio;
+
+/// 打开时返回指定的错误
+class FailingPortAudio extends FakePortAudio {
+  FailingPortAudio(this.error) : super(FakeNative());
+  final AudioCaptureError error;
+  @override
+  Future<PortAudioOpened> open(String? deviceName,
+          {required bool warmup}) async =>
+      (error: error, stream: 0, detail: null, fallback: false);
+}
+
 void main() {
   group('PortAudioBindings', () {
     test('FFI 绑定加载成功', () {
@@ -34,20 +46,44 @@ void main() {
   });
 
   group('AudioCapture', () {
+    // 用假的原生库，不打开麦克风；真实设备见 audio_capture_integration_test.dart
     test('初始化和清理流程', () async {
-      final capture = AudioCapture();
-      final error = await capture.start();
-      // 可能因无麦克风失败，但不应抛异常
-      expect(error, isA<AudioCaptureError>());
-
-      // 如果成功启动，验证状态
-      if (error == AudioCaptureError.none) {
-        expect(capture.isCapturing, isTrue);
-        expect(capture.isInitialized, isTrue);
-      }
+      final native = FakeNative();
+      final capture = AudioCapture(
+          createPulse: () => null, portAudio: FakePortAudio(native));
+      expect(await capture.start(), AudioCaptureError.none);
+      expect(capture.isCapturing, isTrue);
+      expect(capture.isInitialized, isTrue);
 
       capture.dispose();
       expect(capture.isCapturing, isFalse);
+      await pumpEventQueue();
+      expect(native.openStreams, isEmpty);
+      expect(native.problems, isEmpty);
+    });
+
+    test('停止后可以重新开始，读取写进同一个缓冲区', () async {
+      final native = FakeNative();
+      final capture = AudioCapture(
+          createPulse: () => null, portAudio: FakePortAudio(native));
+      for (var i = 0; i < 2; i++) {
+        expect(await capture.start(), AudioCaptureError.none);
+        final buffer = capture.buffer;
+        expect(await capture.readAsync(buffer, AudioConfig.framesPerBuffer),
+            AudioConfig.framesPerBuffer);
+        // 启动后第一次读取分两段，后一段接着写
+        expect(
+            native.buffer - buffer.address,
+            inExclusiveRange(
+                -1, AudioConfig.framesPerBuffer * sizeOf<Float>()));
+        expect(capture.buffer.address, buffer.address);
+        expect(buffer[AudioConfig.framesPerBuffer - 1], 0.5);
+        await capture.stop();
+        expect(capture.isCapturing, isFalse);
+      }
+      capture.dispose();
+      await pumpEventQueue();
+      expect(native.problems, isEmpty);
     });
 
     test('未初始化时访问 buffer 抛出 StateError', () {
@@ -84,21 +120,17 @@ void main() {
     });
 
     test('设备不可用返回正确错误', () async {
-      final capture = AudioCapture();
-      final error = await capture.start();
-
-      // 根据系统环境，可能是 none 或各种错误
-      expect(
-        error,
-        anyOf([
-          AudioCaptureError.none,
-          AudioCaptureError.noInputDevice,
-          AudioCaptureError.deviceUnavailable,
-          AudioCaptureError.initializationFailed,
-        ]),
-      );
-
-      capture.dispose();
+      for (final error in [
+        AudioCaptureError.noInputDevice,
+        AudioCaptureError.deviceUnavailable,
+        AudioCaptureError.initializationFailed,
+      ]) {
+        final capture = AudioCapture(
+            createPulse: () => null, portAudio: FailingPortAudio(error));
+        expect(await capture.start(), error);
+        expect(capture.isCapturing, isFalse);
+        capture.dispose();
+      }
     });
   });
 

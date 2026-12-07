@@ -479,8 +479,9 @@ void main() {
         final sending = sender.sendText('作废', isCancelled: () => cancelled);
         await sender.stateStream
             .firstWhere((s) => s == FcitxConnectionState.error);
-        await plugin.start();
+        // 先取消再让插件可连：start 期间重试可能已经连上并发送
         cancelled = true;
+        await plugin.start();
         expect(await sending, isFalse);
         expect(sender.isInDegradedMode, isFalse);
         expect(plugin.clients, isEmpty);

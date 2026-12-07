@@ -57,12 +57,18 @@ void main() {
       finished = true;
       try {
         await body(tester);
-      } finally {
+      } catch (_) {
         if (!finished) {
           if (stuckBounds?.isCompleted == false) stuckBounds!.complete();
           if (stuckHide?.isCompleted == false) stuckHide!.complete();
-          await finish(tester);
+          try {
+            await finish(tester);
+          } catch (e) {
+            // 报告用例自己的失败，不让清理的错误盖掉
+            debugPrint('清理失败：$e');
+          }
         }
+        rethrow;
       }
     });
   }

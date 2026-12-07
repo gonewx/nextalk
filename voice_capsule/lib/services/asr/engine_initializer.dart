@@ -51,8 +51,12 @@ class EngineNotAvailableException implements Exception {
 /// 回退时更新托盘状态为警告，并通知用户
 class EngineInitializer {
   final ModelManager _modelManager;
+  final Future<void> Function(String message) _notify;
 
-  EngineInitializer(this._modelManager);
+  /// [notify] 发送桌面通知，测试可以替换
+  EngineInitializer(this._modelManager,
+      {Future<void> Function(String message)? notify})
+      : _notify = notify ?? _sendNotification;
 
   /// 初始化引擎 (带回退逻辑)
   ///
@@ -199,7 +203,7 @@ class EngineInitializer {
     );
 
     try {
-      await _sendNotification(message);
+      await _notify(message);
     } catch (e) {
       debugPrint('[EngineInitializer] 发送通知失败: $e');
     }
@@ -217,7 +221,7 @@ class EngineInitializer {
   }
 
   /// 发送桌面通知
-  Future<void> _sendNotification(String message) async {
+  static Future<void> _sendNotification(String message) async {
     await Process.run('notify-send', [
       '-a',
       'Nextalk',

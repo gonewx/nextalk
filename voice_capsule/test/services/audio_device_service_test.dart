@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/audio_device_service.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 
+import '../helpers/real_microphone.dart';
+
 /// Story 3-9 Task 2.5, 9.1: AudioDeviceService 单元测试
 void main() {
   group('AudioDeviceService', () {
@@ -11,44 +13,62 @@ void main() {
       expect(identical(instance1, instance2), isTrue);
     });
 
-    test('listInputDevices() 返回 List<AudioInputDevice>', () {
-      // 由于测试环境可能没有实际音频设备，只验证返回类型
-      final devices = AudioDeviceService.instance.listInputDevices();
-      expect(devices, isA<List<AudioInputDevice>>());
+    // 假的枚举结果留在缓存里，下面的同步查询不会去问用户的音频服务
+    final microphone = AudioInputDevice(
+      index: 0,
+      paDeviceIndex: -1,
+      name: 'alsa_input.usb-device',
+      description: 'USB Microphone',
+      status: DeviceAvailability.available,
+    );
+    final service = AudioDeviceService.instance;
+    var asked = 0;
+
+    setUp(() async {
+      final original = service.enumeratePulse;
+      service.enumeratePulse = () async {
+        asked++;
+        return [microphone];
+      };
+      addTearDown(() {
+        service.enumeratePulse = original;
+        service.invalidateCache();
+      });
+      await service.loadInputDevices(forceRefresh: true);
+      asked = 0;
     });
 
-    test('listInputDevices() 支持 forceRefresh 参数', () {
-      // 验证 forceRefresh 参数存在且可用
-      final devices1 = AudioDeviceService.instance.listInputDevices();
-      final devices2 = AudioDeviceService.instance.listInputDevices(forceRefresh: true);
-      expect(devices1, isA<List<AudioInputDevice>>());
-      expect(devices2, isA<List<AudioInputDevice>>());
+    test('listInputDevices() 使用 5 秒内的缓存', () {
+      expect(service.listInputDevices(), [microphone]);
+      expect(asked, 0);
     });
 
-    test('invalidateCache() 可以被调用', () {
-      expect(() => AudioDeviceService.instance.invalidateCache(), returnsNormally);
+    test('forceRefresh 和 invalidateCache() 之后重新枚举', () async {
+      await service.loadInputDevices();
+      expect(asked, 0);
+      await service.loadInputDevices(forceRefresh: true);
+      expect(asked, 1);
+      service.invalidateCache();
+      expect(await service.loadInputDevices(), [microphone]);
+      expect(asked, 2);
     });
 
     test('findDeviceByName() 对不存在的设备返回 -1', () {
-      final index = AudioDeviceService.instance
-          .findDeviceByName('__不存在的设备名称__');
-      expect(index, equals(-1));
+      expect(service.findDeviceByName('__不存在的设备名称__'), -1);
     });
 
     test('findDeviceByName() 支持子串匹配', () {
-      // 测试子串匹配逻辑 (如果有设备的话)
-      final devices = AudioDeviceService.instance.listInputDevices();
-      if (devices.isNotEmpty) {
-        // 尝试用设备名的一部分来匹配
-        final firstName = devices.first.name;
-        if (firstName.length > 3) {
-          final partial = firstName.substring(0, 3);
-          final index = AudioDeviceService.instance.findDeviceByName(partial);
-          // 应该能找到（返回 >= 0）
-          expect(index, greaterThanOrEqualTo(0));
-        }
-      }
+      expect(service.findDeviceByName('als'), 0);
+      expect(service.findDeviceByName('USB Mic'), 0);
     });
+
+    test('真实枚举：返回列表，按名称的一部分能找到第一个设备', () {
+      final devices = service.listInputDevices(forceRefresh: true);
+      if (devices.isNotEmpty && devices.first.name.length > 3) {
+        expect(service.findDeviceByName(devices.first.name.substring(0, 3)),
+            greaterThanOrEqualTo(0));
+      }
+    }, skip: skipRealMicrophone);
 
     test('getDeviceStatus() 对无效索引返回 DeviceAvailability.busy', () {
       final status = AudioDeviceService.instance.getDeviceStatus(-1);

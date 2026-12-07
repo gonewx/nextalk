@@ -2,6 +2,8 @@ import 'dart:ffi';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
 
+import 'helpers/real_microphone.dart';
+
 @Tags(['integration'])
 void main() {
   group('AudioCapture 集成测试', () {
@@ -147,5 +149,5 @@ void main() {
 
       capture.dispose();
     });
-  });
+  }, skip: skipRealMicrophone);
 }

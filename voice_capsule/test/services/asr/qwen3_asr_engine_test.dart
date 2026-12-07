@@ -131,8 +131,11 @@ void main() {
   test('回退遍历所有引擎，能够选择仅安装的 Qwen3-ASR', () async {
     createModelFiles();
     File(models.vadModelFilePath).writeAsStringSync('VAD');
-    final result = await EngineInitializer(models)
+    final notices = <String>[];
+    final result = await EngineInitializer(models,
+            notify: (message) async => notices.add(message))
         .initialize(preferredType: EngineType.sensevoice);
+    expect(notices, hasLength(1));
     expect(result.actualEngineType, EngineType.qwen3Asr);
     expect(result.fallbackOccurred, isTrue);
     expect(result.engine, isA<Qwen3AsrEngine>());

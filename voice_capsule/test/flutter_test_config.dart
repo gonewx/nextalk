@@ -2,13 +2,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/audio_device_service.dart';
 import 'package:voice_capsule/utils/diagnostic_logger.dart';
 
 /// 每个测试文件在独立进程里运行；本文件对 test 下所有子目录生效。
-/// 诊断日志指到临时目录，避免单元测试往用户真实的 diagnostic.log 追加内容
+/// 诊断日志指到临时目录，避免单元测试往用户真实的 diagnostic.log 追加内容；
+/// 打开设置的用例会枚举录音设备，不能去问用户的音频服务
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   final dir = Directory.systemTemp.createTempSync('nextalk_test_data_');
   DiagnosticLogger.dataHomeOverride = dir.path;
+  AudioDeviceService.instance
+    ..enumeratePulse = (() async => [])
+    ..enumeratePortAudio = () async => [];
   Directory('${dir.path}/nextalk/logs').createSync(recursive: true);
   // 用例在 testMain 返回之后才运行，清理必须挂在 tearDownAll 上
   tearDownAll(() {
