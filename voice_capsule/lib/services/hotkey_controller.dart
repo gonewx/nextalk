@@ -86,7 +86,10 @@ class HotkeyController {
   StreamSubscription<EndpointEvent>? _endpointSubscription;
   StreamSubscription<String>? _resultSubscription;
   bool _isInitialized = false;
-  bool _isProcessing = false; // 防止快速按键竞态条件
+
+  /// 正在处理的按键，不为 null 时忽略新的按键。取消录音会放开它，
+  /// 被取消的按键返回时据此不影响后来的按键
+  Object? _keyOperation;
   DateTime? _lastHotkeyTime; // 防抖：记录上次按键时间
   static const _debounceMs = 300; // 防抖间隔（毫秒）
 
@@ -105,6 +108,9 @@ class HotkeyController {
 
   /// 提示到时自动消失，任何新状态都会取消它
   Timer? _noticeTimer;
+
+  /// 最近一次发给界面的状态
+  CapsuleStateData _lastState = CapsuleStateData.idle();
 
   bool _configurationOpen = false;
   bool get configurationOpen => _configurationOpen;
@@ -249,14 +255,12 @@ class HotkeyController {
     if (configurationOpen) return;
     if (_pipeline?.isCloud == true && _state == HotkeyState.submitting) {
       final id = ++_submissionId;
+      _keyOperation = null;
       _submitCancelled = true;
       await _pipeline?.cancel();
       if (id != _submissionId) return;
       CancelKeyService.instance.disarm();
-      await WindowService.instance.hide();
-      if (id != _submissionId) return;
-      _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.idle());
+      await _hideAndBecomeIdle();
       return;
     }
     // ignore: avoid_print
@@ -267,12 +271,14 @@ class HotkeyController {
     switch (_state) {
       case HotkeyState.recording:
         final cancelledSession = ++_submissionId;
+        // 流水线可能还在启动，不能让它挡住之后的按键
+        _keyOperation = null;
         CancelKeyService.instance.disarm();
         // 先置为 submitting，挡住取消过程中到达的快捷键
         _state = HotkeyState.submitting;
         _lastPreviewText = '';
         // 先隐藏窗口给出即时反馈，再慢慢释放麦克风
-        await WindowService.instance.hide();
+        await _hideWindow();
         if (cancelledSession != _submissionId) return;
         _updateState(CapsuleStateData.idle());
         await _pipeline?.cancel();
@@ -301,6 +307,8 @@ class HotkeyController {
   Future<void> retrySubmit() async {
     final text = _lastRecognizedText;
     if (text == null || text.isEmpty || _state != HotkeyState.idle) return;
+    // 正在打开设置：现在提交会上屏到设置窗口，关闭后卡片会回来
+    if (configurationOpen) return;
 
     final submission = ++_submissionId;
     _state = HotkeyState.submitting;
@@ -323,9 +331,22 @@ class HotkeyController {
   /// Story 3-7: 清除错误状态并隐藏窗口
   Future<void> dismissError() async {
     _lastRecognizedText = null;
-    // 恢复托盘图标为正常状态
-    TrayService.instance.updateStatus(TrayStatus.normal);
     await _hideAndBecomeIdle();
+  }
+
+  /// 设置窗口关闭后，把还没处理的文字带回屏幕，不自动提交
+  ///
+  /// 没有文字的错误不再显示：原因可能已在设置里解决，下次按键会重新检查。
+  Future<void> restoreAfterConfiguration() async {
+    final notice = _lastState;
+    if (_state != HotkeyState.idle || notice.state != CapsuleState.error) {
+      return;
+    }
+    final text = notice.preservedText ?? '';
+    if (text.isEmpty || text != _lastRecognizedText) return dismissError();
+    // 先发状态再显示：显示期间按键开始的新录音不会被旧卡片覆盖
+    _updateState(notice);
+    await _showWindow();
   }
 
   /// Story 3-7: 重试录音 (AC10: 错误状态下的恢复操作)
@@ -387,20 +408,20 @@ class HotkeyController {
   Future<void> _onHotkeyPressed({SubmitMode mode = SubmitMode.plain}) async {
     await _cancelOperation;
     // 润色中按任意模式的快捷键：等同 Esc，取消润色、上屏原文
-    // (须在 _isProcessing 之前判断：润色期间上一次按键仍在处理中)
+    // (须在 _keyOperation 之前判断：润色期间上一次按键仍在处理中)
     if (_cancelPolish()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
       return;
     }
     // 防止快速按键导致的竞态条件
-    if (_isProcessing) {
+    if (_keyOperation != null) {
       // ignore: avoid_print
       print('[HotkeyController] ⏳ 忽略按键，上一操作正在进行中');
       return;
     }
 
-    _isProcessing = true;
+    final operation = _keyOperation = Object();
 
     try {
       // ignore: avoid_print
@@ -413,6 +434,7 @@ class HotkeyController {
           final polisher = _polisher;
           if (mode != SubmitMode.plain &&
               polisher != null &&
+              identical(_keyOperation, operation) &&
               _state == HotkeyState.recording) {
             unawaited(polisher.prewarm().catchError((Object _) {}));
           }
@@ -422,8 +444,10 @@ class HotkeyController {
             await _stopAndSubmit(mode: mode);
           } finally {
             // 润色会话的取消令牌保留到上屏结束
-            _polishCancel = null;
-            _notifyPolishFallback();
+            if (identical(_keyOperation, operation)) {
+              _polishCancel = null;
+              _notifyPolishFallback();
+            }
           }
           break;
         case HotkeyState.submitting:
@@ -431,7 +455,7 @@ class HotkeyController {
           break;
       }
     } finally {
-      _isProcessing = false;
+      if (identical(_keyOperation, operation)) _keyOperation = null;
     }
   }
 
@@ -469,6 +493,10 @@ class HotkeyController {
         session != _submissionId || _state != HotkeyState.recording;
     if (abandoned()) return;
 
+    // 录音期间允许 Esc 取消 (由 Fcitx5 插件 / GNOME 扩展代为捕获)。
+    // 启动可能很慢，要在启动之前；没有录成时由取消、停止或出错的分支放开
+    CancelKeyService.instance.arm();
+
     // 3. 启动录音流水线 (AC2)；上一次启动被取消后可能还没返回，两次不能重叠
     if (_pipelineStart != null) {
       await _pipelineStart;
@@ -489,9 +517,6 @@ class HotkeyController {
       });
     }
 
-    // 录音期间允许 Esc 取消 (由 Fcitx5 插件 / GNOME 扩展代为捕获)
-    CancelKeyService.instance.arm();
-
     // 麦克风稳定后切到"正在聆听" (不阻塞; 热麦克风时通常已就绪)
     _switchToListeningWhenMicReady(session);
 
@@ -499,7 +524,7 @@ class HotkeyController {
     print('[HotkeyController] 🎤 开始录音');
   }
 
-  /// 启动流水线；期间录音已被取消时立即释放麦克风，返回 null
+  /// 启动流水线，抛异常也算启动失败；期间录音已被取消时立即释放麦克风，返回 null
   Future<PipelineError?> _startPipeline(bool Function() abandoned) async {
     final done = Completer<void>();
     _pipelineStart = done.future;
@@ -508,6 +533,10 @@ class HotkeyController {
       if (!abandoned()) return error;
       if (error == PipelineError.none) await _pipeline!.cancel();
       return null;
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HotkeyController] ❌ 启动录音异常: ${e.runtimeType}');
+      return abandoned() ? null : PipelineError.recognizerFailed;
     } finally {
       _pipelineStart = null;
       done.complete();
@@ -642,7 +671,7 @@ class HotkeyController {
     // 5. Fcitx5 模式：先隐藏窗口 (Wayland 焦点修复)
     // 在 Wayland 下，必须先隐藏窗口让原应用恢复焦点，
     // 否则 Fcitx5 的 commitString 无法生效
-    await WindowService.instance.hide();
+    await _hideWindow();
 
     // 6. 等待焦点恢复 (关键！)
     await Future.delayed(const Duration(milliseconds: 100));
@@ -751,7 +780,7 @@ class HotkeyController {
     }
 
     // GNOME 模式：先隐藏窗口，等待焦点恢复 (与 fcitx5 路径一致)
-    await WindowService.instance.hide();
+    await _hideWindow();
     await Future.delayed(const Duration(milliseconds: 100));
 
     // 焦点等待期间可能被用户快速重按打断或 Esc 取消
@@ -779,7 +808,7 @@ class HotkeyController {
     // 失败：恢复窗口，走剪贴板 fallback (文本不丢失)
     // ignore: avoid_print
     print('[HotkeyController] ❌ GNOME 扩展提交失败，降级剪贴板');
-    await WindowService.instance.show();
+    await _showWindow();
     await _copyToClipboardWithPrompt(text, session: submission);
   }
 
@@ -820,21 +849,36 @@ class HotkeyController {
     }
   }
 
+  /// 没有错误地结束，之前的警告也不再有效
   void _becomeIdle() {
     _state = HotkeyState.idle;
+    TrayService.instance.updateStatus(TrayStatus.normal);
     _updateState(CapsuleStateData.idle());
+  }
+
+  /// 窗口显示或隐藏失败时，上屏、复制和状态都要照常完成
+  Future<void> _showWindow() => _ignoreWindowError(WindowService.instance.show);
+  Future<void> _hideWindow() => _ignoreWindowError(WindowService.instance.hide);
+
+  Future<void> _ignoreWindowError(Future<void> Function() operation) async {
+    try {
+      await operation();
+    } catch (e) {
+      // ignore: avoid_print
+      print('[HotkeyController] ⚠️ 窗口操作失败: ${e.runtimeType}');
+    }
   }
 
   /// 隐藏窗口并回到空闲；隐藏期间已开始新会话时，状态归新会话所有
   Future<void> _hideAndBecomeIdle() async {
     final session = _submissionId;
-    await WindowService.instance.hide();
+    // 打开设置后窗口归设置所有，不能隐藏
+    if (!configurationOpen) await _hideWindow();
     if (session == _submissionId) _becomeIdle();
   }
 
   void _onCommitted() {
     _lastRecognizedText = null;
-    TrayService.instance.updateStatus(TrayStatus.normal);
     _becomeIdle();
   }
 
@@ -872,7 +916,7 @@ class HotkeyController {
           return;
         }
         // 重新显示窗口（已隐藏），使用剪贴板模式
-        await WindowService.instance.show();
+        await _showWindow();
         if (submission != _submissionId) return;
         await _copyToClipboardWithPrompt(text, session: submission);
         return;
@@ -883,7 +927,7 @@ class HotkeyController {
       // ignore: avoid_print
       print('[HotkeyController] ❌ 文本提交失败 (FcitxError): $e');
       // 重新显示窗口显示错误
-      await WindowService.instance.show();
+      await _showWindow();
       if (submission != _submissionId) return;
       _updateState(CapsuleStateData.error(
         CapsuleErrorType.socketError,
@@ -897,7 +941,7 @@ class HotkeyController {
     } catch (e) {
       if (submission != _submissionId) return;
       // 其他异常：重新显示窗口，使用剪贴板 fallback
-      await WindowService.instance.show();
+      await _showWindow();
       if (submission != _submissionId) return;
       await _copyToClipboardWithPrompt(text, session: submission);
     }
@@ -1088,8 +1132,9 @@ class HotkeyController {
 
   /// 更新 UI 状态
   void _updateState(CapsuleStateData stateData) {
+    _lastState = stateData;
     _noticeTimer?.cancel();
-    final duration = _noticeDuration(stateData);
+    final duration = configurationOpen ? null : _noticeDuration(stateData);
     if (duration != null) _noticeTimer = Timer(duration, dismissError);
     if (_stateController != null && !_stateController!.isClosed) {
       _stateController!.add(stateData);
@@ -1108,7 +1153,8 @@ class HotkeyController {
     HotkeyService.instance.onHotkeyPressed = null;
     CancelKeyService.instance.disarm();
     _isInitialized = false;
-    _isProcessing = false;
+    _keyOperation = null;
+    _lastState = CapsuleStateData.idle();
     _submitInterrupted = false;
     _submitCancelled = false;
     _polishCancel?.cancel();

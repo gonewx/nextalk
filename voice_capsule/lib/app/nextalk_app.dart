@@ -364,6 +364,7 @@ class _NextalkAppState extends State<NextalkApp> {
     } finally {
       _windowTransition = false;
     }
+    await HotkeyController.instance.restoreAfterConfiguration();
   }
 
   void _showInitWizard({EngineType? targetEngine}) {

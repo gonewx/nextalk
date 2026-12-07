@@ -1045,6 +1045,57 @@ void main() {
         await backend.show();
         expect(nativeVisible, isTrue);
       });
+
+      test('映射失败：界面按隐藏处理，下次显示还能放大', () async {
+        await startMapping();
+        final expanding = backend.expandCard();
+        mapGate.completeError(PlatformException(code: 'x'));
+        await expectLater(showing, throwsA(isA<PlatformException>()));
+        await expanding;
+        expect(backend.contentVisible.value, isFalse);
+        expect(backend.showRequested, isFalse);
+        intercept = null;
+        await backend.show();
+        await backend.expandCard();
+        expect(bounds.size, cardSize);
+      });
+
+      test('隐藏后改成设置窗口：先真正隐藏，设置的大小不被圆点覆盖', () async {
+        installStubs();
+        final service = WindowService.instance;
+        SharedPreferences.setMockInitialValues({
+          SettingsWindowGeometry.widthKey: 900.0,
+          SettingsWindowGeometry.heightKey: 700.0,
+        });
+        await service.initialize();
+        addTearDown(service.dispose);
+        mapGate = Completer();
+        final hideGate = Completer<void>();
+        intercept = (call) async {
+          if (call.method == 'show') await mapGate.future;
+          if (call.method == 'hide') await hideGate.future;
+        };
+        showing = service.show();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await service.hide();
+        final opening = service
+            .setConfigurationMode(true)
+            .then((_) => service.show());
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        mapGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        hideGate.complete();
+        await opening;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(nativeVisible, isTrue);
+        expect(service.isVisible, isTrue);
+        expect(bounds.size, const Size(900, 700));
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getDouble(SettingsWindowGeometry.widthKey), 900);
+        expect(prefs.getDouble(SettingsWindowGeometry.heightKey), 700);
+        await service.hide();
+        await service.setConfigurationMode(false);
+      });
     });
 
     test('放大由一个原生请求同时改变位置和大小', () async {

@@ -267,6 +267,12 @@ class FlutterWindowBackend with WindowListener {
                         dot & WindowConstants.defaultWindowSize)),
             windowManager.setSkipTaskbar(true),
           ]);
+        } catch (_) {
+          // 没有显示出来：下次显示要重新绘制和放大
+          _shouldShow = false;
+          _expansion = null;
+          contentVisible.value = false;
+          rethrow;
         } finally {
           _mapping = null;
         }
@@ -331,6 +337,16 @@ class FlutterWindowBackend with WindowListener {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     }
+  }
+
+  /// 已要求隐藏、映射却还没返回时，等窗口真正隐藏
+  Future<void> waitForPendingMap() async {
+    final mapping = _mapping;
+    if (mapping == null) return;
+    try {
+      await mapping;
+    } catch (_) {/* 没有映射成功，不用隐藏 */}
+    await _hiding;
   }
 
   /// 隐藏之后恢复圆点窗口并清掉旧内容

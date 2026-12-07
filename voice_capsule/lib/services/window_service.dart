@@ -110,6 +110,8 @@ class WindowService with WindowListener {
   /// 配置窗口允许输入，胶囊恢复为不抢焦点。
   Future<void> setConfigurationMode(bool enabled) async {
     if (!_isInitialized) return;
+    // 圆点窗口补做的隐藏不能落到设置窗口上，也不能把圆点的大小记成设置的大小
+    if (enabled) await _backend!.waitForPendingMap();
     _backend!.configurationMode = enabled;
     unawaited(_backend!.setInputRegion(null));
     if (!enabled) shortcutActivationToken = null;
