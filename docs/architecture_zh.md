@@ -11,6 +11,7 @@
 | 2026-07-10 | 2.3  | Portal 方案 Debian 13/GNOME 48 实测校准：默认触发键改为 `LOGO+z` (Super+Z)、兼容 xdg-desktop-portal-gnome 48.0 假失败 bug、授权对话框等待放宽到 10 分钟、session token 字符约束、app_id 合规要求（desktop 文件反向 DNS 命名） | 架构师 (Winston) |
 | 2026-11-01 | 2.4 | 补记 v0.2.14 GNOME 扩展后端；记录 v0.3.3 已发布的 IBus 主 Panel 路径及 Fcitx5 → GNOME 扩展 → 剪贴板三级注入链 | Codex |
 | 2026-11-14 | 2.5 | 同步 v0.4.0：四引擎、DeepSeek 云端会话、统一设置窗口与版本号 | Codex |
+| 2026-12-07 | 2.6 | 语音窗口改为圆点加卡片；补充麦克风超时与中断、上屏失败、连续按键、启动日志和窗口位置的行为 | Claude |
 
 ## 1. 简介 (Introduction)
 
@@ -41,7 +42,7 @@ graph TD
         SV -- "分段" --> VAD[silero VAD]
         ZF -- "端点判定" --> EP[内置端点规则 rule1/2/3]
         Engine -- "文本流" --> Logic[HotkeyController / 业务逻辑]
-        Logic -- "状态更新" --> UI[透明胶囊窗口]
+        Logic -- "状态更新" --> UI[透明语音窗口: 圆点 / 卡片]
         Logic -- "文本 Socket" --> IPC_Text[FcitxClient]
         SingleInstance[单实例管理] -- "--toggle/--show/--hide" --> Logic
         ModelMgr[ModelManager] -- "下载/校验" --> Storage[本地存储 ~/.local/share/nextalk/models]
@@ -140,7 +141,7 @@ nextalk/
         │   ├── window_service.dart          # 窗口显隐/定位
         │   ├── flutter_window_backend.dart
         │   └── animation_ticker_service.dart
-        ├── state/            # 胶囊 UI 状态模型
+        ├── state/            # 语音窗口的状态模型
         ├── ui/               # Widget 组件 (含 init_wizard/ 初始化向导)
         └── utils/            # 工具 (clipboard_helper 等)
 ```
@@ -227,7 +228,7 @@ nextalk/
 
 v0.2.14 引入的 GNOME 扩展后端此前未在本文记录。自 v0.3.3（2026-11-01）起，注入链为 **Fcitx5 插件 socket → GNOME Shell 扩展（IBus 主 Panel → Main.inputMethod）→ 剪贴板**。`HotkeyController` 通过 `decideInjectBackend` 选择后端；Fcitx5 连接类错误也会先尝试 GNOME，再回退剪贴板。其他 Fcitx5 错误保留现有错误 UI 和文本保护流程。
 
-`GnomeInjectClient` 通过会话总线调用扩展 `nextalk@gonewx.com`：目标 `org.gnome.Shell`，对象 `/com/gonewx/nextalk/Inject`，接口 `com.gonewx.nextalk.Inject`，方法 `CommitText(s) → (s)`（返回 `OK` / `ERR: ...`）。探测超时为 500ms，可用性结果缓存（负结果缓存 60 秒），提交失败后使缓存失效。GNOME 提交前隐藏胶囊并等待 100ms 恢复焦点；失败后恢复窗口显示剪贴板提示。
+`GnomeInjectClient` 通过会话总线调用扩展 `nextalk@gonewx.com`：目标 `org.gnome.Shell`，对象 `/com/gonewx/nextalk/Inject`，接口 `com.gonewx.nextalk.Inject`，方法 `CommitText(s) → (s)`（返回 `OK` / `ERR: ...`）。探测超时为 500ms，可用性结果缓存（负结果缓存 60 秒），提交失败后使缓存失效。GNOME 提交前隐藏语音窗口并等待 100ms 恢复焦点；失败后恢复窗口显示剪贴板提示。
 
 | 条件 / 优先级 | 行为 |
 | :--- | :--- |
@@ -236,7 +237,7 @@ v0.2.14 引入的 GNOME 扩展后端此前未在本文记录。自 v0.3.3（2026
 | 2b. Panel 不可用或返回 ERR | 尝试 `Main.inputMethod.commit()`；拒绝 X11/XWayland、无窗口焦点及 `currentFocus` 为 null 的情况（getter 为 undefined 时检查 `_currentFocus`） |
 | 3. 扩展不可用、D-Bus 失败/超时或内部两条路径均失败 | 复制到剪贴板；扩展在两条路径均失败时返回 ERR |
 
-Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 在录音期间捕获 Esc 取消输入，无需让胶囊获取焦点。
+Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 从按键开始录音起捕获 Esc 取消输入，不等窗口出现，也无需让语音窗口获取焦点。
 
 保留剪贴板行为：
 
@@ -244,6 +245,12 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 2. 两种后端均无法提交时，将识别文本复制到系统剪贴板。
 3. UI 显示提示："已复制到剪贴板，请粘贴"。
 4. 2 秒后自动隐藏窗口，由用户手动粘贴。
+
+**上屏失败和取消**：
+
+* Fcitx5 连得上但发送失败时，插件可能已经收到文字，所以不换后端，也不自动重发：文字留在错误卡片里，由用户复制、重试或放弃。剪贴板写入失败也一样。卡片的行为见[界面规范 7.2、7.3](front-end-spec_zh.md#72-错误操作按钮)。
+* 连接 Fcitx5 可能要十几秒（每次最多 5 秒，共 3 次）。写入之前按 Esc，文字作废；开始写入之后不再取消。连接期间退出应用，文字也会丢失。
+* 上一段还在上屏时收到 `show`（按住说话）：等它结束再开始录音，期间松开或按 Esc 就不再开始；上一段出错时先显示错误，不开始录音。此时的切换键不起作用；润色中按任何快捷键见 §4.6。
 
 **已知缺口与维护风险**：纯 XIM 应用尚未验证（实测 VM 中 GNOME 启动 `ibus-daemon` 未带 `--xim`）；Qt-X11 和 Electron 尚未验证。非 GNOME 桌面使用 IBus 且无 Fcitx5 时仍只能走剪贴板。`_panelService` 是 gnome-shell 私有字段，升级可能变更，因此保留 inputMethod 路径兜底。SCP-002 否定的是在 emoji 专用槽位注册 **Panel Extension**，并非通过既有的**主 Panel** 提交。详见[研究与 VM 回归记录](research/ibus-support-2026.md#81-poc-实测结果2026-11-01)。
 
@@ -283,6 +290,14 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 
 **设备枚举**: 使用 libpulse API（`pa_context_get_source_info_list`）列出设备，并以 sink 预查询唤醒挂起的 PipeWire 节点。设备匹配顺序：精确匹配 → 子串匹配 → 智能默认回退。
 
+**超时和中断**：原生调用可能一直不返回，也不能中断，所以只限制等待的时间（`MicrophoneLimits`），迟到的结果不影响之后的录音。
+
+* 打开设备和打开后的第一次读取，各最多等 10 秒（蓝牙耳机切换到通话模式要几秒）；有声音之后，每次读取最多等 2 秒。
+* 录音中设备断开、没有反应或采集出错时停止录音，已识别的文字留在错误卡片里，不自动上屏。DeepSeek 先上传已经录到的部分再显示文字。
+* 用切换键录音时，第一次再按切换键会上屏这段文字，不开始新录音；按住说话没有这条。
+* 中断过的录音上屏后，提示“录音中断，文字可能不完整”。
+* **已知限制**：没有 `libpulse-simple` 的系统使用 PortAudio，录音中 PipeWire 整个重启后，要重启应用才能再录音。
+
 #### 4.2.2 四引擎推理路径（v0.4.0）
 
 `ASREngineFactory` 通过统一的 `ASREngine` 接口构造引擎，`AudioInferencePipeline` 负责采集和会话结束。统一模型选择窗口支持在空闲时切换已就绪的引擎。
@@ -309,7 +324,7 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 
 离线路径（SenseVoice）在 VAD 分段时存在必要的语音段缓冲，不属于零拷贝范畴。
 
-**并发模型（v2.1 结论回填）**: 流水线在**主 Isolate** 以异步轮询循环运行（`Future.delayed` 间隔轮询 + 阻塞式 `read`），未使用后台 Isolate。实践验证单块处理耗时远小于块间隔，UI 动画未出现可感知掉帧，原"掉帧则迁移到 `Isolate.spawn`"的预案未触发，现状为最终决定。
+**并发模型（v2.1 结论回填）**: 流水线和推理在**主 Isolate** 以异步循环运行。打开、读取和枚举录音设备的原生调用可能长时间不返回，用 `Isolate.run` 放到后台，传递的是缓冲区地址，仍然没有拷贝；同一个采集对象同一时刻只有一个调用，它返回之前不释放也不再使用它的流和缓冲区。实践验证单块处理耗时远小于块间隔，UI 动画未出现可感知掉帧，原"掉帧则迁移到 `Isolate.spawn`"的预案未触发，现状为最终决定。
 
 ### 4.3 FFI 接口定义
 
@@ -403,14 +418,14 @@ audio:
 
 托盘提供模型选择、设置、重连 Fcitx5、关于和退出；左键打开设置。`SettingsWindow` 汇集模型列表、配置与下载，`ModelSelectionView` 仅允许选择已就绪引擎。保存 DeepSeek 配置不会自动切换。
 
-设置窗口是可聚焦的普通不透明窗口，胶囊保持透明且不抢焦点；`FlutterWindowBackend` 与 Linux runner 的 `nextalk/window` 通道负责切换。设置打开时录音快捷键显示提示；关闭后用户需选中目标输入框并再次触发录音，不自动录音或承诺恢复原焦点。语言、录音设备、快捷键信息和高级配置入口集中在设置页。
+设置窗口是可聚焦的普通不透明窗口，语音窗口保持透明且不抢焦点；`FlutterWindowBackend` 与 Linux runner 的 `nextalk/window` 通道负责切换。设置打开时录音快捷键显示提示；关闭后用户需选中目标输入框并再次触发录音，不自动录音或承诺恢复原焦点。打开设置之前有上屏失败的文字还没处理时，关闭设置后卡片会回来。语言、录音设备、快捷键信息和高级配置入口集中在设置页。
 
 ### 4.6 本地大模型润色与翻译 (llama-server 子进程)
 
 润色与翻译由随包附带的 `llama-server`（llama.cpp）子进程运行本地 Qwen3.5 GGUF 模型，Flutter 进程内不加载模型。
 
 * **子进程**：`LlamaServerProcess` 只在用润色键或翻译键开始录音（或普通键开始、润色/翻译键结束）时启动 `llama-server`；空闲 `polish.idle_exit_minutes`（默认 10 分钟）后退出，Nextalk 退出时一并结束（先 SIGTERM，2 秒后仍未退出再 SIGKILL）：托盘“退出”会结束它，Nextalk 自身收到 SIGTERM 或 SIGINT 时也会先结束子进程（最多等 3 秒）再退出。服务运行期间在设置里切换模型，下一次润色会先结束旧进程，再用新的 `-m` 启动。二进制在应用包旁的 `lib/llama/` 查找，也可由 `NEXTALK_LLAMA_SERVER` 指定。
-* **Unix socket**：服务通过 `--host` 监听 `$XDG_RUNTIME_DIR/nextalk-llm.sock`（无该变量时使用私有目录 `/tmp/nextalk-llm-<uid>/` 下的 `nextalk-llm.sock`，目录以 0700 权限创建；目录已存在但属主或权限不对、或不是普通目录时拒绝启动，上屏原文），`PolishClient` 经此 socket 调用 OpenAI 兼容的 `/v1/chat/completions`，参数为 `stream: true`、`temperature: 0`、`enable_thinking: false`，流式结果实时显示在胶囊中。
+* **Unix socket**：服务通过 `--host` 监听 `$XDG_RUNTIME_DIR/nextalk-llm.sock`（无该变量时使用私有目录 `/tmp/nextalk-llm-<uid>/` 下的 `nextalk-llm.sock`，目录以 0700 权限创建；目录已存在但属主或权限不对、或不是普通目录时拒绝启动，上屏原文），`PolishClient` 经此 socket 调用 OpenAI 兼容的 `/v1/chat/completions`，参数为 `stream: true`、`temperature: 0`、`enable_thinking: false`，流式结果实时显示在卡片中。
 * **残留清理**：子进程 PID 写入 `nextalk-llm.pid`。Nextalk 崩溃或被 `kill -9` 后，下次应用启动时在后台清理一次，不必等到按润色键：检查该 PID，只有 `/proc/<pid>/cmdline` 含 `llama-server` 且某个参数正好是本实例的 socket 路径时才结束该进程，然后删除过期 socket。用户自己运行的 `llama-server` 不受影响。每次启动子进程前也会再清理一次。
 * **流程**：由结束录音的键决定普通 / 润色 / 翻译。润色和翻译走 `PolishService`：输入先经规则后处理 `TextPostProcessor`，模型输出再经 `PolishOutputGuard` 校验并再次后处理。
 * **回退策略**：任何失败都上屏原文，不会什么都不上屏：模型文件缺失（同时后台开始下载）、二进制缺失、进程启动失败、请求出错、超时（`polish.timeout_seconds` 默认 20 秒，是每个阶段的首字超时，含冷启动；开始出字后只在连续 5 秒没有新内容，或超过每阶段上限 `timeout_seconds + 输入字数 × 0.1 秒` 时中止）、输出为空、输出明显比输入长、文本超过 `polish.max_chars`、用户取消（润色中按 Esc 或任意 Nextalk 快捷键）。最近一次上屏的原文保存在内存里，供托盘“复制上一次原文”。普通键路径没有新增 `await` 或模型调用。
@@ -474,7 +489,8 @@ bundle/
 * **消息上限**: 单条消息上限 1MB，防止畸形长度前缀导致的内存放大。
 * **网络权限**: Flutter 客户端仅在模型下载时需要网络。
 * **下载校验**: 有官方 SHA256 的模型（Zipformer int8）下载后强制校验；无官方校验值的模型跳过校验（已知限制，见 §4.4）。
-* **音频故障**: 采集流打开失败（如设备独占/不存在）时，UI 以状态指示可视化告警，并可经初始化向导/托盘重新选择设备。
+* **音频故障**: 采集流打开失败（如设备独占/不存在）时，UI 以状态指示可视化告警，并可在设置窗口重新选择设备。录音途中的故障见 §4.2.1。
+* **日志**: `~/.local/share/nextalk/logs/diagnostic.log` 在每个启动阶段开始前写一行，启动停住时最后一行就是停住的地方；只有主实例写，转发 `--toggle` 等命令的进程不写。应用和 Fcitx5 插件的日志只写文字长度，不写识别、润色或翻译的内容。插件的改动要重启 Fcitx5 才生效：安装 DEB、RPM 和 Arch 包时会自动重启，重启没有成功或手动安装插件时要自己重启。
 * **初始化向导（Story 3-7）**: 首次运行引导模型下载、Fcitx5 插件检测与快捷键配置；致命错误弹对话框并给出恢复指引，提交失败保留已识别文本供复制/重试。
 
 ## v0.5.0：版本更新与设置窗口
@@ -482,3 +498,11 @@ bundle/
 `UpdateService` 从固定 GitHub 仓库检查正式版本，持久化自动检查开关和时间，管理下载、大小与 SHA-256 校验及系统安装状态。设置页承载手动检查、确认升级、取消下载和重试；托盘与桌面通知在录音空闲时提示。安装通过 pkexec 调用 apt-get 或 dnf，期间阻止录音和退出，完成后由用户重新打开应用。
 
 `FlutterWindowBackend` 使用屏幕工作区约束设置窗口，独立保存用户尺寸；设置页通过响应式布局和滚动容纳窄窗口及大字体。
+
+设置窗口的大小、最小尺寸和居中位置都按鼠标所在的屏幕计算，随显示一起提交；没有调整过的尺寸不保存。圆点只保存用户拖动得到的位置，拔掉显示器不改变它。数值见[界面规范 2.3、第 10 节](front-end-spec_zh.md#23-尺寸与布局)。
+
+**窗口的已知限制**：
+
+* 原生 Wayland 上，从设置返回的错误卡片会得到键盘焦点。
+* XWayland 下鼠标停在空桌面时，程序读到的鼠标位置可能是旧的，设置窗口可能在另一块屏幕打开。
+* 少数情况下，拖动后马上拔掉显示器会记错圆点的位置。

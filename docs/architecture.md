@@ -11,6 +11,7 @@
 | 2026-07-10 | 2.3 | Portal scheme calibrated against Debian 13/GNOME 48 field testing: default trigger changed to `LOGO+z` (Super+Z), workaround for xdg-desktop-portal-gnome 48.0 false-failure bug, authorization dialog wait relaxed to 10 minutes, session token character constraint, app_id compliance requirement (reverse-DNS desktop file naming) | Architect (Winston) |
 | 2026-11-01 | 2.4 | Backfill the previously undocumented v0.2.14 GNOME extension backend; document the IBus main Panel path released in v0.3.3 and the Fcitx5 → GNOME extension → clipboard injection chain | Codex |
 | 2026-11-14 | 2.5 | Sync v0.4.0: four engines, DeepSeek sessions, unified Settings and version | Codex |
+| 2026-12-07 | 2.6 | Voice window is now a dot plus a card; document microphone timeouts and interruptions, failed commits, consecutive key presses, the startup log and window positions | Claude |
 
 ## 1. Introduction
 
@@ -41,7 +42,7 @@ graph TD
         SV -- "Segmentation" --> VAD[silero VAD]
         ZF -- "Endpointing" --> EP[Built-in endpoint rules 1/2/3]
         Engine -- "Text Stream" --> Logic[HotkeyController / Business Logic]
-        Logic -- "State Update" --> UI[Transparent Capsule Window]
+        Logic -- "State Update" --> UI[Transparent Voice Window: Dot / Card]
         Logic -- "Text Socket" --> IPC_Text[FcitxClient]
         SingleInstance[Single Instance Manager] -- "--toggle/--show/--hide" --> Logic
         ModelMgr[ModelManager] -- "Download/Verify" --> Storage[Local Storage ~/.local/share/nextalk/models]
@@ -140,7 +141,7 @@ nextalk/
         │   ├── window_service.dart          # Window show/hide/positioning
         │   ├── flutter_window_backend.dart
         │   └── animation_ticker_service.dart
-        ├── state/            # Capsule UI state model
+        ├── state/            # Voice window state model
         ├── ui/               # Widget components (incl. init_wizard/)
         └── utils/            # Utilities (clipboard_helper, etc.)
 ```
@@ -227,7 +228,7 @@ The plugin uses a single Unix Domain Socket for communication:
 
 The GNOME extension backend introduced in v0.2.14 was not previously recorded here. Since v0.3.3 (2026-11-01), the chain is **Fcitx5 plugin socket → GNOME Shell extension (IBus main Panel → Main.inputMethod) → clipboard**. `HotkeyController` selects the backend through `decideInjectBackend`; Fcitx5 connection failures also try GNOME before clipboard. Other Fcitx5 errors retain the existing error UI and preserved text.
 
-`GnomeInjectClient` calls extension `nextalk@gonewx.com` over the session bus: destination `org.gnome.Shell`, object `/com/gonewx/nextalk/Inject`, interface `com.gonewx.nextalk.Inject`, method `CommitText(s) → (s)` (`OK` / `ERR: ...`). It probes with a 500ms timeout, caches availability (negative results for 60 seconds), and invalidates the cache after a failed commit. Before GNOME submission, the capsule hides and waits 100ms for focus restoration; failure restores it for clipboard feedback.
+`GnomeInjectClient` calls extension `nextalk@gonewx.com` over the session bus: destination `org.gnome.Shell`, object `/com/gonewx/nextalk/Inject`, interface `com.gonewx.nextalk.Inject`, method `CommitText(s) → (s)` (`OK` / `ERR: ...`). It probes with a 500ms timeout, caches availability (negative results for 60 seconds), and invalidates the cache after a failed commit. Before GNOME submission, the voice window hides and waits 100ms for focus restoration; failure restores it for clipboard feedback.
 
 | Condition / priority | Action |
 | :--- | :--- |
@@ -236,7 +237,7 @@ The GNOME extension backend introduced in v0.2.14 was not previously recorded he
 | 2b. Panel unavailable or returns ERR | Try `Main.inputMethod.commit()`; reject X11/XWayland or missing window focus, and reject null `currentFocus` (fall back to `_currentFocus` if the getter is undefined) |
 | 3. Extension unavailable, D-Bus failure/timeout, or both internal paths fail | Copy to clipboard; extension returns ERR when both paths fail |
 
-The Panel path tracks `focus-in` / `focus-out`, ignores the fake `InputContext_1`, and returns ERR if focus is unknown or no real context is focused. The inputMethod safety net only reaches Wayland-native text-input clients. If both focus properties are undefined, current code still attempts `im.commit()`; this is not a delivery guarantee. `CommitTextViaPanel` remains a Panel-only diagnostic method. `GrabCancelKey` / `CancelRequested` capture Esc during recording to cancel input without focusing the capsule.
+The Panel path tracks `focus-in` / `focus-out`, ignores the fake `InputContext_1`, and returns ERR if focus is unknown or no real context is focused. The inputMethod safety net only reaches Wayland-native text-input clients. If both focus properties are undefined, current code still attempts `im.commit()`; this is not a delivery guarantee. `CommitTextViaPanel` remains a Panel-only diagnostic method. `GrabCancelKey` / `CancelRequested` capture Esc to cancel input from the key press that starts recording, without waiting for the window to appear or focusing the voice window.
 
 Clipboard behavior remains:
 
@@ -244,6 +245,12 @@ Clipboard behavior remains:
 2. If neither backend can commit, copy recognized text to the system clipboard.
 3. UI shows prompt: "Copied to clipboard, please paste".
 4. Auto-hide window after 2 seconds; the user pastes manually.
+
+**Failed commits and cancellation**:
+
+* If Fcitx5 accepts the connection but sending fails, the plugin may already have the text, so the app neither switches backends nor resends automatically: the text stays in the error card for the user to copy, retry or discard. A failed clipboard write is handled the same way. For the card's behavior see [UI spec 7.2 and 7.3](front-end-spec.md#72-error-action-buttons).
+* Connecting to Fcitx5 can take more than ten seconds (up to 5 seconds per attempt, 3 attempts). Pressing Esc before the write discards the text; once writing has started it is no longer cancelled. Quitting the app while it is connecting also loses the text.
+* If `show` (push-to-talk) arrives while the previous text is still being committed, recording starts after that finishes; releasing the key or pressing Esc in the meantime drops it. If the previous commit fails, the error is shown first and recording does not start. The toggle key has no effect at this point; for key presses while polishing see §4.6.
 
 **Known gaps and maintenance risks**: pure XIM apps remain unverified (GNOME launches `ibus-daemon` without `--xim` in the tested VM); Qt-X11 and Electron are unverified. Non-GNOME desktops using IBus remain clipboard-only without Fcitx5. `_panelService` is a private gnome-shell field that may change on upgrades, so the inputMethod path remains a safety net. SCP-002 rejected registering a **Panel Extension** in the emoji-reserved slot, not committing through the existing **main Panel**. See the [research and VM regression record](research/ibus-support-2026.md#81-poc-实测结果2026-11-01).
 
@@ -283,6 +290,14 @@ The system uses a **layered audio capture strategy** with `AudioCapture` as the 
 
 **Device Enumeration**: Uses the libpulse API (`pa_context_get_source_info_list`), with a sink pre-query to wake suspended PipeWire nodes. Device matching order: exact match → substring match → smart default fallback.
 
+**Timeouts and interruptions**: native calls may never return and cannot be interrupted, so only the waiting time is limited (`MicrophoneLimits`); a late result does not affect later recordings.
+
+* Opening the device and the first read after that wait up to 10 seconds each (Bluetooth headsets need a few seconds to switch to call mode); once there is sound, each read waits up to 2 seconds.
+* If the device is disconnected, stops responding or capture fails during recording, recording stops and the recognized text stays in the error card without being committed. DeepSeek first uploads what was recorded and then shows the text.
+* When recording with the toggle key, the first press after that commits this text instead of starting a new recording; push-to-talk does not do this.
+* After an interrupted recording is committed, the notice "Recording was interrupted. Text may be incomplete" is shown.
+* **Known limitation**: systems without `libpulse-simple` use PortAudio; if PipeWire restarts entirely during a recording, the app must be restarted before it can record again.
+
 #### 4.2.2 Four Inference Engines (v0.4.0)
 
 `ASREngineFactory` constructs engines through `ASREngine`; `AudioInferencePipeline` handles capture and finalization. The unified Models window switches ready engines while idle.
@@ -309,7 +324,7 @@ The streaming path preserves the zero-copy design:
 
 The offline path (SenseVoice) necessarily buffers speech segments during VAD segmentation; it is outside the zero-copy scope.
 
-**Concurrency Model (v2.1 conclusion backfill)**: The pipeline runs in the **main Isolate** as an async polling loop (`Future.delayed` interval polling + blocking `read`); no background Isolate is used. Practice confirmed per-chunk processing time is far below the chunk interval and UI animations show no perceptible frame drops — the original "migrate to `Isolate.spawn` on frame drops" contingency was never triggered and the current state is the final decision.
+**Concurrency Model (v2.1 conclusion backfill)**: The pipeline and inference run in the **main Isolate** as an async loop. Native calls that open, read or enumerate recording devices may block for a long time and run in the background through `Isolate.run`; only the buffer address is passed, so there is still no copy. A capture object has one call at a time, and its stream and buffer are neither freed nor reused until that call returns. Practice confirmed per-chunk processing time is far below the chunk interval and UI animations show no perceptible frame drops — the original "migrate to `Isolate.spawn` on frame drops" contingency was never triggered and the current state is the final decision.
 
 ### 4.3 FFI Interface Definition
 
@@ -404,14 +419,14 @@ audio:
 
 The tray provides Models, Settings, Reconnect Fcitx5, About and Exit; left-click opens Settings. `SettingsWindow` combines model selection, configuration and downloads. `ModelSelectionView` only selects ready engines; saving DeepSeek configuration does not switch engines.
 
-Settings uses a normal opaque focusable window; the capsule stays transparent and does not take focus. `FlutterWindowBackend` and the Linux runner's `nextalk/window` channel switch modes. The recording hotkey shows a notice while Settings is open. After closing it, users select their target input and trigger recording again; closing does not start recording or guarantee focus restoration. Language, audio input, hotkey information and advanced configuration are in Settings.
+Settings uses a normal opaque focusable window; the voice window stays transparent and does not take focus. `FlutterWindowBackend` and the Linux runner's `nextalk/window` channel switch modes. The recording hotkey shows a notice while Settings is open. After closing it, users select their target input and trigger recording again; closing does not start recording or guarantee focus restoration. If text from a failed commit was still unhandled when Settings opened, its card comes back after closing. Language, audio input, hotkey information and advanced configuration are in Settings.
 
 ### 4.6 Local LLM Polish and Translate (llama-server subprocess)
 
 Polish and translate run a local Qwen3.5 GGUF model in a bundled `llama-server` (llama.cpp) child process; nothing is loaded into the Flutter process.
 
 * **Subprocess**: `LlamaServerProcess` starts `llama-server` only when recording begins with the polish/translate key (or when such a key stops a recording started by the normal key). It exits after `polish.idle_exit_minutes` (default 10) of idleness and is stopped (SIGTERM, then SIGKILL after 2 s) when Nextalk exits, both from the tray's Exit and when Nextalk itself receives SIGTERM or SIGINT (the signal handler stops the child, waits at most 3 s, then exits). If the model is switched in Settings while the server runs, the next polish stops the old process and starts one with the new `-m`. The binary is searched next to the app bundle (`lib/llama/`) or taken from `NEXTALK_LLAMA_SERVER`.
-* **Unix socket**: the server listens on `$XDG_RUNTIME_DIR/nextalk-llm.sock` (without that variable, `nextalk-llm.sock` in the private directory `/tmp/nextalk-llm-<uid>/`, created with mode 0700; if the directory exists with another owner or mode, or is not a plain directory, polishing refuses to start and commits the original) via `--host`, and `PolishClient` speaks the OpenAI-compatible `/v1/chat/completions` API over it with `stream: true`, `temperature: 0` and `enable_thinking: false`. Partial results feed the capsule live.
+* **Unix socket**: the server listens on `$XDG_RUNTIME_DIR/nextalk-llm.sock` (without that variable, `nextalk-llm.sock` in the private directory `/tmp/nextalk-llm-<uid>/`, created with mode 0700; if the directory exists with another owner or mode, or is not a plain directory, polishing refuses to start and commits the original) via `--host`, and `PolishClient` speaks the OpenAI-compatible `/v1/chat/completions` API over it with `stream: true`, `temperature: 0` and `enable_thinking: false`. Partial results appear in the card live.
 * **Orphan cleanup**: the child PID is written to `nextalk-llm.pid`. After a crash or `kill -9` of Nextalk, the next app start runs the cleanup once in the background, without waiting for a polish press: it checks that PID, and only if `/proc/<pid>/cmdline` contains `llama-server` and has this instance's socket path as an argument does it terminate the leftover process; then it removes the stale socket. A `llama-server` the user runs on their own is left alone. The same cleanup runs again before each child start.
 * **Flow**: the key that stops recording selects normal / polish / translate. Polish and translate go through `PolishService`: input passes the rule-based `TextPostProcessor` first, the model output is validated by `PolishOutputGuard` and post-processed again.
 * **Fallback policy**: any failure commits the original text, never nothing: model file missing (the download starts in the background), binary missing, process start failure, request error, timeout (`polish.timeout_seconds`, default 20, is the time to first token of each stage including cold start; once text flows, only a 5 s stall or the per-stage cap of `timeout_seconds + 0.1 s × input characters` aborts), empty output, output clearly longer than the input, text longer than `polish.max_chars`, and user cancel (Esc or any Nextalk hotkey during polishing). The original of the last commit is kept in memory for the tray's "Copy last original". The normal key path has no new `await` or model call.
@@ -475,11 +490,20 @@ bundle/
 * **Message Limit**: 1MB per-message cap prevents memory amplification via malformed length prefixes.
 * **Network Permissions**: The Flutter client needs network access only for model downloads.
 * **Download Verification**: Models with official SHA256 checksums (Zipformer int8) are verified after download; models without official checksums skip verification (known limitation, see §4.4).
-* **Audio Failure**: If the capture stream cannot open (e.g., device exclusive/missing), the UI shows a visual state indication, and the device can be re-selected via the init wizard/tray.
+* **Audio Failure**: If the capture stream cannot open (e.g., device exclusive/missing), the UI shows a visual state indication, and the device can be re-selected in the settings window. For failures during recording see §4.2.1.
+* **Logs**: `~/.local/share/nextalk/logs/diagnostic.log` gets one line before each startup stage, so if startup hangs, the last line shows where. Only the main instance writes it; processes that forward commands such as `--toggle` do not. The app and the Fcitx5 plugin log only text lengths, never recognized, polished or translated text. Plugin changes take effect only after Fcitx5 restarts: installing the DEB, RPM or Arch package restarts it automatically; if that fails, or the plugin is installed by hand, it must be restarted manually.
 * **Init Wizard (Story 3-7)**: First run guides model download, Fcitx5 plugin detection, and hotkey setup; fatal errors raise a dialog with recovery guidance, and failed submissions preserve recognized text for copy/retry.
 
-## v0.5.0：版本更新与设置窗口
+## v0.5.0: Updates and Settings Window
 
-`UpdateService` 从固定 GitHub 仓库检查正式版本，持久化自动检查开关和时间，管理下载、大小与 SHA-256 校验及系统安装状态。设置页承载手动检查、确认升级、取消下载和重试；托盘与桌面通知在录音空闲时提示。安装通过 pkexec 调用 apt-get 或 dnf，期间阻止录音和退出，完成后由用户重新打开应用。
+`UpdateService` checks for stable releases in a fixed GitHub repository, persists the automatic-check switch and time, and manages downloading, size and SHA-256 verification, and the installation state. The settings page hosts manual checks, upgrade confirmation, download cancellation and retry; the tray and desktop notifications announce updates while recording is idle. Installation calls apt-get or dnf through pkexec and blocks recording and quitting; the user reopens the app afterwards.
 
-`FlutterWindowBackend` 使用屏幕工作区约束设置窗口，独立保存用户尺寸；设置页通过响应式布局和滚动容纳窄窗口及大字体。
+`FlutterWindowBackend` limits the settings window to the screen's work area and saves the user's size separately; the settings page uses a responsive layout and scrolling for narrow windows and large fonts.
+
+The size, minimum size and centered position of the settings window are all based on the screen with the pointer and submitted together when it is shown; a size the user did not change is not saved. For the dot, only positions the user dragged to are saved, and unplugging a display does not change them. For values see [UI spec 2.3 and section 10](front-end-spec.md#23-dimensions).
+
+**Known window limitations**:
+
+* On native Wayland, an error card that comes back after Settings closes takes keyboard focus.
+* On XWayland with the pointer over the empty desktop, the pointer position the app reads may be outdated, and Settings may open on another screen.
+* In rare cases, unplugging a display right after dragging saves the wrong dot position.

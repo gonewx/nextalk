@@ -367,7 +367,7 @@ nextalk/
 ## 开发
 
 ```bash
-make test       # 运行测试
+make test       # 运行测试（默认跳过使用真实麦克风的用例，设 NEXTALK_TEST_MICROPHONE=1 才运行）
 make analyze    # 代码分析
 make clean      # 清理构建
 make help       # 查看所有命令

@@ -4,6 +4,7 @@
 
 | Date | Version | Description | Author |
 | :--- | :--- | :--- | :--- |
+| 2026-12-07 | 3.1 | Smaller dot while processing; corrected the wizard, error cards and position memory | Claude |
 | 2026-12-06 | 3.0 | Voice window changed from a capsule to a dot plus a card | Claude |
 | 2025-12-29 | 2.0 | Complete UI/UX spec based on actual implementation | Tech Writer (Paige) |
 | 2025-12-21 | 1.0 | Initial UI/UX spec (based on Flutter validation version) | UX Expert (Sally) |
@@ -32,8 +33,8 @@ We adopt a **Dark Mode Only** strategy, ensuring good contrast and tech feel acr
 | **Accent Red** | `#FF4757` | **Core status color** (primary buttons, recording color of the flat dot) |
 | **Text White** | `#FFFFFF` | Main text color; finished rows in the card drop to 0.62 opacity |
 | **Text Hint** | `#A4B0BE` | Hint text / row labels |
-| **Border Glow** | `rgba(255, 255, 255, 0.2)` | Border in the first-run wizard |
-| **Shadow** | `rgba(0, 0, 0, 0.3)` | Shadow in the first-run wizard |
+| **Border Glow** | `rgba(255, 255, 255, 0.2)` | Progress bar background, border of the Manual Mode button |
+| **Shadow** | `rgba(0, 0, 0, 0.3)` | Card shadow on the model download pages |
 | **Warning** | `#FFA502` | Warning state indicator (yellow) |
 | **Disabled** | `#636E72` | No device state indicator (gray) |
 | **Success** | `#2ECC71` | Clipboard copy success indicator, tick on finished steps (green) |
@@ -49,7 +50,7 @@ The dot color shows the current step. It is defined by `OrbPhase` in `lib/ui/voi
 | Translating (cyan) | `0, .62, .72` | `.45, 1, .80` | `rgba(0, 190, 200, .24)` |
 | Success / warning / no device | Success / Warning / Disabled | `#97E6B8` / `#FFD281` / `#B1B7B9` | Base color at .2 opacity |
 
-The card background is drawn by `_CardPainter` in `lib/ui/voice_card.dart`:
+The card background is drawn by `VoiceCardPainter` in `lib/ui/voice_card_painter.dart`:
 
 | Part | Value |
 | :--- | :--- |
@@ -80,18 +81,28 @@ The card background is drawn by `_CardPainter` in `lib/ui/voice_card.dart`:
 | Dot Canvas | `150 × 150` px, `75 × 75` px in the card | Includes the waves; the dot itself takes about 0.4 of it, roughly 60px and 30px |
 | Dot Position | Centered, `60` px from the window's anchor edge | Anchor edge: top when expanding down, bottom when expanding up |
 | Dot Position in Card | Center `36` px from the card's left edge | Vertically aligned with the first line of text |
-| Label Column | At most `84` px wide, `10` px from the text | Same width for all rows, long labels are elided |
+| Label Column | At most `90` px wide, growing with system text scaling, `10` px from the text | Same width for all rows, long labels are elided |
 | Current Content | At most 3 lines | Longer text shows the latest three lines |
 | Bottom Margin When Expanding Up | `24` px | Room for the card shadow |
 | Dot Hit Area | `96 × 96` px | Excludes the spreading waves; other transparent areas let the mouse through |
 
-#### Init Wizard Window
+#### Settings Window
 
 | Property | Value | Description |
 | :--- | :--- | :--- |
-| Window Size | `540 × 540` px | Sufficient for manual install guide |
-| Container Radius | `16` px | Card border radius |
-| Container Padding | `24` px | Inner padding |
+| Available Area | Work area minus `32` px in width and `64` px in height | Leaves room for the title bar and screen edges |
+| Default Size | 75% of the available width (`640`–`960` px), 90% of the available height (`560`–`820` px) | Never larger than the available area |
+| Minimum Size | `420 × 360` px | The available area if that is smaller |
+| Position | Centered in the work area | Of the screen with the pointer; on native Wayland the size is based on the primary display and the desktop decides the position |
+| Remembered Size | Saved on close after the user resized it | Not saved otherwise, so a size reduced to fit a small screen does not replace the old one |
+
+#### Model Download Page (inside the Settings Window)
+
+| Property | Value | Description |
+| :--- | :--- | :--- |
+| Content Width | At most `480` px | Centered, scrolls when it does not fit |
+| Card Radius | `16` px | |
+| Card Padding | `24` px | `32` px on the completed page |
 
 ## 3. Core Screens
 
@@ -113,8 +124,8 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 #### State C: Processing (Submitting)
 
-- **Dot**: a darker red (colors in 2.1), without waves; it does not follow the voice and only breathes calmly with a 2-second period, changing size by ±3.5%. Recording has stopped and recognition is being finished.
-- **Transition from recording**: the color darkens while the waves and the level movement fade smoothly to 0, without a jump (see 5.2); the glow on the card weakens at the same time.
+- **Dot**: shrinks to 0.85 of its size while recording, a darker red (colors in 2.1), without waves; it does not follow the voice and only breathes calmly with a 2-second period, changing size by ±3.5%. Recording has stopped and recognition is being finished. Size, waves and color all differ, not color alone.
+- **Transition from recording**: the dot shrinks and the color darkens while the waves and the level movement fade smoothly to 0, without a jump (see 5.2); the glow on the card weakens at the same time.
 - **Content**: if there is text, the card and the recognized text stay and "Esc to cancel" still works; with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
 
 #### State D: Polishing and Translating
@@ -132,20 +143,21 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 #### State E: Error
 
 - **Dot**: **yellow** (`#FFA502`, warning) or **gray** (`#636E72`, no device). No waves; still once the transition has settled (about 1 second).
-- **Content**: the error message, at most three lines. Click it to copy; a "Copy" label is shown on the right, and "Copied to Clipboard" replaces the message for 1.5 seconds.
-- **Action buttons**: inside the card, below the text and right-aligned (Refresh/Retry/Close).
+- **Content**: the error message, at most three lines. Click it to copy; a "Copy" label is shown on the right, and "Copied to Clipboard" replaces the message for 1.5 seconds. "Recording was interrupted. Text may be incomplete" is only a notice and cannot be copied.
+- **Action buttons**: inside the card, below the text and right-aligned, with or without preserved text; see 7.2.
+- **How long it stays**: errors with buttons wait for the user. Errors without buttons (permission denied, recognition failed, text may be incomplete) disappear after 8 seconds; if such an error appears after recording has stopped, releasing the push-to-talk key does not close it early.
 
 Error types and their indicators:
 
 | Error Type | Indicator Color | Example Message |
 | :--- | :--- | :--- |
-| Audio No Device | Gray `#636E72` | "No microphone detected" |
-| Audio Device Busy | Yellow `#FFA502` | "Microphone is in use" |
-| Audio Permission Denied | Yellow `#FFA502` | "Microphone permission denied" |
-| Audio Device Lost | Yellow `#FFA502` | "Microphone disconnected" |
-| Model Not Found | Yellow `#FFA502` | "Model not found" |
-| Model Corrupted | Yellow `#FFA502` | "Model corrupted" |
-| Socket Error | Yellow `#FFA502` | "Fcitx5 not connected" |
+| Audio No Device | Gray `#636E72` | "Microphone Not Detected" |
+| Audio Device Busy | Yellow `#FFA502` | "Microphone In Use by Another App" |
+| Audio Permission Denied | Yellow `#FFA502` | "Microphone Permission Denied" |
+| Audio Device Lost | Yellow `#FFA502` | "Microphone Disconnected" |
+| Model Not Found | Yellow `#FFA502` | "Voice Model Not Found" |
+| Model Corrupted | Yellow `#FFA502` | "Model Files Corrupted" |
+| Socket Error | Yellow `#FFA502` | "Text Send Failed" |
 
 #### State F: Copied to Clipboard
 
@@ -163,55 +175,64 @@ Error types and their indicators:
 #### Fallback and Reduced Motion
 
 - If the shader fails to load, a flat dot is used instead (see 5.1); everything else is unchanged.
-- When the system asks for reduced motion, flips, bounces, waves, surface movement and breathing are dropped and only fades remain.
+- When the system asks for reduced motion, flips, bounces, waves, surface movement and breathing are dropped and only fades remain; the dot is still smaller while warming up and processing.
 - Nothing is drawn while the window is hidden.
 
 ### 3.2 Init Wizard
 
-Triggered when no ASR model detected locally on first run, or when switching to an engine without available model.
+The wizard is the model download page inside the settings window; it has no window of its own. If the chosen model is not ready at startup, the settings window opens at the model list. Clicking "Download" or "Manage" for a local model in the list, or "Redownload" on an error card, opens that model's download page. DeepSeek has none of these steps; its key configuration opens instead.
+
+Finishing a download or a check does not switch models. While downloading, the user cannot change pages or close Settings.
 
 #### Phase 1: Mode Selection
 
 - **Layout**: Centered card container.
-- **Title**: "🎤 Nextalk 首次启动" (First Launch).
-- **Description**: "需要下载语音识别模型" (Model download required).
+- **Title**: The model name, e.g. "Qwen3-ASR 0.6B (离线)".
+- **Description**: "Voice model download required".
 - **Buttons**:
-  - **Auto Download** (Primary, Red): "📥 自动下载 (推荐)".
-  - **Manual Install** (Outlined): "📁 手动安装".
+  - **Auto Download** (Primary, Red): "📥 Auto Download", with "(Recommended)" in small text below.
+  - **Manual Mode** (Outlined): "📁 Manual Mode".
 
-#### Phase 2: Download Progress
+#### Phase 2: Downloading
 
-- **Title**: "⬇️ 正在下载模型..." (Downloading model...).
-- **Progress**: Large percentage display (e.g., "45.2%").
-- **Progress Bar**: Red linear indicator, 8px height, rounded corners.
-- **Size Info**: "68MB / 150MB" format.
+- **Title**: "⬇️ Downloading model...".
+- **Progress**: Large percentage display (e.g., "45.2%"). It covers the whole process, including verification, extraction and the voice activity detection (VAD) model.
+- **Progress Bar**: Red linear indicator, 8px height, rounded corners. Indeterminate until progress is known.
+- **Size Info**: The file being downloaded, "68MB / 150MB" format; hidden until the total size is known.
+- **Status Text**: What is being done, shown above the buttons.
 - **Buttons**:
-  - **Switch to Manual**: Left-aligned text button.
-  - **Cancel**: Right-aligned text button.
+  - **Switch to Manual Install**: Left-aligned text button. Cancels the download first, then opens the manual guide.
+  - **Cancel**: Right-aligned text button. The title becomes "Cancelling…" and the buttons are disabled; once stopped, the page returns to mode selection.
 
-#### Phase 3: Extracting
+#### Phase 3: Verifying and Extracting
 
-- **Title**: "📦 解压模型..." (Extracting model...).
-- **Progress**: Same as download phase.
+- **Title**: "🔍 Verifying file..." while verifying, "📦 Extracting model..." while extracting. Only models with an official checksum are verified.
+- **Progress**: The percentage is still shown, the bar is indeterminate and there is no size info. Buttons are the same as while downloading.
 
 #### Phase 4: Manual Install Guide
 
-- **Title**: "📁 手动安装模型 (Engine Name)".
+- **Title**: "📁 Manual Install Model (Engine Name)".
 - **Steps**:
   1. Download model file (with copy link button).
   2. Extract and place to target path (with open directory button).
   3. Expected directory structure (code block display).
-  - For SenseVoice: Additional steps 1b and 3b for VAD model.
+  - Qwen3-ASR and SenseVoice have additional steps 1b and 3b for the VAD model; Zipformer does not.
 - **Buttons**:
-  - **Verify Model** (Primary): Check if model is correctly placed.
-  - **Back to Auto Download**: Text button.
+  - **Verify Model** (Primary): Check if model is correctly placed. If found, the completed page opens; if not, the failure page says which model is missing and returns here after 2 seconds.
+  - **Back to Auto Download**: Text button, returns to mode selection.
 
-#### Phase 5: Completed
+#### Phase 5: Failed
+
+- **Title**: "❌ Download Failed".
+- **Content**: The reason in yellow, e.g. a network error.
+- **Buttons**: "Switch to Manual Install" on the left, "Retry" on the right; "Cancel" instead of "Retry" when permission is denied.
+
+#### Phase 6: Completed
 
 - **Icon**: Green checkmark (64px).
-- **Title**: "🎉 初始化完成！".
-- **Hint**: "下载完成。返回列表后选择此模型即可使用。" (Download complete. Select this model from the list to use it.), with small text below about binding the command `nextalk-toggle` if the hotkey does not work.
-- **Button**: "返回模型选择" (Back to models).
+- **Title**: "🎉 Initialization Complete!".
+- **Hint**: "Download complete. Select this model from the list to use it.", with small text below about binding the command `nextalk-toggle` if the hotkey does not work.
+- **Button**: "Back to models".
 
 ### 3.3 System Tray
 
@@ -279,8 +300,8 @@ Only when neither Fcitx5 nor the GNOME extension (IBus Panel → Main.inputMetho
 ### 4.5 Drag to Move
 
 1. User holds the dot, or any part of the card except its buttons.
-2. Window follows mouse movement (using `DragToMoveArea` widget).
-3. On release, the dot position is saved to `SharedPreferences`, next wake appears at this position. Dragging the card is converted back to the dot position before expansion.
+2. Window follows mouse movement (`WindowService.startDragging`).
+3. On release, the dot position is saved to `SharedPreferences`, next wake appears at this position. Dragging the card is converted back to the dot position before expansion; if the dot opens into a card during the drag, the release position is still the one remembered.
 
 ### 4.6 Engine Switch
 
@@ -299,7 +320,7 @@ Only replaces the 3D dot when the shader is unavailable.
 
 | Property | Value |
 | :--- | :--- |
-| Diameter | `0.4` of the canvas: `60` px, `30` px in the card; times `0.74` while warming up |
+| Diameter | `0.4` of the canvas: `60` px, `30` px in the card; times `0.74` while warming up and `0.85` while processing |
 | Scale Range | `1.0` ↔ `1.1`, sine; still on success, warning and no device |
 | Period | `2000ms` |
 | Glow Effect | Box shadow with radius `8 × scale`, opacity `0.6` |
@@ -314,8 +335,8 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 | Body Radius | `0.66 + 0.06 × level`, surface displacement `0.05 + 0.17 × level` |
 | Ray Marching | At most `80` steps, ends early on a hit |
 | Level | RMS of −50 dB is 0, −10 dB is 1; rises fast (`16` per second), falls slowly (`6` per second) |
-| Processing | Scale is `1 + 0.035 × sin(πt)`, period `2s`; the level target is 0 |
-| Phase Change | Colors, wave strength and breathing amplitude approach their targets at `7` per second; when recording turns into processing, an unfinished ready wave plays out at 4× speed |
+| Processing | Scale `1` → `0.85`, plus breathing of `0.035 × sin(πt)`, period `2s`; the level target is 0. With reduced motion there is no breathing and the scale is `0.85` at once |
+| Phase Change | Colors, wave strength, the processing shrink and breathing amplitude approach their targets at `7` per second; when recording turns into processing, an unfinished ready wave plays out at 4× speed |
 | When Quiet | While recording, polishing and translating, level drifts as `0.08 + 0.05 × sin(2t)`; it is 0 in the other phases |
 | Warming Up → Ready | Scale `0.74` → `1`, plus a bounce of `0.16 × e^(−7t) × sin(min(9t, π))`, a single bounce |
 | Brightening at Small Sizes | None at a canvas of `120` px and above, strongest at `80` px and below |
@@ -350,7 +371,7 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 │  idle          │ Window hidden, no activity                 │
 │  warmingUp     │ Mic warming up, small gray dot + arcs      │
 │  listening     │ Recording, red dot + waves, card with text │
-│  processing    │ Recording stopped, dark red dot, no waves  │
+│  processing    │ Recording stopped, smaller dark red dot    │
 │  polishing     │ Polishing or translating, card with steps  │
 │  error         │ Error occurred, card with message, buttons │
 │  initializing  │ First run model check                      │
@@ -366,14 +387,14 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 ┌─────────────────────────────────────────────────────────────┐
 │                        InitPhase                            │
 ├─────────────────────────────────────────────────────────────┤
-│  checkingModel  │ Detecting model status                    │
+│  checkingModel  │ Detecting model (not shown in Settings)   │
 │  selectingMode  │ User chooses auto/manual install          │
 │  downloading    │ Auto download in progress                 │
 │  extracting     │ Extracting downloaded archive             │
 │  verifying      │ Verifying model integrity                 │
 │  manualGuide    │ Showing manual install instructions       │
 │  completed      │ Model ready, initialization done          │
-│  error          │ Download/extraction failed                │
+│  error          │ Download/verify/extract failed, no model  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -404,15 +425,28 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 - **Primary Button**: Red background (`#FF4757`), white text.
 - **Secondary Button**: Text only, hint color (`#A4B0BE`).
 - **Max Buttons**: 3 per error state.
-- **Layout**: One right-aligned row inside the card, wrapping when it does not fit.
+- **Layout**: One right-aligned row inside the card, wrapping when it does not fit, with or without preserved text.
+
+| Error | Buttons |
+| :--- | :--- |
+| Microphone not detected, in use, initialization failed | Refresh |
+| Recording interrupted (disconnected or not responding) | Copy Text (if there is text) / Close |
+| Commit failed, or recognition failed with text kept | Copy Text / Retry Submit / Discard |
+| Model not found, incomplete | Redownload / Close |
+| Model corrupted | Delete and Redownload / Close |
+| Model loading failed | Redownload / Retry / Close |
+| Permission denied, recognition failed, text may be incomplete | None, disappears after 8 seconds |
 
 ### 7.3 Preserved Text Protection
 
 When submission fails (socket error, device lost during recording):
 
-- Original text is preserved in `preservedText` field.
-- User can: Copy Text / Retry Submit / Discard.
-- Displayed above the buttons in small text, one line, with quotes.
+- The text to be committed is kept in the `preservedText` field and is never resent automatically.
+- Displayed above the buttons in small text, one line, with quotes, right-aligned; buttons are listed in 7.2.
+- After opening and closing Settings, unhandled text and its card come back; errors without text do not.
+- **Recording interrupted**: when recording with the toggle key, "Press the hotkey again to insert the text" is shown above the buttons. The first press after that commits this text instead of starting a new recording. Push-to-talk does not do this: the next press starts a new recording.
+- **Text may be incomplete**: after an interrupted recording is committed, "Recording was interrupted. Text may be incomplete" is shown; if the text went to the clipboard instead, the notice also says that it was copied and should be pasted.
+- **Record key pressed before copying has finished**: the app first waits for the copy, 2 seconds at most; on success recording starts, on failure the card and the text stay. Esc during the wait only cancels that key press.
 
 ## 8. Internationalization
 
@@ -486,7 +520,7 @@ The app still reads this section and falls back to `Alt+Space` without it, but o
 | Case | Handling |
 | :--- | :--- |
 | The window's visible area across all work areas is at least `0.5` in total (`minVisibleAreaRatio`), counting overlaps once | Valid, restored as is |
-| Not enough visible area | Moved into the nearest work area: the one with the largest overlap, or the closest center if none overlaps. If less than half is still visible, the default position is used. The saved value is kept |
+| Not enough visible area | Moved into the nearest work area: the one with the largest overlap, or the closest center if none overlaps. If less than half is still visible, the default position is used. The saved value is unchanged, so the dot returns to it once the display is reconnected |
 | No work area is known | Valid if both X and Y are between `-16384` and `16384`, otherwise the default position is used. The saved value is kept |
 | `(0, 0)` or a non-finite value | Invalid: never saved; if read, it is cleared and the default position is used |
 
@@ -494,7 +528,7 @@ The default position is the bottom center of the primary display's work area, `8
 
 ### 10.3 Save Triggers
 
-- Window moved (drag released)
-- Window closed
+- `400ms` after the window stops moving in a user drag
+- Immediately, if the window is hidden or the app is quit from the tray within those `400ms`
 
-Moves caused by expanding and collapsing are not saved; the saved position is always that of the dot window.
+Only positions the user dragged to are saved. Moves caused by expanding, collapsing or unplugging a display are not; the saved position is always that of the dot window.

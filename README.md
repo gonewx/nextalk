@@ -363,7 +363,7 @@ Detailed architecture: [docs/architecture.md](docs/architecture.md)
 ## Development
 
 ```bash
-make test       # Run tests
+make test       # Run tests (tests that use the real microphone are skipped unless NEXTALK_TEST_MICROPHONE=1)
 make analyze    # Code analysis
 make clean      # Clean build
 make help       # Show all commands
