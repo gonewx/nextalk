@@ -174,6 +174,72 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wizardDownloadingModel => 'Downloading model...';
 
   @override
+  String get wizardStatusStarting => 'Starting download...';
+
+  @override
+  String get wizardStatusStartingVad => 'Starting VAD model download...';
+
+  @override
+  String wizardStatusAttempt(Object attempt, Object max) {
+    return 'Downloading (attempt $attempt/$max)...';
+  }
+
+  @override
+  String wizardStatusDownloading(Object percent) {
+    return 'Downloading: $percent';
+  }
+
+  @override
+  String get wizardStatusRetrying =>
+      'Download failed. Retrying in 3 seconds...';
+
+  @override
+  String get wizardStatusDownloaded => 'Download complete';
+
+  @override
+  String get wizardStatusVerifying => 'Verifying...';
+
+  @override
+  String get wizardStatusExtracting => 'Extracting...';
+
+  @override
+  String get wizardStatusExtracted => 'Extraction complete';
+
+  @override
+  String get wizardStatusReady => 'Model ready';
+
+  @override
+  String get wizardErrorNetwork => 'Network error. Check your connection';
+
+  @override
+  String get wizardErrorDiskSpace => 'Not enough disk space';
+
+  @override
+  String get wizardErrorChecksum =>
+      'File verification failed. Download it again';
+
+  @override
+  String get wizardErrorExtraction => 'Extraction failed';
+
+  @override
+  String get wizardErrorPermission => 'Permission denied';
+
+  @override
+  String get wizardErrorCancelled => 'Download cancelled';
+
+  @override
+  String wizardModelNotReady(Object model) {
+    return '$model model is not ready';
+  }
+
+  @override
+  String get wizardStepVadDownload =>
+      'Download the VAD model (voice activity detection):';
+
+  @override
+  String get wizardStepVadStructure => 'VAD model structure:';
+
+  @override
   String get errorMicNoDevice => 'Microphone Not Detected';
 
   @override

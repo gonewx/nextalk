@@ -38,6 +38,11 @@ Widget _host(_Models models,
         locale: Locale(locale),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        // 测试字体的英文字母是方块，约为真实字体的两倍宽
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(.5)),
+            child: child!),
         home: Scaffold(
             body: InitWizard(
                 modelManager: models,
@@ -97,5 +102,102 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('初始化完成'), findsOneWidget);
     expect(installed, 1);
+  });
+
+  group('英文界面没有中文', () {
+    void expectEnglish(WidgetTester tester) {
+      final texts = [
+        for (final w in tester.widgetList<Text>(find.byType(Text))) w.data ?? '',
+        for (final w
+            in tester.widgetList<SelectableText>(find.byType(SelectableText)))
+          w.data ?? '',
+      ];
+      expect(texts.where(RegExp('[一-龥]').hasMatch), isEmpty);
+    }
+
+    testWidgets('下载页各阶段的说明和错误', (tester) async {
+      await tester.pumpWidget(
+          _host(models, engine: EngineType.zipformer, locale: 'en'));
+      await tester.pump();
+      expectEnglish(tester);
+      expect(find.text('Zipformer (Streaming)'), findsOneWidget);
+      await tester.tap(find.textContaining('Auto Download'));
+      await tester.pump(const Duration(milliseconds: 1));
+      expectEnglish(tester);
+
+      // ModelManager 会发出的全部说明
+      for (final (status, shown) in [
+        ('开始下载 Zipformer (流式)...', 'Starting download...'),
+        ('下载中 (尝试 2/3)...', 'Downloading (attempt 2/3)...'),
+        ('下载中: 45.0%', 'Downloading: 45.0%'),
+        ('下载失败，3秒后重试...', 'Download failed. Retrying in 3 seconds...'),
+        ('下载完成', 'Download complete'),
+        ('校验中...', 'Verifying...'),
+        ('解压中...', 'Extracting...'),
+        ('解压中 (后台处理)...', 'Extracting...'),
+        ('解压完成', 'Extraction complete'),
+        ('开始下载 VAD 模型...', 'Starting VAD model download...'),
+        ('VAD 模型准备完成', 'Model ready'),
+        ('Zipformer (流式) 模型已就绪', 'Model ready'),
+      ]) {
+        models.progress!(.5, status);
+        await tester.pump();
+        expect(
+            tester
+                .widget<Text>(find.byKey(const ValueKey('download-status')))
+                .data,
+            shown);
+        expectEnglish(tester);
+      }
+
+      // 权限不足不能重试，放在最后
+      for (final error in ModelError.values.where((e) =>
+          e != ModelError.none && e != ModelError.permissionDenied).followedBy(
+          [ModelError.permissionDenied])) {
+        models.download.complete(error);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(find.textContaining('Download Failed'), findsOneWidget);
+        expectEnglish(tester);
+        if (error == ModelError.permissionDenied) break;
+        await tester.tap(find.text('Retry'));
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    });
+
+    testWidgets('手动安装的 VAD 步骤和检测失败', (tester) async {
+      for (final engine in [EngineType.sensevoice, EngineType.qwen3Asr]) {
+        await tester.pumpWidget(_host(models, engine: engine, locale: 'en'));
+        await tester.pump();
+        expectEnglish(tester);
+        await tester.tap(find.textContaining('Manual'));
+        await tester.pump();
+        expect(find.text('Download the VAD model (voice activity detection):'),
+            findsOneWidget);
+        expect(find.text('VAD model structure:'), findsOneWidget);
+        expectEnglish(tester);
+        for (final asrReady in [false, true]) {
+          models.ready = asrReady;
+          await tester.ensureVisible(find.text('Verify Model'));
+          await tester.tap(find.text('Verify Model'));
+          await tester.pump();
+          expect(find.textContaining('not ready'), findsOneWidget);
+          expectEnglish(tester);
+          await tester.pump(const Duration(seconds: 2));
+        }
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+  });
+
+  testWidgets('中文界面的下载说明照旧', (tester) async {
+    await tester.pumpWidget(_host(models));
+    await tester.tap(find.textContaining('自动下载'));
+    await tester.pump(const Duration(milliseconds: 1));
+    for (final status in ['下载中: 45.0%', '下载中 (尝试 2/3)...', '校验中...', '解压完成']) {
+      models.progress!(.5, status);
+      await tester.pump();
+      expect(find.text(status), findsOneWidget);
+    }
   });
 }

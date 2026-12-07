@@ -59,6 +59,14 @@ class _InitWizardState extends State<InitWizard> {
     return SettingsService.instance.actualEngineType;
   }
 
+  /// 按界面语言显示的模型名称
+  String get _modelTitle {
+    final name = ModelConfigs.forEngine(_targetEngine).displayName;
+    return Localizations.localeOf(context).languageCode == 'zh'
+        ? name
+        : name.replaceFirst('流式', 'Streaming').replaceFirst('离线', 'Offline');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -384,9 +392,10 @@ class _InitWizardState extends State<InitWizard> {
       final l10n = AppLocalizations.of(context);
       String errorMsg = l10n?.wizardModelVerifyFailed ?? '未检测到有效模型，请确认文件已正确放置';
       if (asrStatus != ModelStatus.ready) {
-        errorMsg = '${ModelConfigs.forEngine(engineType).displayName} 模型未就绪';
+        errorMsg =
+            l10n?.wizardModelNotReady(_modelTitle) ?? '$_modelTitle 模型未就绪';
       } else if (!vadReady) {
-        errorMsg = 'VAD 模型未就绪';
+        errorMsg = l10n?.wizardModelNotReady('VAD') ?? 'VAD 模型未就绪';
       }
       setState(() {
         _state = InitStateData.error(
@@ -461,9 +470,7 @@ class _InitWizardState extends State<InitWizard> {
     switch (_state.phase) {
       case InitPhase.selectingMode:
         return InitModeSelector(
-          title: widget.embedded
-              ? ModelConfigs.forEngine(_targetEngine).displayName
-              : null,
+          title: widget.embedded ? _modelTitle : null,
           onAutoDownload: _startAutoDownload,
           onManualInstall: _switchToManual,
         );

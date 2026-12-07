@@ -836,7 +836,7 @@ models/${config.dirName}/
       case EngineType.sensevoice:
         return '''
 models/${config.dirName}/
-├── model.onnx (或 model.int8.onnx)
+├── model.onnx / model.int8.onnx
 └── tokens.txt
 ''';
     }

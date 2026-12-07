@@ -133,7 +133,7 @@ class ManualInstallGuide extends StatelessWidget {
             _buildStep(
               context: context,
               number: '1b',
-              title: '下载 VAD 模型 (语音活动检测):',
+              title: l10n?.wizardStepVadDownload ?? '下载 VAD 模型 (语音活动检测):',
               child: Row(
                 children: [
                   Expanded(
@@ -232,7 +232,7 @@ class ManualInstallGuide extends StatelessWidget {
             _buildStep(
               context: context,
               number: '3b',
-              title: 'VAD 模型结构:',
+              title: l10n?.wizardStepVadStructure ?? 'VAD 模型结构:',
               child: Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -323,11 +323,13 @@ class ManualInstallGuide extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              title,
-              style: const TextStyle(
-                color: CapsuleColors.textWhite,
-                fontSize: 14,
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: CapsuleColors.textWhite,
+                  fontSize: 14,
+                ),
               ),
             ),
           ],

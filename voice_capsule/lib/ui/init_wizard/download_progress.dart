@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../constants/capsule_colors.dart';
 import '../../l10n/app_localizations.dart';
+import '../../services/model_manager.dart';
 import '../../state/init_state.dart';
 
 /// 下载进度组件
@@ -43,6 +44,62 @@ class DownloadProgress extends StatelessWidget {
     return '⬇️ ${l10n?.wizardDownloadingModel ?? '正在下载模型...'}';
   }
 
+  /// ModelManager 的说明是中文，这里按界面语言显示；认不出的原样显示
+  String _getStatus(AppLocalizations? l10n) {
+    final status = state.statusMessage;
+    if (l10n == null) return status;
+    final attempt = RegExp(r'尝试 (\d+)/(\d+)').firstMatch(status);
+    if (attempt != null) {
+      return l10n.wizardStatusAttempt(attempt[1]!, attempt[2]!);
+    }
+    if (status.startsWith('下载中: ')) {
+      return l10n.wizardStatusDownloading(status.substring(5));
+    }
+    if (status.startsWith('开始下载')) {
+      return status.contains('VAD')
+          ? l10n.wizardStatusStartingVad
+          : l10n.wizardStatusStarting;
+    }
+    if (status.startsWith('下载失败')) return l10n.wizardStatusRetrying;
+    if (status == '下载完成') return l10n.wizardStatusDownloaded;
+    if (status == '解压完成') return l10n.wizardStatusExtracted;
+    if (status.startsWith('解压中')) return l10n.wizardStatusExtracting;
+    if (status.startsWith('校验') || status.startsWith('验证')) {
+      return l10n.wizardStatusVerifying;
+    }
+    if (status.endsWith('模型已就绪') || status.endsWith('模型准备完成')) {
+      return l10n.wizardStatusReady;
+    }
+    return status;
+  }
+
+  /// 自带说明的错误原样显示，其余按错误类型显示
+  String _getError(AppLocalizations? l10n) {
+    final message = state.errorMessage;
+    final error = state.modelError;
+    if (l10n != null &&
+        error != null &&
+        message == InitStateData.error(error).errorMessage) {
+      switch (error) {
+        case ModelError.networkError:
+          return l10n.wizardErrorNetwork;
+        case ModelError.diskSpaceError:
+          return l10n.wizardErrorDiskSpace;
+        case ModelError.checksumMismatch:
+          return l10n.wizardErrorChecksum;
+        case ModelError.extractionFailed:
+          return l10n.wizardErrorExtraction;
+        case ModelError.permissionDenied:
+          return l10n.wizardErrorPermission;
+        case ModelError.downloadCancelled:
+          return l10n.wizardErrorCancelled;
+        case ModelError.none:
+          break;
+      }
+    }
+    return message ?? (l10n?.errorUnknown ?? '未知错误');
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -78,7 +135,7 @@ class DownloadProgress extends StatelessWidget {
           // 错误消息或进度
           if (_isError) ...[
             Text(
-              state.errorMessage ?? (l10n?.errorUnknown ?? '未知错误'),
+              _getError(l10n),
               style: TextStyle(
                 color: CapsuleColors.warning,
                 fontSize: 14,
@@ -135,7 +192,7 @@ class DownloadProgress extends StatelessWidget {
                                     'zh'
                                 ? '正在停止任务，请稍候…'
                                 : 'Stopping the task. Please wait…')
-                            : state.statusMessage,
+                            : _getStatus(l10n),
                         key: const ValueKey('download-status'),
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Colors.white70)))),

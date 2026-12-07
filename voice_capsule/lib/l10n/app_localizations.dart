@@ -410,6 +410,120 @@ abstract class AppLocalizations {
   /// **'正在下载模型...'**
   String get wizardDownloadingModel;
 
+  /// No description provided for @wizardStatusStarting.
+  ///
+  /// In zh, this message translates to:
+  /// **'开始下载...'**
+  String get wizardStatusStarting;
+
+  /// No description provided for @wizardStatusStartingVad.
+  ///
+  /// In zh, this message translates to:
+  /// **'开始下载 VAD 模型...'**
+  String get wizardStatusStartingVad;
+
+  /// No description provided for @wizardStatusAttempt.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载中 (尝试 {attempt}/{max})...'**
+  String wizardStatusAttempt(Object attempt, Object max);
+
+  /// No description provided for @wizardStatusDownloading.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载中: {percent}'**
+  String wizardStatusDownloading(Object percent);
+
+  /// No description provided for @wizardStatusRetrying.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载失败，3秒后重试...'**
+  String get wizardStatusRetrying;
+
+  /// No description provided for @wizardStatusDownloaded.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载完成'**
+  String get wizardStatusDownloaded;
+
+  /// No description provided for @wizardStatusVerifying.
+  ///
+  /// In zh, this message translates to:
+  /// **'校验中...'**
+  String get wizardStatusVerifying;
+
+  /// No description provided for @wizardStatusExtracting.
+  ///
+  /// In zh, this message translates to:
+  /// **'解压中...'**
+  String get wizardStatusExtracting;
+
+  /// No description provided for @wizardStatusExtracted.
+  ///
+  /// In zh, this message translates to:
+  /// **'解压完成'**
+  String get wizardStatusExtracted;
+
+  /// No description provided for @wizardStatusReady.
+  ///
+  /// In zh, this message translates to:
+  /// **'模型已就绪'**
+  String get wizardStatusReady;
+
+  /// No description provided for @wizardErrorNetwork.
+  ///
+  /// In zh, this message translates to:
+  /// **'网络错误，请检查网络连接'**
+  String get wizardErrorNetwork;
+
+  /// No description provided for @wizardErrorDiskSpace.
+  ///
+  /// In zh, this message translates to:
+  /// **'磁盘空间不足'**
+  String get wizardErrorDiskSpace;
+
+  /// No description provided for @wizardErrorChecksum.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件校验失败，请重新下载'**
+  String get wizardErrorChecksum;
+
+  /// No description provided for @wizardErrorExtraction.
+  ///
+  /// In zh, this message translates to:
+  /// **'解压失败'**
+  String get wizardErrorExtraction;
+
+  /// No description provided for @wizardErrorPermission.
+  ///
+  /// In zh, this message translates to:
+  /// **'权限不足'**
+  String get wizardErrorPermission;
+
+  /// No description provided for @wizardErrorCancelled.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载已取消'**
+  String get wizardErrorCancelled;
+
+  /// No description provided for @wizardModelNotReady.
+  ///
+  /// In zh, this message translates to:
+  /// **'{model} 模型未就绪'**
+  String wizardModelNotReady(Object model);
+
+  /// No description provided for @wizardStepVadDownload.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载 VAD 模型 (语音活动检测):'**
+  String get wizardStepVadDownload;
+
+  /// No description provided for @wizardStepVadStructure.
+  ///
+  /// In zh, this message translates to:
+  /// **'VAD 模型结构:'**
+  String get wizardStepVadStructure;
+
   /// No description provided for @errorMicNoDevice.
   ///
   /// In zh, this message translates to:

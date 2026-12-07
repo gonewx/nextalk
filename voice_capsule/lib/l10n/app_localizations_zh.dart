@@ -170,6 +170,69 @@ class AppLocalizationsZh extends AppLocalizations {
   String get wizardDownloadingModel => '正在下载模型...';
 
   @override
+  String get wizardStatusStarting => '开始下载...';
+
+  @override
+  String get wizardStatusStartingVad => '开始下载 VAD 模型...';
+
+  @override
+  String wizardStatusAttempt(Object attempt, Object max) {
+    return '下载中 (尝试 $attempt/$max)...';
+  }
+
+  @override
+  String wizardStatusDownloading(Object percent) {
+    return '下载中: $percent';
+  }
+
+  @override
+  String get wizardStatusRetrying => '下载失败，3秒后重试...';
+
+  @override
+  String get wizardStatusDownloaded => '下载完成';
+
+  @override
+  String get wizardStatusVerifying => '校验中...';
+
+  @override
+  String get wizardStatusExtracting => '解压中...';
+
+  @override
+  String get wizardStatusExtracted => '解压完成';
+
+  @override
+  String get wizardStatusReady => '模型已就绪';
+
+  @override
+  String get wizardErrorNetwork => '网络错误，请检查网络连接';
+
+  @override
+  String get wizardErrorDiskSpace => '磁盘空间不足';
+
+  @override
+  String get wizardErrorChecksum => '文件校验失败，请重新下载';
+
+  @override
+  String get wizardErrorExtraction => '解压失败';
+
+  @override
+  String get wizardErrorPermission => '权限不足';
+
+  @override
+  String get wizardErrorCancelled => '下载已取消';
+
+  @override
+  String wizardModelNotReady(Object model) {
+    return '$model 模型未就绪';
+  }
+
+  @override
+  String get wizardStepVadDownload => '下载 VAD 模型 (语音活动检测):';
+
+  @override
+  String get wizardStepVadStructure => 'VAD 模型结构:';
+
+  @override
   String get errorMicNoDevice => '未检测到麦克风';
 
   @override
