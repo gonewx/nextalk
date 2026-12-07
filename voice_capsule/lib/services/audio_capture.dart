@@ -264,7 +264,8 @@ class _PortAudioOpener {
 /// PortAudio 的阻塞模式在调用它的线程里等声音，停止和关闭也可能等服务端，
 /// 所以全部在后台 isolate 里执行；测试可以替换
 ///
-/// PortAudio 不允许多个线程同时调用，调用方必须一个一个来。
+/// PortAudio 不允许多个线程同时调用，调用方必须一个一个来；打开和关闭还要在
+/// [portAudioCalls] 里排队。
 class PortAudioNative {
   const PortAudioNative();
 
@@ -290,10 +291,6 @@ class PortAudioNative {
         bindings.terminate();
       });
 }
-
-/// 查找配置的设备在 libpulse 里的名称，同样会等服务端
-String? _resolvePulseName(String deviceName) =>
-    AudioDeviceService.instance.getDevicePulseName(deviceName);
 
 /// 音频采集服务
 ///
@@ -379,8 +376,9 @@ class AudioCapture {
     if (pulse != null) {
       // 将配置名称（可能是 description）转换为 libpulse name
       final pulseName = deviceName != null && deviceName != 'default'
-          ? await Isolate.run(() => _resolvePulseName(deviceName))
-              .catchError((Object _) => null)
+          ? AudioDeviceService.instance.getDevicePulseName(deviceName,
+              cachedDevices:
+                  await AudioDeviceService.instance.loadInputDevices())
           : null;
       if (pulseName != null) {
         // ignore: avoid_print
@@ -426,12 +424,13 @@ class AudioCapture {
     await _calls.idle();
     try {
       return await _calls.run(() async {
-        final opened = await _portAudio.open(deviceName, warmup: warmup);
+        final opened = await portAudioCalls
+            .enqueue(() => _portAudio.open(deviceName, warmup: warmup));
         _lastDeviceFallback = opened.fallback; // 记录回退状态 (AC18)
         if (opened.detail != null) _lastErrorDetail = opened.detail;
         if (opened.stream == 0) return opened.error;
         if (disposals != _disposals) {
-          await _portAudio.close(opened.stream);
+          await portAudioCalls.enqueue(() => _portAudio.close(opened.stream));
           return AudioCaptureError.initializationFailed;
         }
         _stream = opened.stream;
@@ -448,7 +447,8 @@ class AudioCapture {
   Future<void> _closePortAudio(int stream, Pointer<Float>? buffer) async {
     await _calls.idle();
     try {
-      await _calls.run(() => _portAudio.close(stream));
+      await _calls.run(
+          () => portAudioCalls.enqueue(() => _portAudio.close(stream)));
     } catch (e) {
       // ignore: avoid_print
       print('[AudioCapture] ⚠️ 关闭 PortAudio 失败: ${e.runtimeType}');
@@ -465,7 +465,10 @@ class AudioCapture {
   /// - [AudioDeviceStatus.deviceBusy] 设备被其他应用占用
   /// - [AudioDeviceStatus.permissionDenied] 权限不足
   /// - [AudioDeviceStatus.unknown] 未知状态
-  static Future<AudioDeviceStatus> checkDeviceStatus() async {
+  static Future<AudioDeviceStatus> checkDeviceStatus() =>
+      portAudioCalls.enqueue(() => Isolate.run(_checkDeviceStatus));
+
+  static AudioDeviceStatus _checkDeviceStatus() {
     final bindings = PortAudioBindings();
 
     // 1. 初始化 PortAudio
@@ -580,6 +583,18 @@ class AudioCapture {
 
     await _calls.idle();
     if (abandoned()) return AudioCaptureError.streamStartFailed;
+    // 之前打开的流在音频服务重启后已经失效，重新打开再试一次
+    final reused = _stream != 0;
+    final error = await _startPortAudio(deviceName, abandoned);
+    if (reused && error == AudioCaptureError.streamStartFailed && !abandoned()) {
+      return _startPortAudio(deviceName, abandoned);
+    }
+    return error;
+  }
+
+  /// 需要时先打开流；启动失败则关掉它
+  Future<AudioCaptureError> _startPortAudio(
+      String? deviceName, bool Function() abandoned) async {
     if (_stream == 0) {
       final error =
           await _openPortAudio(deviceName ?? _deviceName, warmup: false);

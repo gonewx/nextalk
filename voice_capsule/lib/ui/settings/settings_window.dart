@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -48,7 +49,37 @@ class _SettingsWindowState extends State<SettingsWindow> {
   String? _message;
   EngineType? _loadingEngine;
   bool _messageError = false;
+
+  /// 设置页第一次显示时开始读取
   List<AudioInputDevice>? _devices;
+  Timer? _devicesLimit;
+  bool _devicesOverdue = false, _devicesLoaded = false;
+
+  /// 音频服务没有反应时可能一直等：设置照常可用，到时说明原因，迟到的结果照样用
+  Future<void> _loadDevices({bool refresh = false}) async {
+    _devices ??= const [];
+    _devicesLimit?.cancel();
+    _devicesOverdue = false;
+    final limit = _devicesLimit = Timer(const Duration(seconds: 5), () {
+      setState(() => _devicesOverdue = true);
+    });
+    final devices = await AudioDeviceService.instance
+        .loadInputDevices(forceRefresh: refresh);
+    if (!mounted || limit != _devicesLimit) return;
+    limit.cancel();
+    setState(() {
+      _devices = devices;
+      _devicesLoaded = true;
+      _devicesOverdue = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _devicesLimit?.cancel();
+    super.dispose();
+  }
+
   void _setBusy(bool value) {
     widget.onBusyChanged(value);
     if (mounted) setState(() => _busy = value);
@@ -311,24 +342,29 @@ class _SettingsWindowState extends State<SettingsWindow> {
       ]);
 
   Widget _audioSettings() {
-    _devices ??= AudioDeviceService.instance.listInputDevices();
+    if (_devices == null) unawaited(_loadDevices());
     final current = SettingsService.instance.audioInputDevice;
     final names = <String, String>{
       'default': tr('系统默认', 'System default'),
       for (final d in _devices!) d.description: d.description
     };
-    names.putIfAbsent(current, () => '$current (${tr('不可用', 'unavailable')})');
+    names.putIfAbsent(
+        current,
+        () => _devicesLoaded
+            ? '$current (${tr('不可用', 'unavailable')})'
+            : current);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       ListTile(
           title: Text(tr('录音设备', 'Audio input')),
-          subtitle: Text(tr('下次录音生效', 'Applies to the next recording')),
+          subtitle: Text(_devicesOverdue
+              ? tr('音频服务没有反应，暂时读不到设备列表',
+                  'The audio service is not responding. Devices cannot be listed')
+              : tr('下次录音生效', 'Applies to the next recording')),
           trailing: IconButton(
               tooltip: tr('刷新设备', 'Refresh devices'),
               icon: const Icon(Icons.refresh),
-              onPressed: () => setState(() {
-                    _devices = AudioDeviceService.instance
-                        .listInputDevices(forceRefresh: true);
-                  }))),
+              onPressed: () =>
+                  setState(() => unawaited(_loadDevices(refresh: true))))),
       DropdownButtonFormField<String>(
           // 发布镜像使用 Flutter 3.32，尚不支持 initialValue。
           // ignore: deprecated_member_use

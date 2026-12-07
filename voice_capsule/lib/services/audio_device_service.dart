@@ -1,8 +1,14 @@
 import 'dart:ffi';
+import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import '../ffi/portaudio_ffi.dart';
 import '../ffi/libpulse_ffi.dart';
+import 'pulse_audio_capture.dart' show NativeCallQueue;
+
+/// PortAudio 的初始化计数和打开的流是全进程共用的，不加锁。初始化、打开、关闭、枚举
+/// 和结束都在后台线程，必须在这里排队；读取等只碰自己的流，不用排队
+final portAudioCalls = NativeCallQueue();
 
 /// 音频输入设备状态 (Story 3-9: AC5)
 enum DeviceAvailability {
@@ -76,6 +82,8 @@ class AudioDeviceService {
   /// 列出所有可用的音频输入设备
   ///
   /// 优先使用 libpulse 枚举（与系统设置显示一致），失败则回退到 PortAudio
+  ///
+  /// 会阻塞，也不排队：只给没有录音的命令行用，界面用 [loadInputDevices]
   List<AudioInputDevice> listInputDevices({bool forceRefresh = false}) {
     // 检查缓存是否有效
     if (!forceRefresh &&
@@ -106,6 +114,55 @@ class AudioDeviceService {
     _cacheTime = DateTime.now();
     debugPrint('[AudioDeviceService] ✓ 使用 PortAudio 枚举 (${paDevices.length} 个设备)');
     return paDevices;
+  }
+
+  /// 后台枚举，测试可以替换
+  @visibleForTesting
+  Future<List<AudioInputDevice>?> Function() enumeratePulse = _pulseInBackground;
+  @visibleForTesting
+  Future<List<AudioInputDevice>> Function() enumeratePortAudio =
+      _portAudioInBackground;
+
+  static Future<List<AudioInputDevice>?> _pulseInBackground() =>
+      Isolate.run(_pulseDevices);
+  static Future<List<AudioInputDevice>> _portAudioInBackground() =>
+      Isolate.run(_portAudioDevices);
+
+  // 在后台 isolate 里执行，那里有自己的 instance
+  static List<AudioInputDevice>? _pulseDevices() =>
+      instance._listInputDevicesViaPulse();
+  static List<AudioInputDevice> _portAudioDevices() =>
+      instance._listInputDevicesViaPortAudio();
+
+  Future<List<AudioInputDevice>>? _loading;
+
+  /// 同 [listInputDevices]，不阻塞界面线程，也不和录音同时改 PortAudio 的全局状态。
+  ///
+  /// 从不抛异常。音频服务没有反应时一直等，上限由调用方决定；期间再调用等的是同一次。
+  Future<List<AudioInputDevice>> loadInputDevices({bool forceRefresh = false}) {
+    final cached = _cachedDevices;
+    if (!forceRefresh &&
+        cached != null &&
+        DateTime.now().difference(_cacheTime!) < _cacheTtl) {
+      return Future.value(cached);
+    }
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<List<AudioInputDevice>> _load() async {
+    try {
+      final pulse = await enumeratePulse();
+      _usePulse = pulse != null && pulse.isNotEmpty;
+      final devices = _usePulse!
+          ? pulse!
+          : await portAudioCalls.enqueue(enumeratePortAudio);
+      _cachedDevices = devices;
+      _cacheTime = DateTime.now();
+      return devices;
+    } catch (e) {
+      debugPrint('[AudioDeviceService] ❌ 枚举设备失败: ${e.runtimeType}');
+      return [];
+    }
   }
 
   /// 使用 libpulse 枚举设备

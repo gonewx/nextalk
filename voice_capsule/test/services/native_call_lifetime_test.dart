@@ -5,6 +5,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/ffi/portaudio_ffi.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
+import 'package:voice_capsule/services/audio_device_service.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/pulse_audio_capture.dart';
 import '../audio_inference_pipeline_test.dart'
@@ -123,28 +124,24 @@ class FakePortAudio implements PortAudioNative {
       native.call('close', stream, () => native.free(stream));
 }
 
-/// 和真实设备一样每 100ms 到一批声音；每个样本的值是它的序号乘以 [step]，
-/// 小到不会被预热门控当成直流漂移
+/// 每个样本的值是它的序号乘以 [step]，小到不会被预热门控当成直流漂移
 const step = 1 / (1 << 24);
 
-class ClockedPortAudio extends FakePortAudio {
-  ClockedPortAudio(super.native);
-  final clock = Stopwatch();
+/// 记下每次读取的长度，以及读取时 start 是否已经返回
+class CountingPortAudio extends FakePortAudio {
+  CountingPortAudio(super.native);
+  final reads = <int>[];
   int consumed = 0;
   @override
   Future<int> start(int stream) {
     consumed = 0;
-    clock
-      ..reset()
-      ..start();
+    reads.clear();
     return super.start(stream);
   }
 
   @override
   Future<int> read(int stream, int buffer, int frames) async {
-    final batches = (consumed + frames + 1599) ~/ 1600;
-    final due = Duration(milliseconds: 100 * batches) - clock.elapsed;
-    if (due > Duration.zero) await Future<void>.delayed(due);
+    reads.add(frames);
     final samples = Pointer<Float>.fromAddress(buffer).asTypedList(frames);
     for (var i = 0; i < frames; i++) {
       samples[i] = (consumed + i) * step;
@@ -309,7 +306,7 @@ void main() {
 
       test('启动失败一次之后能重新打开', () async {
         expect(await capture.warmup(), AudioCaptureError.none);
-        pulse ? native.openFailures = 1 : native.startFailures = 1;
+        pulse ? native.openFailures = 1 : native.startFailures = 2;
         expect(await capture.start(), AudioCaptureError.streamStartFailed);
         expect(native.openStreams, isEmpty);
         await record();
@@ -317,31 +314,163 @@ void main() {
     });
   }
 
-  test('PortAudio：一批声音刚到就停止，不用先等下一批；声音从头开始、不缺不重', () async {
+  test('PortAudio：启动时先读 20ms，第一块接着读剩下的，声音不缺不重', () async {
+    // 声音一批一批到。先读 20ms 之后，每次读取都在一批到达之后，停止时不用等在途的读取
     final engine = OrderEngine();
-    final device = ClockedPortAudio(FakeNative());
+    final device = CountingPortAudio(FakeNative());
     final capture = AudioCapture(createPulse: () => null, portAudio: device);
     await capture.warmup();
+    expect(await capture.start(), AudioCaptureError.none);
+    expect(device.reads, [320], reason: 'start 返回之前已经读过');
+    await capture.stop();
+
     final pipeline = AudioInferencePipeline(
         audioCapture: capture,
         asrEngine: engine,
         modelManager: MockModelManager(),
         vadConfig: const VadConfig(autoStopOnEndpoint: false));
     addTearDown(pipeline.dispose);
-    final times = <int>[];
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 3; i++) {
       engine.samples.clear();
       await pipeline.start();
-      await wait(520 - device.clock.elapsedMilliseconds);
-      final watch = Stopwatch()..start();
+      await wait(120);
       await pipeline.stop();
-      times.add(watch.elapsedMilliseconds);
+      expect(device.reads.take(3), [320, 1280, 1600]);
+      expect(engine.samples.length, device.consumed);
       expect(engine.samples,
           [for (var n = 0; n < engine.samples.length; n++) n * step]);
-      expect(engine.samples.length, greaterThanOrEqualTo(7 * 1600),
-          reason: '停止前收到的和 300ms 尾音');
     }
-    times.sort();
-    expect(times[2], lessThan(330), reason: '$times');
+  });
+
+  group('PortAudio 的全局状态', () {
+    final service = AudioDeviceService.instance;
+    final found = [
+      AudioInputDevice(
+          index: 0,
+          paDeviceIndex: 3,
+          name: 'pipewire',
+          description: 'pipewire',
+          status: DeviceAvailability.available)
+    ];
+    late FakeNative native;
+    late AudioCapture capture;
+    late Completer<void> gate;
+
+    setUp(() {
+      native = FakeNative();
+      capture = AudioCapture(
+          createPulse: () => null,
+          portAudio: FakePortAudio(native),
+          warmupLimit: const Duration(milliseconds: 100));
+      gate = Completer();
+      service
+        ..invalidateCache()
+        ..enumeratePulse = (() async => null)
+        ..enumeratePortAudio = () => native.call('enumerate', 0, () => found);
+    });
+
+    tearDown(() async {
+      for (final gate in native.gates.values) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      await wait();
+      await capture.dispose();
+      service.invalidateCache();
+      expect(native.problems, isEmpty, reason: '两个线程同时改全局状态');
+      expect(portAudioCalls.isBusy, isFalse);
+    });
+
+    test('枚举设备时打开麦克风：等枚举结束', () async {
+      gate = native.stall('enumerate');
+      final devices = service.loadInputDevices();
+      await wait();
+      final opening = capture.start();
+      await wait();
+      expect(native.log, ['enumerate']);
+      gate.complete();
+      expect(await devices, found);
+      expect(await opening, AudioCaptureError.none);
+      expect(native.log.take(2), ['enumerate', 'open']);
+    });
+
+    test('打开一直不返回时枚举设备：等它返回；重复刷新只枚举一次', () async {
+      gate = native.stall('open');
+      expect(await capture.warmup(), AudioCaptureError.streamOpenFailed);
+      final lists = [
+        for (var i = 0; i < 3; i++) service.loadInputDevices(forceRefresh: true)
+      ];
+      await wait();
+      expect(native.log, ['open']);
+      gate.complete();
+      for (final list in lists) {
+        expect(await list, found);
+      }
+      expect(native.log.where((c) => c == 'enumerate'), hasLength(1));
+      expect(await service.loadInputDevices(), found);
+      expect(native.log.where((c) => c == 'enumerate'), hasLength(1),
+          reason: '5 秒内用缓存');
+    });
+
+    test('正在关闭时枚举：等关闭结束', () async {
+      await capture.warmup();
+      gate = native.stall('close');
+      unawaited(Future.sync(capture.dispose));
+      await wait();
+      final devices = service.loadInputDevices();
+      await wait();
+      expect(native.log.last, 'close');
+      gate.complete();
+      expect(await devices, found);
+    });
+
+    test('正在录音时可以枚举，不打断读取', () async {
+      await capture.warmup();
+      await capture.start();
+      expect(await service.loadInputDevices(), found);
+      expect(await capture.readAsync(capture.buffer, 1600), 1600);
+    });
+
+    test('预热时打开的流已经失效 (音频服务重启过)：同一次启动里重新打开', () async {
+      await capture.warmup();
+      native.startFailures = 1;
+      expect(await capture.start(), AudioCaptureError.none);
+      expect(native.openStreams, hasLength(1));
+      expect(await capture.readAsync(capture.buffer, 1600), 1600);
+    });
+
+    test('重新打开之后还是启动失败：报错，只试一次', () async {
+      await capture.warmup();
+      native.startFailures = 5;
+      expect(await capture.start(), AudioCaptureError.streamStartFailed);
+      expect(native.log.where((c) => c == 'open'), hasLength(2));
+      expect(native.openStreams, isEmpty);
+      native.startFailures = 0;
+      expect(await capture.start(), AudioCaptureError.none);
+    });
+
+    test('重新打开途中停止：不录音', () async {
+      await capture.warmup();
+      native.startFailures = 1;
+      gate = native.stall('close');
+      final starting = capture.start();
+      await wait();
+      await capture.stop();
+      gate.complete();
+      expect(await starting, AudioCaptureError.streamStartFailed);
+      expect(native.running, isEmpty);
+    });
+
+    test('libpulse 能枚举时不碰 PortAudio', () async {
+      service.enumeratePulse = () async => found;
+      expect(await service.loadInputDevices(), found);
+      expect(native.log, isEmpty);
+    });
+
+    test('枚举抛异常：返回空列表，之后还能打开麦克风', () async {
+      service.enumeratePortAudio =
+          () => native.call('enumerate', 0, () => throw StateError('native'));
+      expect(await service.loadInputDevices(), isEmpty);
+      expect(await capture.start(), AudioCaptureError.none);
+    });
   });
 }

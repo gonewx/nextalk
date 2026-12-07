@@ -145,6 +145,14 @@ class NativeCallQueue {
     }
   }
 
+  /// 排队执行，按先后顺序一个一个来
+  Future<T> enqueue<T>(Future<T> Function() call) async {
+    while (_pending != null) {
+      await _pending;
+    }
+    return run(call);
+  }
+
   /// 空闲时马上执行
   void afterPending(void Function() release) {
     if (isBusy) {
