@@ -159,6 +159,12 @@ class HotkeyController {
   /// Story 3-7: 保存提交失败的文本 (AC15: 文本保护)
   String? _lastRecognizedText;
 
+  /// 这段文字来自中断的录音：上屏失败后留在卡片里，重试成功仍要提示可能不完整
+  bool _textIncomplete = false;
+
+  /// 正在复制卡片里的文字，见 [_waitForCopy]
+  Future<void>? _copying;
+
   /// 润色会话的取消令牌：从进入润色到上屏结束一直存在，
   /// 期间 Esc / 任意快捷键只取消润色 (上屏原文)，不丢弃文本、不开始新录音
   PolishCancel? _polishCancel;
@@ -209,6 +215,7 @@ class HotkeyController {
     }
     // 润色中：取消润色、上屏原文，不打断提交、不开始新录音
     if (_cancelPolish()) return;
+    if (_copying != null && !await _waitForCopy()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
       return;
@@ -224,6 +231,20 @@ class HotkeyController {
       // 等待期间 Esc 也要能取消
       CancelKeyService.instance.arm();
     }
+  }
+
+  /// 复制卡片里的文字时按了键：等结果再开始录音，返回能不能开始
+  ///
+  /// 复制失败时文字要留在卡片里，不能被新录音盖掉。期间 Esc、松开说话键或
+  /// 打开设置都会放弃这次开始。
+  Future<bool> _waitForCopy() async {
+    final session = _submissionId;
+    if (_pendingStart == session) return false;
+    _pendingStart = session;
+    await _copying;
+    if (_pendingStart != session) return false;
+    _pendingStart = null;
+    return _lastState.state != CapsuleState.error;
   }
 
   /// 放弃待开始的录音，正在提交的文字不受影响 (打开设置、退出应用时调用)
@@ -362,6 +383,7 @@ class HotkeyController {
     _updateState(CapsuleStateData.processing());
     try {
       await _commit(text, submission);
+      _noticeIncomplete(submission);
     } finally {
       _endSubmission(submission);
     }
@@ -371,7 +393,19 @@ class HotkeyController {
   Future<void> copyPreservedText() async {
     final text = _lastRecognizedText;
     if (text == null || text.isEmpty || _state != HotkeyState.idle) return;
-    await _copyToClipboardWithPrompt(text, session: ++_submissionId);
+    if (_copying != null) return;
+    final session = ++_submissionId;
+    // 现在起切换键不再上屏这段文字，说明也不再显示
+    if (_lastState.toggleCommits) {
+      _updateState(_lastState.copyWith(toggleCommits: false));
+    }
+    final copying = _copyToClipboardWithPrompt(text, session: session);
+    _copying = copying;
+    try {
+      await copying;
+    } finally {
+      if (identical(_copying, copying)) _copying = null;
+    }
   }
 
   /// Story 3-7: 放弃保存的文本并隐藏窗口
@@ -380,6 +414,10 @@ class HotkeyController {
   /// Story 3-7: 清除错误状态并隐藏窗口
   Future<void> dismissError() async {
     _lastRecognizedText = null;
+    // 隐藏完成之前按的切换键要开始新录音，还没返回的复制也不能把卡片带回来
+    _lastState = _lastState.copyWith(toggleCommits: false);
+    if (_copying != null) _submissionId++;
+    _copying = null;
     await _hideAndBecomeIdle();
   }
 
@@ -408,8 +446,8 @@ class HotkeyController {
     // 恢复托盘图标为正常状态
     TrayService.instance.updateStatus(TrayStatus.normal);
 
-    // 重新开始录音流程
-    await _startRecording();
+    // 重新开始录音流程，按键方式不变
+    await _startRecording(heldToTalk: _heldToTalk);
   }
 
   /// 初始化控制器
@@ -481,6 +519,7 @@ class HotkeyController {
       switch (_state) {
         case HotkeyState.idle:
           _talkKeyHeld = false;
+          if (_copying != null && !await _waitForCopy()) break;
           if (_lastState.toggleCommits) {
             try {
               await _submitKept(mode);
@@ -533,6 +572,7 @@ class HotkeyController {
     }
     final session = ++_submissionId;
     _heldToTalk = heldToTalk;
+    _textIncomplete = false;
     _cloudLimitTimer?.cancel();
     _state = HotkeyState.recording;
     _submitCancelled = false;
@@ -675,14 +715,14 @@ class HotkeyController {
     // 注意：pipeline.stop() 会等待所有处理中的数据完成
     final rawText = await _stopPipeline(submission);
     if (rawText == null) return;
-    final incomplete = _pipeline!.isTextIncomplete;
+    _textIncomplete = _pipeline!.isTextIncomplete;
     final finalText = _postProcess(rawText);
     _lastPreviewText = '';
 
     // ignore: avoid_print
     print('[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
 
-    await _deliver(finalText, mode, submission, incomplete: incomplete);
+    await _deliver(finalText, mode, submission);
   }
 
   /// 上屏中断时保住的文字：这次按键是那段录音的停止键
@@ -695,15 +735,15 @@ class HotkeyController {
     // 润色期间要能用 Esc 取消
     if (mode != SubmitMode.plain) CancelKeyService.instance.arm();
     try {
-      await _deliver(text, mode, submission, incomplete: true);
+      await _deliver(text, mode, submission);
     } finally {
       _endSubmission(submission);
     }
   }
 
-  /// 按 [mode] 处理识别结果并上屏；[incomplete] 时随后提示可能不完整
-  Future<void> _deliver(String finalText, SubmitMode mode, int submission,
-      {required bool incomplete}) async {
+  /// 按 [mode] 处理识别结果并上屏
+  Future<void> _deliver(
+      String finalText, SubmitMode mode, int submission) async {
     // 润色/翻译 (仅由润色键或翻译键结束时)；期间保持 Esc 捕获，任何非成功都上屏原文
     var commitText = finalText;
     final polisher = _polisher;
@@ -732,7 +772,7 @@ class HotkeyController {
     }
 
     await _commit(commitText, submission);
-    if (incomplete) _noticeIncomplete(submission);
+    _noticeIncomplete(submission);
   }
 
   /// 停止流水线，返回识别结果；已取消、已被取代或出错时处理好，返回 null
@@ -752,11 +792,13 @@ class HotkeyController {
     return null;
   }
 
-  /// 停止时麦克风没有反应，文字已经交出：提示可能不完整，到时自己消失
+  /// 录音中断过，文字已经交出：提示可能不完整，到时自己消失
   ///
   /// 等待中的录音和上屏错误比它重要。
   void _noticeIncomplete(int submission) {
-    if (submission != _submissionId || configurationOpen) return;
+    if (submission != _submissionId || !_textIncomplete || configurationOpen) {
+      return;
+    }
     final copied = _lastState.state == CapsuleState.copiedToClipboard;
     if (_pendingStart == submission || (!copied && _committed != submission)) {
       return;
@@ -764,7 +806,7 @@ class HotkeyController {
     // 先发状态再显示：显示期间按键开始的新录音不会被提示覆盖
     _updateState(CapsuleStateData.error(CapsuleErrorType.textIncomplete,
         message: copied
-            ? LanguageService.instance.tr('notice_mic_stalled_copied')
+            ? LanguageService.instance.tr('notice_text_incomplete_copied')
             : null));
     _keepErrorOnRelease = _talkKeyHeld;
     TrayService.instance.updateStatus(TrayStatus.warning);
@@ -945,13 +987,13 @@ class HotkeyController {
           message: error.message(lang.isZh)));
     } else if (text.isNotEmpty) {
       _lastRecognizedText = text;
+      _textIncomplete = error is RecordingFailedException ||
+          error is MicrophoneStalledException;
       // 这个类型的卡片有复制、重试提交和放弃
       _updateState(CapsuleStateData.error(CapsuleErrorType.socketError,
           message: lang.tr('error_recognition_text_kept'),
           preservedText: text,
-          toggleCommits: !_heldToTalk &&
-              (error is RecordingFailedException ||
-                  error is MicrophoneStalledException)));
+          toggleCommits: !_heldToTalk && _textIncomplete));
     } else if (error is MicrophoneStalledException) {
       _updateState(CapsuleStateData.error(CapsuleErrorType.audioInitFailed));
     } else {
@@ -1205,7 +1247,8 @@ class HotkeyController {
       if (mode == null || text.isEmpty) {
         _keepInterrupted(event, rawText);
       } else {
-        await _deliver(text, mode, submission, incomplete: true);
+        _textIncomplete = true;
+        await _deliver(text, mode, submission);
       }
     } finally {
       _endSubmission(submission);
@@ -1226,6 +1269,7 @@ class HotkeyController {
     }
     _lastPreviewText = '';
     _lastRecognizedText = text;
+    _textIncomplete = true;
     _state = HotkeyState.idle; // 允许用户重新触发
     _updateState(CapsuleStateData.error(
       CapsuleErrorType.audioDeviceLost,
@@ -1371,6 +1415,7 @@ class HotkeyController {
     _isInitialized = false;
     _keyOperation = null;
     _lastState = CapsuleStateData.idle();
+    _copying = null;
     _pendingStart = null;
     _talkKeyHeld = false;
     _submitCancelled = false;

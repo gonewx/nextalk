@@ -624,6 +624,25 @@ void main() {
             }
           }
         }
+        // 上屏之后的提示，没有按钮
+        for (final (key, text) in [
+          ('notice_text_incomplete', locale == 'zh' ? '录音中断，文字可能不完整' : 'Recording was interrupted. Text may be incomplete'),
+          ('notice_text_incomplete_copied', locale == 'zh' ? '已复制，请粘贴。录音中断，文字可能不完整' : 'Copied, please paste. Recording was interrupted, text may be incomplete'),
+        ]) {
+          expect(lang.tr(key), text);
+          for (final scale in [1.0, 2.0]) {
+            await tester.pumpWidget(_host(
+                CapsuleStateData.error(CapsuleErrorType.textIncomplete,
+                    message: text),
+                textScale: scale,
+                fontFamily: locale == 'en' ? 'Measured' : null));
+            await _run(tester, 400);
+            expect(tester.takeException(), isNull);
+            final paragraph =
+                tester.renderObject<RenderParagraph>(find.text(text));
+            expect(paragraph.didExceedMaxLines, isFalse, reason: '$key $scale');
+          }
+        }
       });
     }
 

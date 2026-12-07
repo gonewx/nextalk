@@ -201,7 +201,7 @@ class CapsuleStateData {
         return lang.tr('error_fcitx_general');
       // 其他
       case CapsuleErrorType.textIncomplete:
-        return lang.tr('notice_mic_stalled');
+        return lang.tr('notice_text_incomplete');
       case CapsuleErrorType.unknown:
       case null:
         return lang.tr('error_unknown');

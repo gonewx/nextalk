@@ -2424,7 +2424,8 @@ void main() {
       expect(mic.log.where((l) => l.contains('已释放')), isEmpty);
     }
 
-    const incomplete = '麦克风没有反应，文字可能不完整';
+    const incomplete = '录音中断，文字可能不完整';
+    const copiedIncomplete = '已复制，请粘贴。录音中断，文字可能不完整';
     const stalledKept = '麦克风没有反应，已保留识别出的文字';
 
     /// 没有按钮的提示，Esc 已经还给应用
@@ -2580,7 +2581,7 @@ void main() {
       await press(tester);
       await run(tester, 2500);
       expect(clipboard, hasLength(1));
-      const notice = '已复制，请粘贴。麦克风没有反应，文字可能不完整';
+      const notice = copiedIncomplete;
       expectNotice(notice);
       await tester.tap(find.text(notice), warnIfMissed: false);
       await run(tester, 100);
@@ -2950,11 +2951,11 @@ void main() {
     }
 
     /// 切换键开始的录音卡住，卡片已经显示
-    Future<String> keptCard(WidgetTester tester) async {
+    Future<String> keptCard(WidgetTester tester, [String cause = '读取卡住']) async {
       useRealPipeline();
       await press(tester);
       await run(tester, 300);
-      mic.stallReads();
+      interruptWith(cause);
       await run(tester, 2300);
       expectCard(find.text(commitHint));
       return controller.preservedText!;
@@ -2978,6 +2979,207 @@ void main() {
         await release(tester);
       });
     }
+
+    for (final (button, cause) in [('关闭', '读取卡住'), ('放弃', '采集出错')]) {
+      sessionTest('点$button，隐藏还没完成就按切换键：开始新录音', (tester) async {
+        await keptCard(tester, cause);
+        recover();
+        hideGate = Completer();
+        await tester.tap(find.text(button));
+        await press(tester);
+        expect(controller.state, HotkeyState.recording);
+        hideGate!.complete();
+        await run(tester, 500);
+        expect(mapped, isTrue);
+        expect(controller.state, HotkeyState.recording);
+        expect(fcitx.sent, isEmpty);
+        expect(clipboard, isEmpty);
+        await release(tester);
+      });
+    }
+
+    for (final (how, begin) in [
+      ('切换键', () => unawaited(controller.toggle())),
+      ('说话键', () => unawaited(controller.show())),
+    ]) {
+      sessionTest('点复制文本，还没返回就按$how：只复制，然后开始新录音', (tester) async {
+        final text = await keptCard(tester);
+        recover();
+        clipboardGate = Completer();
+        await tester.tap(find.text('复制文本'));
+        await run(tester, 50);
+        expect(find.text(commitHint), findsNothing);
+        begin();
+        await run(tester, 300);
+        expect(fcitx.sent, isEmpty);
+        clipboardGate!.complete();
+        await run(tester, 300);
+        expect(clipboard, [text]);
+        expect(fcitx.sent, isEmpty);
+        expect(controller.state, HotkeyState.recording);
+        expect(mic.starts, 2);
+        await release(tester);
+      });
+
+      sessionTest('点复制文本，还没返回就按$how，复制失败：文字留在卡片里', (tester) async {
+        final text = await keptCard(tester);
+        recover();
+        clipboardGate = Completer();
+        clipboardFails = true;
+        await tester.tap(find.text('复制文本'));
+        begin();
+        await run(tester, 300);
+        clipboardGate!.complete();
+        await run(tester, 300);
+        expectCard(find.text('"$text"'));
+        expect(controller.preservedText, text);
+        expect(controller.state, HotkeyState.idle);
+        expect(find.text(commitHint), findsNothing);
+        expect(fcitx.sent, isEmpty);
+        expect(mic.starts, 1);
+        unawaited(controller.hide());
+
+        // 文字仍然可以上屏，也仍然可能不完整
+        await tester.tap(find.text('重试提交'));
+        await run(tester, 400);
+        expect(fcitx.sent, [text]);
+        expectNotice(incomplete);
+        await release(tester);
+      });
+    }
+
+    for (final (how, end) in [
+      ('按 Esc', () => unawaited(controller.cancel())),
+      ('松开说话键', () => unawaited(controller.hide())),
+    ]) {
+      sessionTest('点复制文本，还没返回就按键再$how：不开始录音', (tester) async {
+        final text = await keptCard(tester);
+        recover();
+        clipboardGate = Completer();
+        await tester.tap(find.text('复制文本'));
+        unawaited(controller.show());
+        await run(tester, 50);
+        end();
+        await run(tester, 50);
+        clipboardGate!.complete();
+        await run(tester, 2500);
+        expect(clipboard, [text]);
+        expect(mic.starts, 1);
+        expectHidden();
+        await release(tester);
+      });
+    }
+
+    sessionTest('点复制文本再点关闭，复制才失败：卡片不再回来，切换键开始录音', (tester) async {
+      await keptCard(tester, '采集出错');
+      recover();
+      clipboardGate = Completer();
+      clipboardFails = true;
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 50);
+      await tester.tap(find.text('放弃'));
+      await run(tester, 100);
+      expectHidden();
+      clipboardGate!.complete();
+      await run(tester, 200);
+      expectHidden();
+      await press(tester);
+      await run(tester, 200);
+      expect(controller.state, HotkeyState.recording);
+      expect(fcitx.sent, isEmpty);
+      await release(tester);
+    });
+
+    for (final toggled in [true, false]) {
+      final how = toggled ? '切换键' : '按住说话';
+      sessionTest('$how打开失败，点刷新检测重录又中断：说明只在照做有效时出现', (tester) async {
+        useRealPipeline();
+        mic.stallReads();
+        unawaited(toggled ? controller.toggle() : controller.show());
+        await run(tester, 10500);
+        expectMicrophoneError();
+        if (!toggled) unawaited(controller.hide());
+        recover();
+        await run(tester, 50);
+        await tester.tap(find.text('刷新检测'));
+        await run(tester, 400);
+        expect(controller.state, HotkeyState.recording);
+        mic.stallReads();
+        await run(tester, 2300);
+        final text = controller.preservedText!;
+        expect(text, isNotEmpty);
+        expectCard(find.text('"$text"'));
+        if (toggled) {
+          expectCard(find.text(commitHint));
+          await press(tester);
+          await run(tester, 400);
+          await expectCommitted(tester, text);
+        } else {
+          expect(find.text(commitHint), findsNothing);
+        }
+        await release(tester);
+      });
+
+      sessionTest('$how采集出错，点重试提交：上屏一次并提示可能不完整', (tester) async {
+        useRealPipeline();
+        unawaited(toggled ? controller.toggle() : controller.show());
+        await run(tester, 400);
+        interruptWith('采集出错');
+        await run(tester, 300);
+        if (!toggled) unawaited(controller.hide());
+        final text = controller.preservedText!;
+        await tester.tap(find.text('重试提交'));
+        await run(tester, 400);
+        await expectCommitted(tester, text);
+        await release(tester);
+      });
+    }
+
+    sessionTest('切换键上屏失败，再点重试提交：仍提示可能不完整', (tester) async {
+      final text = await keptCard(tester);
+      fcitx.error = FcitxError.sendFailed;
+      await press(tester);
+      await run(tester, 400);
+      fcitx.error = null;
+      // 打开过设置也一样
+      tray.onShowSettings!();
+      await run(tester, 1000);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 400);
+      expect(fcitx.sent, [text, text]);
+      expectNotice(incomplete);
+      await release(tester);
+    });
+
+    sessionTest('采集出错，重试提交时只能复制：一个提示说明两件事', (tester) async {
+      final text = await keptCard(tester, '采集出错');
+      fcitx.available = false;
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 400);
+      expect(clipboard, [text]);
+      expectNotice(copiedIncomplete);
+      await release(tester);
+    });
+
+    sessionTest('中断之后正常录的一段，上屏失败再重试：不提示', (tester) async {
+      await keptCard(tester);
+      await tester.tap(find.text('关闭'));
+      await run(tester, 100);
+      recover();
+      await press(tester);
+      await run(tester, 400);
+      fcitx.error = FcitxError.sendFailed;
+      await press(tester);
+      await run(tester, 800);
+      fcitx.error = null;
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 400);
+      expect(fcitx.sent, hasLength(2));
+      expectHidden();
+      await release(tester);
+    });
 
     sessionTest('打开设置再关闭：卡片回来，切换键仍然上屏', (tester) async {
       final text = await keptCard(tester);
@@ -3026,7 +3228,7 @@ void main() {
       await press(tester);
       await run(tester, 400);
       expect(clipboard, [text]);
-      expectNotice('已复制，请粘贴。麦克风没有反应，文字可能不完整');
+      expectNotice(copiedIncomplete);
       await release(tester);
     });
 
@@ -3158,6 +3360,8 @@ void main() {
       unawaited(controller.retrySubmit());
       await run(tester, 300);
       expect(fcitx.sent, [kept]);
+      expectNotice(incomplete);
+      await run(tester, 8500);
       expectHidden();
       engine.acceptError = null;
       await release(tester);
