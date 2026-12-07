@@ -690,7 +690,7 @@ class AudioInferencePipeline {
 
   /// 启动采集-推理循环
   Future<void> _startCaptureLoop() async {
-    _loopCompleter = Completer<void>();
+    final loopCompleter = _loopCompleter = Completer<void>();
     final stopwatch = Stopwatch();
     const targetDurationMs = 100;
     bool isFirstChunk = true; // 首帧标记
@@ -730,8 +730,10 @@ class AudioInferencePipeline {
     }
 
     // 循环结束，标记完成
-    if (!_loopCompleter!.isCompleted) {
-      _loopCompleter!.complete();
+    // 用本循环自己的 completer：取消/释放等待超时会把 _loopCompleter 置空，
+    // 迟到的循环不能因此空引用，也不能误完成新一次录音的 completer
+    if (!loopCompleter.isCompleted) {
+      loopCompleter.complete();
     }
 
     // Story 2-6: VAD 自动停止时的清理逻辑
@@ -772,6 +774,7 @@ class AudioInferencePipeline {
 
     // 零拷贝: 直接使用 AudioCapture 的内部缓冲区
     // 异步读取: 阻塞等待碎片发生在后台 isolate，UI 可实时渲染部分结果
+    final levelEpoch = _levelEpoch;
     final buffer = _audioCapture.buffer;
     final samplesRead =
         await _audioCapture.readAsync(buffer, AudioConfig.framesPerBuffer);
@@ -796,7 +799,9 @@ class AudioInferencePipeline {
       }
 
       // 就绪后才更新音量 (含使门控就绪的这一块)；放在解码之前，慢解码不会拖延它
-      if (_micReadyCompleter.isCompleted) _updateVoiceLevel(buffer, samplesRead);
+      if (_micReadyCompleter.isCompleted && levelEpoch == _levelEpoch) {
+        _updateVoiceLevel(buffer, samplesRead);
+      }
 
       // 同一指针传给 ASREngine (零拷贝)
       _asrEngine.acceptWaveform(AudioConfig.sampleRate, buffer, samplesRead);
@@ -894,8 +899,12 @@ class AudioInferencePipeline {
     } catch (_) {}
   }
 
+  /// 音量世代：每次归零加一。读取前记下，迟到的块 (取消/释放后才返回) 世代已变，不得再更新音量
+  int _levelEpoch = 0;
+
   /// 录音结束时音量归零，同样不让监听器异常外泄
   void _resetVoiceLevel() {
+    _levelEpoch++;
     try {
       VoiceLevel.instance.reset();
     } catch (_) {}

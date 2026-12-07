@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
+import 'package:voice_capsule/services/audio_capture.dart';
 import 'package:voice_capsule/services/voice_level.dart';
 import '../audio_inference_pipeline_test.dart'
     show MockAudioCapture, MockASREngine, MockModelManager;
@@ -24,6 +26,47 @@ class ScriptedCapture extends MockAudioCapture {
       buffer[i] = v.clamp(-1.075, 1.075);
     }
     return samples;
+  }
+}
+
+/// 第 [holdAt] 次读取挂起，直到测试放行并带着响亮的音频返回
+class HeldCapture extends ScriptedCapture {
+  HeldCapture(this.holdAt) : super(const []);
+  final int holdAt;
+  final Completer<void> release = Completer<void>();
+  final Completer<void> held = Completer<void>();
+
+  /// 释放后迟到的读取仍会写缓冲区，测试里不真正释放，避免写已释放内存
+  @override
+  void dispose() {}
+
+  @override
+  Future<int> readAsync(Pointer<Float> buffer, int samples) async {
+    if (index == holdAt) {
+      index++;
+      held.complete();
+      await release.future;
+      for (var i = 0; i < samples; i++) {
+        buffer[i] = (i % 32) < 16 ? 0.2 : -0.2;
+      }
+      return samples;
+    }
+    return super.readAsync(buffer, samples);
+  }
+}
+
+/// 读到第 [failAt] 次时报告设备丢失
+class LostCapture extends ScriptedCapture {
+  LostCapture(this.failAt) : super(const []);
+  final int failAt;
+
+  @override
+  Future<int> readAsync(Pointer<Float> buffer, int samples) async {
+    if (index >= failAt) {
+      setReadError(AudioCaptureError.deviceUnavailable);
+      return -1;
+    }
+    return super.readAsync(buffer, samples);
   }
 }
 
@@ -150,6 +193,63 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(VoiceLevel.instance.value.value, greaterThan(0));
       await pipeline.cancel();
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('取消后挂起的读取迟到返回，音量仍为 0', () async {
+      final capture = HeldCapture(3);
+      final pipeline = build(capture, RecordingEngine());
+      addTearDown(pipeline.dispose);
+      await pipeline.start();
+      await capture.held.future;
+      await pipeline.cancel();
+      expect(VoiceLevel.instance.value.value, 0);
+      capture.release.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('释放后挂起的读取迟到返回，音量仍为 0', () async {
+      final capture = HeldCapture(3);
+      final pipeline = build(capture, RecordingEngine());
+      await pipeline.start();
+      await capture.held.future;
+      await pipeline.dispose();
+      expect(VoiceLevel.instance.value.value, 0);
+      capture.release.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('正常停止时在途读取仍送入引擎，音量最终为 0', () async {
+      final capture = HeldCapture(3);
+      final engine = RecordingEngine();
+      final pipeline = build(capture, engine);
+      addTearDown(pipeline.dispose);
+      await pipeline.start();
+      await capture.held.future;
+      final before = engine.chunkMaxAbs.length;
+      final stopping = pipeline.stop();
+      capture.release.complete();
+      await stopping;
+      expect(engine.chunkMaxAbs.skip(before).any((m) => m > 0.15), true,
+          reason: '在途块必须送入引擎，否则丢尾音');
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('设备丢失后音量归零', () async {
+      final pipeline = build(LostCapture(4), RecordingEngine());
+      addTearDown(pipeline.dispose);
+      var sawSound = false;
+      void listener() {
+        if (VoiceLevel.instance.value.value > 0) sawSound = true;
+      }
+      VoiceLevel.instance.value.addListener(listener);
+      addTearDown(() => VoiceLevel.instance.value.removeListener(listener));
+      await pipeline.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(sawSound, true);
+      expect(pipeline.lastError, PipelineError.deviceUnavailable);
       expect(VoiceLevel.instance.value.value, 0);
     });
 
