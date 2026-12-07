@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nextalk 圆点与卡片动画原型</title>
+<style>
+:root{--bg:#c9ced4;--ink:#1c2126;--sub:#4c565f}
+body.dark{--bg:#20252b;--ink:#eef1f4;--sub:#a7b1bb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Noto Sans CJK SC","PingFang SC",system-ui,sans-serif;transition:background .3s}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:18px 24px}
+h1{font-size:18px;margin:0 16px 0 0}
+button{font:inherit;color:inherit;background:transparent;border:1px solid var(--sub);border-radius:8px;padding:4px 14px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible{outline:2px solid #ff4757;outline-offset:2px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));gap:12px;padding:0 24px 32px}
+h2{font-size:16px;margin:0}
+section p{margin:2px 0 0;color:var(--sub);font-size:14px;min-height:3.2em}
+.stage{position:relative;height:340px;perspective:900px}
+.card{position:absolute;left:50%;top:50px;width:380px;margin-left:-190px;border-radius:20px;padding:16px 18px 10px 70px;color:#fff;
+  background:linear-gradient(160deg,rgba(54,57,63,.96),rgba(22,23,26,.97) 45%,rgba(16,17,19,.98));
+  box-shadow:0 1px 0 rgba(255,255,255,.28) inset,0 -1px 0 rgba(0,0,0,.6) inset,0 0 0 1px rgba(255,255,255,.1),0 3px 6px rgba(0,0,0,.28),0 18px 36px -8px rgba(0,0,0,.5);
+  transform-origin:50% 0;opacity:0;transform:rotateX(-38deg) scale(.5,.4);transition:transform .34s cubic-bezier(.2,1.25,.35,1),opacity .14s;overflow:hidden}
+.card.on{opacity:1;transform:none}
+.card .sheen{position:absolute;inset:0;pointer-events:none;background:radial-gradient(170px 120px at 44px 36px,var(--glow),transparent 70%);transition:background .4s}
+.row{display:grid;grid-template-rows:0fr;opacity:0;transform:perspective(500px) rotateX(-55deg);transform-origin:50% 0;transition:grid-template-rows .26s ease-out,opacity .2s,transform .3s cubic-bezier(.2,1.1,.4,1)}
+.row.on{grid-template-rows:1fr;opacity:1;transform:none}
+.row>div{overflow:hidden;display:flex;gap:10px;position:relative}
+.lab{flex:none;width:0;overflow:hidden;white-space:nowrap;color:#a4b0be;font-size:13px;line-height:26px;transition:width .24s;margin-right:-10px}
+.tagged .lab{width:30px;margin-right:0}
+.txt{flex:1;min-width:0;font-size:17px;line-height:26px;max-height:78px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;transition:font-size .22s,color .22s}
+.done .txt{font-size:14px;color:rgba(255,255,255,.62);display:block;white-space:nowrap;text-overflow:ellipsis}
+.tick{flex:none;width:0;color:#2ecc71;line-height:26px;overflow:hidden;transition:width .2s}
+.done.ticked .tick{width:16px}
+.wait{color:#a4b0be}
+.foot{text-align:right;font-size:12px;color:#a4b0be;margin-top:4px}
+canvas{position:absolute;width:150px;height:150px;left:50%;top:10px;margin-left:-75px;pointer-events:none;transition:transform .34s cubic-bezier(.3,1.1,.4,1)}
+canvas.dock{transform:translate(-154px,-5px) scale(.5)}
+.stage.gone .card{opacity:0;transform:translateY(-10px) scale(.94);transition:transform .14s,opacity .14s}
+.stage.gone canvas{opacity:0;transition:opacity .12s}
+#step{color:var(--sub);font-size:14px}
+@media(max-width:450px){main{padding:0 0 24px;grid-template-columns:1fr}section>h2,section>p{padding:0 16px}.card{zoom:.9}}
+@media(prefers-reduced-motion:reduce){.card,.row,canvas,.txt,.lab{transition-duration:.01s!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>圆点与卡片动画</h1>
+  <button data-mode="plain">普通</button><button data-mode="polish">润色</button><button data-mode="translate">翻译</button>
+  <button id="orb">只看圆点</button><button id="mic">麦克风：冷启动</button><button id="bg">切换深浅背景</button>
+  <span id="step" aria-live="polite"></span>
+</header>
+<main id="main"></main>
+<script>
+const FS=`precision highp float;
+uniform float T,L,S,M,W,K;uniform vec2 R;uniform vec3 A,B;
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+float blob(vec3 p){vec3 q=p;q.xz*=rot(T*.5);
+ float d=sin(q.x*3.1+T*1.7)*sin(q.y*2.7+T*1.3)*sin(q.z*2.9-T*1.1);
+ return length(p)-.66-(.05+.17*L)*d-.06*L;}
+vec3 env(vec3 r){float k=smoothstep(-.7,.9,r.y);
+ vec3 c=mix(A*.34,mix(A,B,.35),k);
+ c+=vec3(1.)*smoothstep(.80,.97,dot(r,normalize(vec3(-.5,.75,.55))));
+ c+=B*.8*smoothstep(.55,1.,dot(r,normalize(vec3(.8,-.35,.35))));return c;}
+void main(){
+ vec2 p=(gl_FragCoord.xy*2.-R)/R.y*1.7;float d=length(p);
+ float aa=3.4/R.y*1.2;vec3 col=vec3(0.);float al=0.;
+ for(int i=0;i<2;i++){float f=fract(T*.42+float(i)*.5);
+  float rr=mix(.72,1.62,f),w=mix(.035,.10,f);
+  float g=exp(-pow((d-rr)/w,2.))*(1.-f)*(1.-f)*(.28+.75*L)*M*W;
+  g*=.65+.35*dot(normalize(p+1e-4),normalize(vec2(-.5,.8)));
+  float e=fract(T*.95+float(i)*.5),ir=mix(1.35,.62,e*e);
+  float arc=smoothstep(.1,.9,.5+.5*cos(atan(p.y,p.x)*3.+T*2.6+float(i)*1.6));
+  g+=exp(-pow((d-ir)/.03,2.))*sin(e*3.1416)*.75*arc*(1.-W);
+  col+=A*g;al+=g;}
+ if(K<.6){float f=K/.6,v=1.-(1.-f)*(1.-f);
+  float g=exp(-pow((d-mix(.55,1.6,v))/mix(.05,.12,v),2.))*(1.-f)*.95;col+=A*g;al+=g;}
+ p/=mix(.74,1.,W)+.16*exp(-K*7.)*sin(min(K*9.,3.1416));d=length(p);
+ vec4 o=vec4(0.);
+ vec3 lt=normalize(vec3(-.45,.7,.6));
+ if(S<.5){
+  float r=.68+.07*L;float m=smoothstep(r+aa,r-aa,d);
+  if(m>0.){float z=sqrt(max(r*r-d*d,0.));vec3 n=normalize(vec3(p,z));
+   vec3 q=vec3(p*(1.-.28*(1.-n.z))/r,.35*n.z);q.xy*=rot(T*.35);
+   q+=.35*sin(q.yzx*2.4+vec3(T*.9,T*.7,T*.5));
+   float f1=.5+.5*sin(q.x*2.6+1.6*sin(q.y*1.9+T*.8)),f2=.5+.5*sin(q.y*3.-q.x*1.7+T*1.1+f1*1.8);
+   vec3 c=mix(A*.22,A*.92,smoothstep(.05,.95,f1));
+   c=mix(c,B,smoothstep(.45,1.,f2)*(.55+.45*L));
+   c+=B*exp(-dot(p,p)/(r*r)*5.)*(.10+.45*L);
+   c*=.62+.45*max(dot(n,lt),0.);
+   c+=B*.55*pow(max(dot(n,normalize(vec3(.35,-.8,.35))),0.),3.);
+   float fr=pow(1.-n.z,2.6);c+=mix(A,vec3(1.),.45)*fr*.75;
+   vec3 hv=normalize(lt+vec3(0.,0.,1.));
+   c+=pow(max(dot(n,hv),0.),70.)*1.1;
+   c+=smoothstep(.16,.0,length((p-vec2(-.22,.40)*r/.68)*vec2(.75,1.7)))*.45;
+   o=vec4(c,1.)*m;}
+ }else if(S<1.5){
+  vec3 ro=vec3(p,2.);float t=.8,mn=9.;bool hit=false;vec3 q;
+  for(int i=0;i<44;i++){q=ro-vec3(0.,0.,t);float s=blob(q);mn=min(mn,s);if(s<.002){hit=true;break;}t+=s*.75;if(t>3.2)break;}
+  float m=hit?1.:smoothstep(aa*1.6,0.,mn);
+  if(m>0.){vec2 e=vec2(.004,0.);
+   vec3 n=normalize(vec3(blob(q+e.xyy)-blob(q-e.xyy),blob(q+e.yxy)-blob(q-e.yxy),blob(q+e.yyx)-blob(q-e.yyx)));
+   vec3 r=reflect(vec3(0.,0.,-1.),n);float fr=pow(1.-max(n.z,0.),3.);
+   vec3 c=env(r)*(.75+.25*max(dot(n,lt),0.));c=mix(c,mix(B,vec3(1.),.5),fr*.5);
+   o=vec4(c,1.)*m;}
+ }else{
+  float r=.30+.07*L;float z=sqrt(max(r*r-d*d,0.));
+  vec3 acc=vec3(0.);float aa2=0.;
+  float m=smoothstep(r+aa,r-aa,d);
+  vec3 n=normalize(vec3(p,z+1e-3));
+  vec3 cc=mix(A,B,.25+.4*n.y)*(.45+.75*max(dot(n,lt),0.))+pow(max(dot(n,normalize(lt+vec3(0,0,1))),0.),50.)+mix(A,vec3(1.),.4)*pow(1.-n.z,3.)*.5;
+  o=vec4(cc,1.)*m;
+  float gl=exp(-max(d-r,0.)*6.)*.35*(1.-m);o+=vec4(A*gl,gl*.8);
+  for(int i=0;i<3;i++){float k=float(i);
+   vec3 N=vec3(0.,0.,1.);N.yz*=rot(1.12+.16*sin(T*.6+k));N.xy*=rot(k*2.094+T*(.55+.12*k));
+   float zz=-(N.x*p.x+N.y*p.y)/(abs(N.z)<.05?.05:N.z);vec3 q=vec3(p,zz);
+   float rad=.76+.05*sin(T*2.+k*2.)+.09*L;
+   float dist=abs(length(q)-rad)*max(abs(N.z),.3);
+   float w=.022+.02*L;
+   float front=smoothstep(-.5,.5,zz);
+   float g=smoothstep(w+aa,w-aa,dist)*mix(.35,1.,front)+exp(-dist*16.)*.30*mix(.3,1.,front);
+   float hid=(zz<0.&&d<r)?0.:1.;g*=hid*smoothstep(1.45,1.05,d);
+   vec3 c=mix(A,B,.5+.5*sin(k*2.1+atan(p.y,p.x)+T));c=mix(c,vec3(1.),front*.35);
+   g=clamp(g,0.,1.);o=o*(1.-g)+vec4(c*g,g);}
+ }
+ o.rgb=min(o.rgb,vec3(1.)*max(o.a,0.0));
+ al=clamp(al,0.,1.)*(1.-o.a);
+ gl_FragColor=vec4(o.rgb+min(col,A)*(1.-o.a),o.a+al);
+}`;
+const STYLES=[
+ ['A  玻璃光球','透明玻璃球，里面有流动的光，声音越大越亮。最稳重，缩到卡片里也看得清。'],
+ ['B  液态金属','表面像水银一样随声音起伏，反光跟着变。最有动感，声音大时形状变化明显。'],
+ ['C  立体光环','三条光环绕着小球旋转，有前后遮挡。科技感最强，缩小后细节会少一些。']];
+const COL={prep:[[.46,.50,.55],[.74,.78,.83]],rec:[[1,.22,.30],[1,.62,.40]],polish:[[.36,.36,1],[.72,.62,1]],trans:[[0,.62,.72],[.45,1,.80]]};
+const GLOW={prep:'transparent',rec:'rgba(255,71,87,.26)',polish:'rgba(110,110,255,.28)',trans:'rgba(0,190,200,.24)'};
+const RAW='嗯我们明天下午三点开会不对是四点，地点在三楼会议室，然后呃记得把上周的测试报告也带过来，我们先过一遍数据再讨论发布时间';
+const POL='我们明天下午四点开会，地点在三楼会议室。记得把上周的测试报告也带过来，我们先过一遍数据，再讨论发布时间。';
+const ENG='We have a meeting at 4 p.m. tomorrow in the third-floor meeting room. Please bring last week\'s test report. We\'ll go over the data first, then discuss the release date.';
+const $=(e,s)=>e.querySelector(s),main=document.getElementById('main'),step=document.getElementById('step');
+const views=STYLES.map(([t,d],i)=>{
+ const s=document.createElement('section');
+ const row=(k,l)=>`<div class="row" data-k="${k}"><div><span class="lab">${l}</span><span class="txt"><span></span></span><span class="tick">✓</span></div></div>`;
+ s.innerHTML=`<h2>${t}</h2><p>${d}</p><div class="stage"><div class="card"><div class="sheen"></div>${row('raw','原话')}${row('pol','润色')}${row('eng','英语')}<div class="foot"></div></div><canvas width="300" height="300"></canvas></div>`;
+ main.append(s);
+ const c=$(s,'canvas'),g=c.getContext('webgl',{alpha:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
+ if(!g){step.textContent='这个浏览器没有开启 WebGL，看不到圆点效果';return {s,i};}
+ const pr=g.createProgram();
+ for(const [ty,src] of [[g.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'],[g.FRAGMENT_SHADER,FS]]){
+  const sh=g.createShader(ty);g.shaderSource(sh,src);g.compileShader(sh);
+  if(!g.getShaderParameter(sh,g.COMPILE_STATUS))console.error(g.getShaderInfoLog(sh));g.attachShader(pr,sh);}
+ g.linkProgram(pr);g.useProgram(pr);
+ g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);
+ const l=g.getAttribLocation(pr,'p');g.enableVertexAttribArray(l);g.vertexAttribPointer(l,2,g.FLOAT,false,0,0);
+ const u={};for(const k of 'TLSMWKRAB')u[k]=g.getUniformLocation(pr,k);
+ return {s,i,g,u};
+});
+let phase='rec',talk=false,level=0,wave=1,ready=1,readyAt=-9,ca=COL.rec.map(v=>[...v]),last=0;
+function frame(now){
+ const t=now/1000,dt=Math.min(.05,t-last);last=t;
+ const target=phase==='prep'?0:talk?.3+.7*Math.abs(Math.sin(t*5.3)*Math.sin(t*2.1+1)*Math.sin(t*8.7+.4)):.08+.05*Math.sin(t*2);
+ level+=(target-level)*Math.min(1,dt*(target>level?16:6));
+ const k=Math.min(1,dt*7);ca.forEach((v,i)=>v.forEach((_,j)=>v[j]+=(COL[phase][i][j]-v[j])*k));
+ wave+=((phase==='rec'?1:.45)-wave)*k;ready+=((phase==='prep'?0:1)-ready)*Math.min(1,dt*14);
+ for(const {g,u,i} of views){if(!g)continue;
+  g.uniform1f(u.T,t);g.uniform1f(u.L,level);g.uniform1f(u.S,i);g.uniform1f(u.M,wave);g.uniform1f(u.W,ready);g.uniform1f(u.K,phase==='prep'?9:t-readyAt);g.uniform2f(u.R,300,300);
+  g.uniform3fv(u.A,ca[0]);g.uniform3fv(u.B,ca[1]);g.drawArrays(g.TRIANGLES,0,3);}
+ requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+let run=0,cold=true,cur='translate';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const all=f=>views.forEach(v=>f(v.s));
+const R=(s,k)=>$(s,`[data-k=${k}]`);
+const setPhase=p=>{phase=p;all(s=>$(s,'.card').style.setProperty('--glow',GLOW[p]));};
+const text=(k,x,w)=>all(s=>{const e=$(R(s,k),'.txt span');e.textContent=x;e.className=w?'wait':'';});
+const foot=x=>all(s=>$(s,'.foot').textContent=x);
+function reset(){talk=false;setPhase('prep');ready=0;ca=COL.prep.map(v=>[...v]);all(s=>{$(s,'.stage').className='stage';$(s,'.card').className='card';$(s,'canvas').className='';s.querySelectorAll('.row').forEach(r=>{r.className='row';$(r,'.txt span').textContent='';});});}
+async function type(id,k,x,n,ms){for(let i=n;i<=x.length+n-1;i+=n){if(id!==run)return false;text(k,x.slice(0,i));await sleep(ms);}return id===run;}
+async function play(mode){
+ const id=++run;cur=mode;
+ document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode||(mode==='orb'&&b.id==='orb')));
+ reset();
+ if(cold){step.textContent='麦克风准备中：灰色小球，光向内聚拢，先别说话';await sleep(mode==='orb'?1800:1300);if(id!==run)return;}
+ readyAt=performance.now()/1000;setPhase('rec');step.textContent='麦克风就绪：点亮并弹出一圈光波，可以说话了';
+ if(mode==='orb'){await sleep(1800);if(id!==run)return;step.textContent='说话时的圆点（声音是模拟的）';talk=true;await sleep(4000);if(id===run)play(mode);return;}
+ await sleep(1300);if(id!==run)return;
+ talk=true;step.textContent='说话中：展开成卡片';foot('Esc 取消');
+ all(s=>{$(s,'.card').classList.add('on');$(s,'canvas').classList.add('dock');R(s,'raw').classList.add('on');});
+ if(!await type(id,'raw',RAW,1,62))return;
+ await sleep(350);talk=false;if(id!==run)return;
+ if(mode!=='plain'){
+  step.textContent='润色中';setPhase('polish');foot('Esc 用原话');
+  all(s=>{$(s,'.card').classList.add('tagged');R(s,'raw').classList.add('done');R(s,'pol').classList.add('on');});
+  text('pol','正在润色…',true);await sleep(450);
+  if(!await type(id,'pol',POL,2,48))return;
+  if(mode==='translate'){
+   step.textContent='翻译中';setPhase('trans');
+   all(s=>{R(s,'pol').classList.add('done','ticked');R(s,'eng').classList.add('on');});
+   text('eng','正在翻译…',true);await sleep(400);
+   if(!await type(id,'eng',ENG,5,48))return;
+  }
+ }
+ await sleep(120);if(id!==run)return;
+ step.textContent='已上屏';all(s=>$(s,'.stage').classList.add('gone'));
+ await sleep(1500);if(id===run)play(mode);
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>play(b.dataset.mode));
+document.getElementById('orb').onclick=()=>play('orb');
+document.getElementById('mic').onclick=e=>{cold=!cold;e.target.textContent='麦克风：'+(cold?'冷启动':'已就绪');play(cur);};
+document.getElementById('bg').onclick=()=>document.body.classList.toggle('dark');
+play('translate');
+</script>
+</body>
+</html>
