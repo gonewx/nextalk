@@ -121,6 +121,9 @@ class _Fcitx extends FcitxClient {
 
   /// 每次发送时窗口是否还挡着目标应用
   final mappedWhenSent = <bool>[];
+
+  /// 每次发送时 Esc 是否还被捕获
+  final armedWhenSent = <bool>[];
   late bool Function() isMapped;
 
   @override
@@ -130,6 +133,7 @@ class _Fcitx extends FcitxClient {
   Future<void> sendText(String text) async {
     sent.add(text);
     mappedWhenSent.add(isMapped());
+    armedWhenSent.add(CancelKeyService.instance.isArmed);
     await gate?.future;
     if (error != null) throw error!;
   }
@@ -1764,6 +1768,17 @@ void main() {
       expectCard(find.text('"$original"'));
       expectCard(find.text('复制文本'));
       expect(pipeline.starts, 1);
+
+      // 之后的会话不受那次按下影响：上屏前把 Esc 还给应用
+      pipeline.stopGate = null;
+      pipeline.transcript = original;
+      await press(tester);
+      await press(tester);
+      await run(tester, 200);
+      expect(fcitx.sent, [original]);
+      expect(fcitx.armedWhenSent, [false]);
+      expect(pipeline.starts, 2);
+      expectHidden();
     });
 
     for (final (name, setUp) in [

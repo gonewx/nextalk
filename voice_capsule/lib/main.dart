@@ -163,6 +163,16 @@ StartupDecision decideCommandAction(String command,
   return const StartupDecision(shouldContinue: false, pendingCommand: null);
 }
 
+/// 收到退出信号时的清理，总时限由 watchExitSignals 控制
+@visibleForTesting
+Future<void> cleanUpOnSignal() async {
+  HotkeyController.instance.dropPendingStart();
+  await Future.wait([
+    CancelKeyService.instance.dispose(),
+    if (_llamaServer != null) _llamaServer!.stop(),
+  ]);
+}
+
 /// 冷启动时用户的原始意图 (--toggle / --show)，待应用就绪后补执行。
 ///
 /// 只在"没有运行实例"的冷启动路径被赋值; 常驻实例走 socket, 与此无关。
@@ -617,13 +627,7 @@ Future<void> main(List<String> args) async {
     HotkeyController.instance.onPolishFallback =
         (outcome) => _onPolishFallback(outcome, modelManager);
     // SIGTERM/SIGINT：先结束 llama-server 子进程、归还 Esc (最多 3 秒) 再退出
-    watchExitSignals(cleanup: () async {
-      HotkeyController.instance.dropPendingStart();
-      await Future.wait([
-        CancelKeyService.instance.dispose(),
-        if (_llamaServer != null) _llamaServer!.stop(),
-      ]);
-    });
+    watchExitSignals(cleanup: cleanUpOnSignal);
 
     // 9.1 设置单实例命令回调 (SCP-002: 系统快捷键 + --toggle 参数支持)
     SingleInstance.instance.onCommand = (command) {

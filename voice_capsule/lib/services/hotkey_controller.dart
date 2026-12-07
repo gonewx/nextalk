@@ -652,7 +652,7 @@ class HotkeyController {
     }
 
     // 即将上屏，把 Esc 还给应用；有待开始的录音时仍要能取消
-    if (_pendingStart == null) CancelKeyService.instance.disarm();
+    if (_pendingStart != submission) CancelKeyService.instance.disarm();
 
     // 记住本次上屏的原文 (供托盘"复制上一次原文")
     if (finalText.isNotEmpty) {

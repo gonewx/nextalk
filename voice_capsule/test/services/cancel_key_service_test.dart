@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dbus/dbus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/main.dart' show cleanUpOnSignal;
 import 'package:voice_capsule/services/cancel_key_service.dart';
 import 'package:voice_capsule/services/gnome_inject_client.dart';
 
@@ -83,7 +84,9 @@ void main() {
     final marker = File(markerPath);
     expect(marker.existsSync(), isTrue, reason: '目录只读，文件删不掉');
     expect(marker.readAsStringSync(), isEmpty);
-  });
+  }, skip: Process.runSync('id', ['-u']).stdout.toString().trim() == '0'
+      ? 'root 不受目录权限限制'
+      : null);
 
   group('GNOME 扩展', () {
     final service = CancelKeyService.instance;
@@ -154,6 +157,15 @@ void main() {
         await wait(100);
       }
       expect(shell.received, [true, false]);
+    });
+
+    test('录音中收到退出信号：归还后才退出', () async {
+      service.arm();
+      await wait(100);
+      expect(shell.grabbed, isTrue);
+      await cleanUpOnSignal();
+      expect(shell.received, [true, false]);
+      expect(shell.grabbed, isFalse);
     });
 
     test('退出时抢占还没处理：归还已经发出', () async {
