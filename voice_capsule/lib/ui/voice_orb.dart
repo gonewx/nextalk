@@ -216,6 +216,8 @@ class _VoiceOrbState extends State<VoiceOrb>
     final target = switch (widget.phase) {
       OrbPhase.preparing => CapsuleColors.disabled,
       OrbPhase.recording => CapsuleColors.accentRed,
+      // 没有高光，用 3D 圆点的暗红在深色卡片上几乎看不见
+      OrbPhase.processing => const Color(0xFFFFA3AB),
       _ => widget.phase.base,
     };
     return TweenAnimationBuilder<Color?>(

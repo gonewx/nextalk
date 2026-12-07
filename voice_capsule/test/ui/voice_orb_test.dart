@@ -370,7 +370,7 @@ void main() {
     });
 
     for (final reduced in [false, true]) {
-      testWidgets('平面圆点也变暗变小 (减少动画: $reduced)', (tester) async {
+      testWidgets('平面圆点变小变浅，灰度下也和卡片、录音、准备中分得开 (减少动画: $reduced)', (tester) async {
         await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: reduced));
         final recording =
             tester.widget<BreathingDot>(find.byType(BreathingDot)).size;
@@ -378,10 +378,17 @@ void main() {
             .pumpWidget(_host(OrbPhase.processing, reduceMotion: reduced));
         await _run(tester, 400);
         final dot = tester.widget<BreathingDot>(find.byType(BreathingDot));
-        expect(dot.color, OrbPhase.processing.base);
         expect(dot.size, closeTo(recording * 0.85, 1e-9));
-        expect(dot.color.computeLuminance(),
-            lessThan(CapsuleColors.accentRed.computeLuminance() / 2));
+        double contrast(Color other) {
+          final a = dot.color.computeLuminance() + 0.05;
+          final b = other.computeLuminance() + 0.05;
+          return a > b ? a / b : b / a;
+        }
+
+        // 卡片底色最亮处
+        expect(contrast(const Color.fromRGBO(54, 57, 63, 1)), greaterThan(3));
+        expect(contrast(CapsuleColors.accentRed), greaterThan(1.7));
+        expect(contrast(CapsuleColors.disabled), greaterThan(1.7));
         expect(dot.animate, !reduced);
         await tester.pumpWidget(const SizedBox());
       });
