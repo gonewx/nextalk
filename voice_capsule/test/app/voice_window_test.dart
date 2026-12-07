@@ -74,7 +74,7 @@ void main() {
   }
 
   Future<void> start(WidgetTester tester, Offset at,
-      {int prewarmFrames = 12}) async {
+      {int? prewarmFrames}) async {
     SharedPreferences.setMockInitialValues({
       WindowConstants.positionXKey: at.dx,
       WindowConstants.positionYKey: at.dy,
@@ -165,8 +165,13 @@ void main() {
         stateController: states, modelManager: _ReadyModelManager()));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     // 启动时在隐藏的窗口里预画圆点和卡片，画完移除
-    for (var i = 0; i < prewarmFrames; i++) {
+    for (var i = 0; i < (prewarmFrames ?? 200); i++) {
       await tester.pump(const Duration(milliseconds: 16));
+      if (prewarmFrames == null &&
+          find.byType(VoicePanel).evaluate().isEmpty &&
+          !tester.binding.hasScheduledFrame) {
+        break;
+      }
     }
     addTearDown(() {
       service.preventAutoHide = false;
@@ -211,6 +216,53 @@ void main() {
     expect(find.byType(VoiceOrb), findsNothing);
     expect(tester.binding.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);
+    await finish(tester);
+  });
+
+  windowTest('预画每帧都擦干净；直接画到窗口的圆点和卡片分条画，每条都画到', (tester) async {
+    await start(tester, middle, prewarmFrames: 0);
+    final window = Offset.zero & dotSize;
+    final drawn = <Rect>{}, cardBands = <Rect>{};
+    final panel = find.byType(VoicePanel);
+    for (var i = 0; i < 200; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (panel.evaluate().isEmpty) break;
+      final erase = tester
+          .widgetList<CustomPaint>(
+              find.ancestor(of: panel, matching: find.byType(CustomPaint)))
+          .firstWhere((paint) => paint.foregroundPainter != null);
+      final canvas = TestRecordingCanvas();
+      erase.foregroundPainter!.paint(canvas, dotSize);
+      final erased = [
+        for (final call in canvas.invocations)
+          if (call.invocation.memberName == #drawRect)
+            call.invocation.positionalArguments.first as Rect
+      ];
+      final covered = erased.fold(
+          Path(),
+          (path, rect) => Path.combine(
+              PathOperation.union, path, Path()..addRect(rect)));
+      for (var y = .5; y < window.height; y++) {
+        expect(covered.contains(Offset(.5, y)), isTrue);
+        expect(covered.contains(Offset(window.width - .5, y)), isTrue);
+      }
+      // 只用一块擦掉整个窗口时，直接画到窗口的内容不会真的画
+      if (erased.contains(window)) continue;
+      final band = tester
+          .widget<ClipRect>(
+              find.ancestor(of: panel, matching: find.byType(ClipRect)).first)
+          .clipper!
+          .getClip(dotSize);
+      drawn.add(band);
+      if (card.evaluate().isNotEmpty) cardBands.add(band);
+    }
+    expect(panel, findsNothing, reason: '预画完移除');
+    expect(drawn, contains(window), reason: '圆点');
+    expect(cardBands, isNot(contains(window)), reason: '一次编译全部会占住绘制线程');
+    for (var y = .5; y < window.height; y++) {
+      expect(cardBands.where((band) => band.contains(Offset(200, y))),
+          hasLength(1));
+    }
     await finish(tester);
   });
 

@@ -85,6 +85,9 @@ class _NextalkAppState extends State<NextalkApp> {
   /// 启动后在隐藏的窗口里预画的内容，提前编译显卡管线并加载中文字体
   CapsuleStateData? _prewarmData;
 
+  /// 预画时窗口里要编译的一条；null 时只编译卡片的图层
+  Rect? _prewarmBand;
+
   bool _settingsOpen = false;
   bool _settingsBusy = false;
   bool _recordingHint = false;
@@ -252,19 +255,41 @@ class _NextalkAppState extends State<NextalkApp> {
   Timer _showCardAfter(Duration delay) =>
       _cardTimer = Timer(delay, () => setState(() => _cardOverdue = true));
 
+  /// 按键出现就让路；设置打开时画不到圆点和卡片
+  bool get _canPrewarm =>
+      mounted && !WindowService.instance.contentVisible.value && !_settingsOpen;
+
   /// 在录音中才做的话，加载字体会卡住界面线程，编译管线会推迟圆点和卡片
   Future<void> _prewarm() async {
     await VoiceOrb.preload();
-    final visible = WindowService.instance.contentVisible;
-    // 先画圆点，再画变成卡片的几帧；按键出现就让路
-    for (var i = 0; i < 8 && mounted && !visible.value; i++) {
-      setState(() => _prewarmData =
-          CapsuleStateData.listening(text: i == 0 ? '' : '语音输入 Nextalk'));
-      await _drawHiddenFrame();
+    const window = WindowConstants.defaultWindowSize;
+    // 先画圆点，再画变成卡片的几帧。一次全部编译要占住绘制线程
+    // 约 0.4 秒，期间按键看不到圆点，所以先只编译图层，再编译直接画到窗口的部分：
+    // 圆点一次，卡片逐条
+    await _prewarmFrames(null, 8);
+    await _prewarmFrames(Offset.zero & window, 1);
+    const bandHeight = 15.0;
+    for (var y = 0.0; y < window.height; y += bandHeight) {
+      if (!_canPrewarm) break;
+      await _prewarmFrames(Rect.fromLTWH(0, y, window.width, bandHeight), 4);
+      // 放开绘制线程，这时按键不用等完所有的条
+      await Future<void>.delayed(const Duration(milliseconds: 60));
     }
     if (!mounted) return;
     setState(() => _prewarmData = null);
-    if (!visible.value) await _drawHiddenFrame();
+    if (!WindowService.instance.contentVisible.value) await _drawHiddenFrame();
+  }
+
+  /// 从圆点开始重新画 [count] 帧，第二帧起是正在展开的卡片
+  Future<void> _prewarmFrames(Rect? band, int count) async {
+    for (var i = 0; i < count && _canPrewarm; i++) {
+      setState(() {
+        _prewarmBand = band;
+        _prewarmData =
+            CapsuleStateData.listening(text: i == 0 ? '' : '语音输入 Nextalk');
+      });
+      await _drawHiddenFrame();
+    }
   }
 
   /// 窗口隐藏时框架不再出帧，强制画一帧并等它完成
@@ -458,9 +483,14 @@ class _NextalkAppState extends State<NextalkApp> {
       if (data == null) return const _BlankFrame();
       // 画完再整块擦掉：此时正好按键，窗口映射出来也是空的。
       // 不能用 Opacity，那样编译的是另一套管线
+      final band = _prewarmBand;
       return CustomPaint(
-        foregroundPainter: const _ErasePainter(),
-        child: VoicePanel(data: data, translateTarget: ''),
+        foregroundPainter: _ErasePainter(keepDrawing: band != null),
+        child: ClipRect(
+          clipper: _BandClipper(band),
+          child: VoicePanel(
+              key: ValueKey(band), data: data, translateTarget: ''),
+        ),
       );
     }
     return LayoutBuilder(
@@ -674,13 +704,37 @@ class _BlankFrame extends StatelessWidget {
       const SizedBox.expand(child: ColoredBox(color: Color(0x01000000)));
 }
 
+class _BandClipper extends CustomClipper<Rect> {
+  const _BandClipper(this.band);
+
+  final Rect? band;
+
+  @override
+  Rect getClip(Size size) => band ?? Offset.zero & size;
+
+  @override
+  bool shouldReclip(_BandClipper oldClipper) => oldClipper.band != band;
+}
+
 class _ErasePainter extends CustomPainter {
-  const _ErasePainter();
+  const _ErasePainter({required this.keepDrawing});
+
+  /// 一次擦掉整个窗口时，Skia 连同之前直接画到窗口的内容一起省掉，不编译它们的管线；
+  /// 分两块擦就会真的画
+  final bool keepDrawing;
 
   @override
-  void paint(Canvas canvas, Size size) =>
-      canvas.drawRect(Offset.zero & size, Paint()..blendMode = BlendMode.clear);
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..blendMode = BlendMode.clear;
+    final whole = Offset.zero & size;
+    if (!keepDrawing) return canvas.drawRect(whole, paint);
+    // 重叠 1 px，缩放后中间不留缝
+    final middle = size.height / 2;
+    canvas.drawRect(Rect.fromLTRB(0, 0, size.width, middle + 1), paint);
+    canvas.drawRect(Rect.fromLTRB(0, middle, size.width, size.height), paint);
+  }
 
   @override
-  bool shouldRepaint(_ErasePainter oldDelegate) => false;
+  bool shouldRepaint(_ErasePainter oldDelegate) =>
+      oldDelegate.keepDrawing != keepDrawing;
 }
