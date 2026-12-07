@@ -12,13 +12,14 @@
 | 2026-11-01 | 2.4 | Backfill the previously undocumented v0.2.14 GNOME extension backend; document the IBus main Panel path released in v0.3.3 and the Fcitx5 → GNOME extension → clipboard injection chain | Codex |
 | 2026-11-14 | 2.5 | Sync v0.4.0: four engines, DeepSeek sessions, unified Settings and version | Codex |
 | 2026-12-07 | 2.6 | Voice window is now a dot plus a card; document microphone timeouts and interruptions, failed commits, consecutive key presses, the startup log and window positions | Claude |
+| 2026-12-07 | 2.7 | Streaming Zipformer is the default engine; updated the model checksum table and documented when the punctuation model is downloaded | Claude |
 
 ## 1. Introduction
 
 **Nextalk** is a high-performance voice input application designed specifically for Linux, using a Hybrid Architecture. It combines a modern **Flutter** frontend (responsible for UI, orchestration, and AI inference) with a native **C++** engine (Fcitx5 plugin) to provide system-level input capabilities.
 
 The system is designed as a **Monorepo**, containing two independent processes communicating via IPC:
-1. **Voice Capsule (Client)**: A standalone Flutter desktop application responsible for UI display, audio capture, model management, and speech recognition (Qwen3-ASR default / SenseVoice / Zipformer / DeepSeek cloud).
+1. **Voice Capsule (Client)**: A standalone Flutter desktop application responsible for UI display, audio capture, model management, and speech recognition (Zipformer default / Qwen3-ASR / SenseVoice / DeepSeek cloud).
 2. **Nextalk Addon (Server)**: A lightweight Fcitx5 plugin responsible for receiving text and injecting it into target applications.
 
 ## 2. High Level Architecture
@@ -35,10 +36,11 @@ graph TD
         Capture -- "Fallback" --> PA[PortAudio]
         Capture -- "FFI (Zero-copy)" --> Pipeline[AudioInferencePipeline]
         Pipeline -- "ASREngine interface" --> Engine{ASR Engine}
-        Engine -- "Default" --> QW[Qwen3-ASR Offline Engine]
+        Engine -- "Default" --> ZF[Zipformer Streaming Engine]
+        Engine -- "Optional" --> QW[Qwen3-ASR Offline Engine]
         Engine -- "Optional" --> DS[DeepSeek Cloud: upload on stop]
         Engine -- "Optional" --> SV[SenseVoice Offline Engine]
-        Engine -- "Optional" --> ZF[Zipformer Streaming Engine]
+        QW -- "Segmentation" --> VAD
         SV -- "Segmentation" --> VAD[silero VAD]
         ZF -- "Endpointing" --> EP[Built-in endpoint rules 1/2/3]
         Engine -- "Text Stream" --> Logic[HotkeyController / Business Logic]
@@ -118,11 +120,11 @@ nextalk/
         │   │   ├── asr_engine.dart          # ASREngine interface
         │   │   ├── asr_engine_factory.dart  # Engine construction by config
         │   │   ├── engine_initializer.dart  # Initialization / model checks
-        │   │   ├── qwen3_asr_engine.dart   # Default local engine
+        │   │   ├── qwen3_asr_engine.dart   # Offline engine (optional, best accuracy)
         │   │   ├── deepseek_asr_engine.dart # Cloud recording session
         │   │   ├── deepseek_asr_client.dart # HTTPS upload and errors
         │   │   ├── sensevoice_engine.dart   # Offline engine (optional)
-        │   │   └── zipformer_engine.dart    # Streaming engine
+        │   │   └── zipformer_engine.dart    # Streaming engine (default)
         │   ├── audio_capture.dart           # Capture facade (Pulse primary / PortAudio fallback)
         │   ├── pulse_audio_capture.dart     # libpulse-simple capture implementation
         │   ├── audio_device_service.dart    # Device enumeration & selection (Story 3-9)
@@ -151,10 +153,10 @@ nextalk/
 | Component | Technology | Version | Selection Rationale |
 | :--- | :--- | :--- | :--- |
 | **Frontend UI** | Flutter (Dart) | 3.x+ | Best true-transparent, borderless rendering on Linux. |
-| **ASR Engine (default)** | Qwen3-ASR 0.6B | — | Local segment recognition with hotwords. |
+| **ASR Engine (default)** | Sherpa-onnx Zipformer (streaming) | Latest | Recognize-while-listening, low latency; int8/standard variants; punctuation is added by a CT-Transformer model. |
+| **ASR Engine (optional)** | Qwen3-ASR 0.6B | — | Local segment recognition, best accuracy, hotwords. |
 | **ASR Engine (cloud)** | DeepSeek | HTTPS | Uploads the recording on stop; requires an API key. |
 | **ASR Engine (optional)** | Sherpa-onnx SenseVoice (offline) | Latest | Whole-segment recognition after VAD segmentation; high accuracy, multilingual, ITN support. |
-| **ASR Engine (optional)** | Sherpa-onnx Zipformer (streaming) | Latest | Recognize-while-listening, low latency; int8/standard variants. |
 | **Endpoint Detection (SenseVoice)** | silero VAD (via sherpa-onnx VAD API) | Latest | Standalone VAD model, segments the offline path. |
 | **Endpoint Detection (Zipformer)** | sherpa-onnx built-in endpoint rules (rule1/2/3) | Latest | The streaming path does not load silero VAD. |
 | **Audio Capture (primary)** | libpulse-simple | Latest | Device names match system settings, auto resampling, PipeWire/PulseAudio integration. |
@@ -304,12 +306,12 @@ The system uses a **layered audio capture strategy** with `AudioCapture` as the 
 
 | Engine | Processing | Output |
 | :--- | :--- | :--- |
-| Qwen3-ASR (default) | Local model, VAD segmentation | Per recognized segment |
+| Zipformer (default) | Streaming model, built-in endpoint rules | During recording |
+| Qwen3-ASR | Local model, VAD segmentation | Per recognized segment |
 | SenseVoice | Local model, silero VAD segmentation | Per recognized segment |
-| Zipformer | Streaming model, built-in endpoint rules | During recording |
 | DeepSeek | Buffer in memory, HTTPS upload on stop | After the complete request |
 
-`DeepSeekAsrEngine` requires no local model. `DeepSeekAsrClient` encodes 16 kHz mono PCM16 WAV. Recording stops at 120 seconds, without live transcription or silence-based submission. Cancellation during recording prevents upload; after sending it is best effort. Errors do not automatically retry or switch to local models. Results use the existing text processing and three-stage injection chain.
+`DeepSeekAsrEngine` requires no local model. `DeepSeekAsrClient` encodes 16 kHz mono PCM16 WAV. Recording stops and is submitted automatically at 120 seconds; there is no live transcription. Cancellation during recording prevents upload; after sending it is best effort. Errors do not automatically retry or switch to local models. Results use the existing text processing and three-stage injection chain.
 
 `DeepSeekSettingsStore` saves the key in the XDG `settings.yaml` with owner-only permissions. A non-empty stored key takes precedence over `DEEPSEEK_API_KEY`. Connection testing uploads one second of generated silence. See the [DeepSeek guide (Chinese)](deepseek-asr.md).
 
@@ -351,20 +353,25 @@ To reduce installation package size, model files use a **"Download-on-Demand"** 
 
 1. **Storage Path**: Follows the XDG Base Directory specification.
    * Path: `$XDG_DATA_HOME/nextalk/models` (default `~/.local/share/nextalk/models`)
-2. **Managed Models (v2.1 update)**:
+2. **Managed Models (v2.7 update)**:
 
 | Model | Purpose | SHA256 Verification |
 | :--- | :--- | :--- |
 | Zipformer (int8 and standard weights in one archive) | Streaming recognition | ✅ Archive has an official checksum, verified on download |
-| SenseVoice | Offline recognition | ⚠️ No official checksum published; skipped |
-| silero_vad.onnx | Endpoint detection (single file, local offline segmentation) | ⚠️ No official checksum published; skipped |
+| Qwen3-ASR 0.6B | Offline recognition | ✅ Archive verified after download |
+| SenseVoice | Offline recognition | ⚠️ No checksum in the code; skipped |
+| silero_vad.onnx | Endpoint detection (single file, shared by Qwen3-ASR and SenseVoice) | ✅ Verified after download |
+| CT-Transformer punctuation model | Adds punctuation to Zipformer text | ✅ Archive verified after download |
+| Polish models (Qwen3.5 GGUF) | Polish and translate | ✅ Verified after download |
 
-The table above records the earlier local models. The current default also includes Qwen3-ASR 0.6B; see the [Qwen3-ASR guide](qwen3-asr.md). DeepSeek needs key configuration, with no local model files.
+The checksums are in the code and also apply to custom download URLs; files placed in the directory by hand are not verified. For downloading and configuring Qwen3-ASR see the [Qwen3-ASR guide](qwen3-asr.md). DeepSeek needs key configuration, with no local model files.
 
-3. **Startup Flow**: App starts → check integrity of required models → if missing, open Models for the user to download or configure an engine; otherwise initialize it. DeepSeek checks key configuration without downloading a model. Downloads show progress and processing stages and support cancellation.
+The punctuation model is not on the download page. When Zipformer is in use and installed, it is downloaded in the background: at startup, after switching to Zipformer, when the download page finishes or detects the model, and when auto punctuation is turned on; until it succeeds, it is tried again after each recording. If the download fails there is just no punctuation; recognition and text submission are unaffected.
+
+3. **Startup Flow**: App starts → check integrity of required models → if missing, open Models for the user to download or configure an engine; otherwise initialize it. For users who never saved an engine, if the default Zipformer is not installed, another installed model is used directly and the window does not open. DeepSeek checks key configuration without downloading a model. Downloads show progress and processing stages and support cancellation.
 4. **Model Source**: GitHub Releases (`k2-fsa/sherpa-onnx`).
-5. **Custom URL**: Per-engine (zipformer/sensevoice) custom download URLs supported via config file (fixed 2026-07-09: the SenseVoice field previously had no effect).
-6. **Known Limitation**: Models without official checksums get only existence/structure checks; supply-chain integrity relies on trusting the download source (see §6).
+5. **Custom URL**: Per-engine (zipformer/sensevoice/qwen3_asr) custom download URLs supported via config file (fixed 2026-07-09: the SenseVoice field previously had no effect).
+6. **Known Limitation**: Models without a checksum (SenseVoice) get only existence/structure checks; supply-chain integrity relies on trusting the download source (see §6).
 
 ### 4.5 Settings Service
 
@@ -380,8 +387,8 @@ The settings service provides engine/model selection and advanced configuration 
 ```yaml
 # ~/.config/nextalk/settings.yaml
 model:
-  # ASR engine type: qwen3_asr | sensevoice | zipformer | deepseek
-  engine: qwen3_asr
+  # ASR engine type: zipformer | sensevoice | qwen3_asr | deepseek
+  engine: zipformer
 
   deepseek:
     api_key: ""
@@ -489,7 +496,7 @@ bundle/
 * **/tmp Fallback Risk (documented in v2.1)**: When `XDG_RUNTIME_DIR` is unset, the plugin falls back to `/tmp/nextalk-fcitx5.sock` — a predictable path in a world-writable directory, exposed to squatting/symlink attacks (`chmod 600` cannot prevent path squatting). Mitigation: normal desktop sessions always set `XDG_RUNTIME_DIR`; the fallback exists only for abnormal environments. Refusing to start could replace the fallback in the future.
 * **Message Limit**: 1MB per-message cap prevents memory amplification via malformed length prefixes.
 * **Network Permissions**: The Flutter client needs network access only for model downloads.
-* **Download Verification**: Models with official SHA256 checksums (Zipformer int8) are verified after download; models without official checksums skip verification (known limitation, see §4.4).
+* **Download Verification**: Every model except SenseVoice must pass SHA256 verification after download; SenseVoice has no checksum and skips it (known limitation, see §4.4).
 * **Audio Failure**: If the capture stream cannot open (e.g., device exclusive/missing), the UI shows a visual state indication, and the device can be re-selected in the settings window. For failures during recording see §4.2.1.
 * **Logs**: `~/.local/share/nextalk/logs/diagnostic.log` gets one line before each startup stage, so if startup hangs, the last line shows where. Only the main instance writes it; processes that forward commands such as `--toggle` do not. The app and the Fcitx5 plugin log only text lengths, never recognized, polished or translated text. Plugin changes take effect only after Fcitx5 restarts: installing the DEB, RPM or Arch package restarts it automatically; if that fails, or the plugin is installed by hand, it must be restarted manually.
 * **Init Wizard (Story 3-7)**: First run guides model download, Fcitx5 plugin detection, and hotkey setup; fatal errors raise a dialog with recovery guidance, and failed submissions preserve recognized text for copy/retry.

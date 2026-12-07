@@ -8,7 +8,7 @@
 *   **打造 Linux 标杆级语音输入体验**：填补 Linux 桌面端缺乏高质量、现代化语音输入工具的空白。
 *   **实现“极致透明”的视觉效果**：利用 Flutter 渲染特性，提供无边框、无背景伪影、带呼吸灯动画的现代化悬浮窗 UI。
 *   **保障隐私与高性能**：集成 Sherpa-onnx 离线模型，确保语音数据不出本地；文本上屏链路延迟 < 20ms，流式识别实时率 RTF < 1。
-*   **实现“即说即打”的流畅交互**：通过 VAD（端点检测）实现自动断句和文本上屏。
+*   **实现“即说即打”的流畅交互**：通过 VAD（端点检测）自动断句，再按一次快捷键或松开说话键后文本上屏。
 *   **无缝集成 Fcitx5**：通过轻量级 C++ 插件和 Unix Domain Socket，实现与输入法框架的稳定通信；Fcitx5 不可用时依次尝试 GNOME 扩展（IBus Panel / inputMethod）和剪贴板。
 
 ### 背景 (Background Context)
@@ -22,6 +22,7 @@ Linux 用户缺乏美观且实用的语音输入工具。本项目 **Nextalk** �
 | 2026-07-09 | 1.2 | 与 v0.2.8 代码库对齐：双引擎 ASR（SenseVoice 默认）、silero VAD、libpulse-simple 音频栈、新增模型管理/错误处理/i18n/设备选择/打包需求（FR8–FR12）、NFR1/NFR2 修正、Epic 清单同步至 epics.md | PM (John) |
 | 2026-07-09 | 1.3 | FR6 全局快捷键补充第四代 Portal 方案（Story 3-10）：XDG Desktop Portal `GlobalShortcuts` 应用内自动注册 + 系统快捷键静默降级（渐进增强，回退命令统一为 `nextalk-toggle`） | PM (John) |
 | 2026-11-01 | 1.4 | FR7 更新为三级注入链：Fcitx5 → GNOME 扩展（IBus Panel / inputMethod）→ 剪贴板；Panel 路径随 v0.3.3 发布 | Codex |
+| 2026-12-07 | 1.5 | FR2、FR3、FR8 与代码对齐：四引擎，流式 Zipformer 为默认；停顿只分段，不自动上屏 | Claude |
 
 ## 2. 需求 (Requirements)
 
@@ -31,15 +32,18 @@ Linux 用户缺乏美观且实用的语音输入工具。本项目 **Nextalk** �
     *   应用启动后默认隐藏，托盘显示图标。
     *   激活时显示无边框、真透明胶囊窗口。
     *   **实时反馈**：识别文本在预览区实时显示（流式引擎逐字出现；离线引擎按 VAD 分段出现）。
-*   **FR2 [核心]: 语音识别 (ASR) — 双引擎架构** *(v1.2 更新，Story 2-7)*
-    *   **SenseVoice 离线引擎（默认）**：VAD 分段后整段识别，精度高，多语言，支持 ITN（逆文本正则化）。
-    *   **Zipformer 流式引擎（可选）**：`sherpa-onnx-streaming-zipformer-bilingual-zh-en`，边听边识别，低延迟；提供 `int8`（快）/`standard`（准）两个版本。
+*   **FR2 [核心]: 语音识别 (ASR) — 多引擎架构** *(v1.5 更新，Story 2-7)*
+    *   **Zipformer 流式引擎（默认推荐）**：`sherpa-onnx-streaming-zipformer-bilingual-zh-en`，边听边识别，低延迟；提供 `int8`（快）/`standard`（准）两个版本；用标点模型自动补标点。
+    *   **Qwen3-ASR 离线引擎（可选）**：VAD 分段后整段识别，精度最高，支持方言和热词，适合更看重准确率的用户。
+    *   **SenseVoice 离线引擎（可选）**：VAD 分段后整段识别，精度高，多语言，支持 ITN（逆文本正则化）。
+    *   **DeepSeek 云端引擎（可选）**：停止录音后上传识别，需要 API Key。
+    *   升级不改变用户已保存的引擎。
     *   引擎与模型版本可通过托盘菜单**热切换**，无需重启应用。
     *   **音频采集**：16k 单声道；主路径 `libpulse-simple`（设备名与系统设置一致，自动重采样，适配 PipeWire/PulseAudio），回退路径 PortAudio（非 PulseAudio 系统）。
-*   **FR3 [核心]: 智能端点检测** *(v1.2 更新)*
-    *   **SenseVoice 路径（默认）**：使用独立的 **silero VAD 模型**（`silero_vad.onnx`，经 sherpa-onnx VAD API 加载）做语音分段，分段识别依赖 VAD 输出的语音段。
-    *   **Zipformer 路径**：使用 sherpa-onnx 内置端点规则（rule1/2/3），不加载 silero VAD。
-    *   两条路径行为一致：检测到静音停顿后，自动提交预览区文本。
+*   **FR3 [核心]: 智能端点检测** *(v1.5 更新)*
+    *   **Qwen3-ASR 和 SenseVoice 路径**：使用独立的 **silero VAD 模型**（`silero_vad.onnx`，经 sherpa-onnx VAD API 加载）做语音分段，分段识别依赖 VAD 输出的语音段。
+    *   **Zipformer 路径（默认）**：使用 sherpa-onnx 内置端点规则（rule1/2/3），不加载 silero VAD。
+    *   两条路径行为一致：静音停顿只用来分段，不结束录音，也不提交文本；再按一次快捷键或松开说话键时才提交。DeepSeek 不做端点检测，录满 120 秒自动停止并提交。
 *   **FR4 [集成]: 文本上屏**
     *   客户端通过 Unix Domain Socket 连接 `$XDG_RUNTIME_DIR/nextalk-fcitx5.sock`。
     *   协议：`[4字节长度 (LE)] + [UTF-8 文本]`。
@@ -62,7 +66,7 @@ Linux 用户缺乏美观且实用的语音输入工具。本项目 **Nextalk** �
     *   UI 显示提示："已复制到剪贴板，请粘贴"，2 秒后自动隐藏窗口。
 *   **FR8 [核心]: 模型管理** *(v1.2 新增)*
     *   模型采用**首次运行下载**策略，存储于 `$XDG_DATA_HOME/nextalk/models`（默认 `~/.local/share/nextalk/models`）。
-    *   管理三类模型：Zipformer（int8/standard）、SenseVoice、silero VAD。
+    *   管理的模型：Zipformer（int8/standard）、Qwen3-ASR、SenseVoice、silero VAD、标点模型、润色模型。
     *   默认下载源为 GitHub Releases（k2-fsa/sherpa-onnx），支持通过配置文件自定义下载 URL。
     *   下载需展示进度、支持取消；下载完成后校验完整性，损坏文件不得进入加载流程。
 *   **FR9 [系统]: 初始化向导与错误处理** *(v1.2 新增，Story 3-7)*

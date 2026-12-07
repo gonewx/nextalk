@@ -12,12 +12,12 @@ Convert speech to text in real-time, input to any application via the Fcitx5 inp
 
 ## Features
 
-- **Offline Recognition** - Three ASR engines based on Sherpa-onnx: Qwen3-ASR 0.6B offline engine (default, recommended — best accuracy, multilingual plus Chinese dialects, hotwords), SenseVoice offline engine (lightweight, auto punctuation) and Zipformer streaming engine (real-time, character by character); data never leaves your device
+- **Offline Recognition** - Three ASR engines based on Sherpa-onnx: Zipformer streaming engine (default, recommended — real-time, character by character, punctuation added automatically), Qwen3-ASR 0.6B offline engine (best accuracy, multilingual plus Chinese dialects, hotwords) and SenseVoice offline engine (auto punctuation); data never leaves your device
 - **Low Latency** - Zipformer streaming engine transcribes as you speak; offline engines output text right after each utterance; text commit path latency < 20ms
 - **Transparent Floating Window** - Just a 3D dot that moves with your voice until there is text, then it opens into a card; minimal workflow disruption
 - **Native Wayland Support** - System shortcuts and text submission both support Wayland
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
-- **Engine & Model Options** - Open Models from the tray to hot-switch Qwen3-ASR / SenseVoice / Zipformer / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
+- **Engine & Model Options** - Open Models from the tray to hot-switch Zipformer / Qwen3-ASR / SenseVoice / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
 
 Current release: [v0.6.0](https://github.com/gonewx/nextalk/releases/tag/v0.6.0) · [Release notes (Chinese)](CHANGELOG.md)
 
@@ -112,14 +112,14 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 1. **Launch App** - Start Nextalk from app menu, or run `nextalk`
 2. **Press Hotkey** - The dot appears and recording starts. Gray means the microphone is still warming up; speak once it turns red with one clear wave
-3. **Speak** - The dot opens into a card with the recognized text, at most three lines; longer text shows the latest three (Qwen3-ASR/SenseVoice output ~1–2s after each pause; Zipformer shows text in real time)
+3. **Speak** - The dot opens into a card with the recognized text, at most three lines; longer text shows the latest three (Zipformer shows text in real time; Qwen3-ASR/SenseVoice output ~1–2s after each pause)
 4. **Press Hotkey Again** - Stop recording, text auto-inputs to current app
-5. **Or Wait for Auto-submit (local engines)** - Text submits after a pause. DeepSeek uploads and transcribes only after recording stops; it has no live transcript and stops automatically at 120 seconds.
+5. **Pause If You Like** - A pause only splits the speech into segments; it neither ends the recording nor types the text. With push-to-talk (`nextalk --show` / `nextalk --hide`), text is typed when you release the talk key. DeepSeek uploads and transcribes only after recording stops; it has no live transcript, and at 120 seconds it stops automatically and types the text
 6. **Press Esc to Cancel** - While recording, Esc discards the input and nothing is typed (captured by the Fcitx5 addon or GNOME extension; Esc behaves normally otherwise)
 
 > **Auto-correction**: Before committing, Nextalk fixes all-caps English, filler words (um, uh, 嗯, 呃), repeated words and half-width punctuation in Chinese text. Tune it under `text:` in `~/.config/nextalk/settings.yaml`, and add your own fixes via `replacements` (e.g. `"get hub": "GitHub"`).
 
-> **First Run**: The app opens Models, where you can choose to download a local speech recognition model (default Qwen3-ASR ~840MB, needs 1.8GB+ free space; SenseVoice/Zipformer ~200MB). Extraction requires system `tar` and `bzip2`. Alternatively, configure DeepSeek without downloading a local model.
+> **First Run**: The app opens Models, where you can choose to download a local speech recognition model. The recommended Zipformer is ~490MB and needs 1.1GB+ free space during installation; a ~62 MiB punctuation model is then downloaded in the background, and recognition works even if that download fails. If accuracy matters more to you, or you need dialects or hotwords, choose Qwen3-ASR (~840MB, needs 1.8GB+ free space; extraction requires system `tar` and `bzip2`). Alternatively, configure DeepSeek without downloading a local model. Upgrading does not change the engine you already chose.
 
 ### Polish & Translate
 
@@ -185,7 +185,7 @@ While Settings is open, the recording hotkey shows a notice. Close Settings, cli
 | **Display Server** | X11 or Wayland |
 | **Audio System** | PulseAudio or PipeWire (`pipewire-pulse`) |
 | **Input Method** | Fcitx5 |
-| **Disk Space** | Default Qwen3-ASR model ~840MB; 1.8GB+ free space needed during first-time extraction; SenseVoice/Zipformer ~200MB |
+| **Disk Space** | Default Zipformer model: ~490MB download, 1.1GB+ free space during installation, ~610MB afterwards including the punctuation model; Qwen3-ASR is a ~840MB download and SenseVoice ~1GB, needing 1.8GB+ and 2GB+ during installation |
 | **CPU** | x86_64; Qwen3-ASR is a 0.6B-parameter model, a faster CPU means faster output |
 
 ## Configuration
@@ -196,9 +196,9 @@ Open Models from the tray. Only ready engines can be selected; use the button be
 
 | Engine | Description |
 |--------|-------------|
-| `qwen3_asr` (default, recommended) | Qwen3-ASR 0.6B offline engine: recognizes per VAD segment, best accuracy, multilingual plus Chinese dialects, hotwords; text appears ~1–2s after each utterance |
-| `sensevoice` | Offline engine: recognizes per VAD segment, small and fast, auto punctuation, multilingual (zh/en/ja/ko/yue) |
-| `zipformer` | Streaming engine: recognize-while-listening, text appears character by character |
+| `zipformer` (default, recommended) | Streaming engine: recognize-while-listening, text appears character by character, punctuation added automatically, Chinese and English |
+| `qwen3_asr` | Qwen3-ASR 0.6B offline engine: recognizes per VAD segment, best accuracy, multilingual plus Chinese dialects, hotwords; text appears ~1–2s after each utterance. Choose it if accuracy matters more to you than speed |
+| `sensevoice` | Offline engine: recognizes per VAD segment, fast, auto punctuation, multilingual (zh/en/ja/ko/yue) |
 | `deepseek` | Cloud engine: requires an API key and network; uploads after recording stops, with no local model download |
 
 Zipformer variants: `int8` (faster, smaller memory) / `standard` (higher accuracy).
@@ -213,8 +213,8 @@ Advanced configuration: `~/.config/nextalk/settings.yaml`
 
 ```yaml
 model:
-  # ASR engine: qwen3_asr | sensevoice | zipformer | deepseek
-  engine: qwen3_asr
+  # ASR engine: zipformer | sensevoice | qwen3_asr | deepseek
+  engine: zipformer
 
   deepseek:
     api_key: ""         # Optional; empty uses DEEPSEEK_API_KEY
@@ -335,7 +335,7 @@ sudo rpm -e nextalk
 sudo pacman -R nextalk
 ```
 
-User data (including downloaded models, ~840MB for Qwen3-ASR) is preserved at `~/.local/share/nextalk/`, delete manually for complete cleanup.
+User data (including downloaded models, ~530MB for Zipformer, ~940MB for Qwen3-ASR) is preserved at `~/.local/share/nextalk/`, delete manually for complete cleanup.
 
 ## Project Structure
 
@@ -482,8 +482,8 @@ Contributions, bug reports, and suggestions are welcome!
 ## Acknowledgments
 
 - [Sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) - High-performance offline speech recognition engine
-- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) - Default speech recognition model
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) - Lightweight offline speech recognition model
+- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) - High-accuracy offline speech recognition model
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) - Multilingual offline speech recognition model
 - [Fcitx5](https://github.com/fcitx/fcitx5) - Modern input method framework
 - [Flutter](https://flutter.dev) - Cross-platform UI framework
 

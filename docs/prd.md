@@ -8,7 +8,7 @@
 * **Build a benchmark voice input experience for Linux**: Fill the gap of lacking high-quality, modern voice input tools on Linux desktop.
 * **Achieve "ultimate transparency" visual effect**: Utilize Flutter rendering capabilities to provide borderless, background-artifact-free, breathing-animation modern floating window UI.
 * **Ensure privacy and high performance**: Integrate Sherpa-onnx offline models, ensuring voice data never leaves the local machine; text commit path latency < 20ms, streaming recognition real-time factor (RTF) < 1.
-* **Enable "speak-to-type" fluid interaction**: Implement VAD (endpoint detection) for automatic sentence breaks and text submission.
+* **Enable "speak-to-type" fluid interaction**: Use VAD (endpoint detection) for automatic sentence breaks; text is submitted when the hotkey is pressed again or the talk key is released.
 * **Seamless Fcitx5 integration**: Stable communication with input method framework via lightweight C++ plugin and Unix Domain Socket; when Fcitx5 is unavailable, try the GNOME extension (IBus Panel / inputMethod), then clipboard.
 
 ### Background Context
@@ -22,6 +22,7 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
 | 2026-07-09 | 1.2 | Aligned with v0.2.8 codebase: dual-engine ASR (SenseVoice default), silero VAD, libpulse-simple audio stack, new model management / error handling / i18n / device selection / packaging requirements (FR8–FR12), NFR1/NFR2 corrections, Epic list synced to epics.md | PM (John) |
 | 2026-07-09 | 1.3 | FR6 Global Hotkey adds the 4th-generation Portal scheme (Story 3-10): XDG Desktop Portal `GlobalShortcuts` in-app auto-registration + silent fallback to system shortcuts (progressive enhancement, fallback command unified to `nextalk-toggle`) | PM (John) |
 | 2026-11-01 | 1.4 | FR7 now describes tiered injection: Fcitx5 → GNOME extension (IBus Panel / inputMethod) → clipboard; Panel path released in v0.3.3 | Codex |
+| 2026-12-07 | 1.5 | FR2, FR3 and FR8 aligned with the code: four engines, streaming Zipformer as the default; a pause only splits segments and does not submit text | Claude |
 
 ## 2. Requirements
 
@@ -31,15 +32,18 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
     * App hidden by default after launch, tray icon displayed.
     * When activated, shows borderless, true-transparent capsule window.
     * **Real-time Feedback**: Recognized text appears in preview area in real time (character by character with the streaming engine; per VAD segment with the offline engine).
-* **FR2 [Core]: Speech Recognition (ASR) — Dual-Engine Architecture** *(v1.2 update, Story 2-7)*
-    * **SenseVoice offline engine (default)**: Recognizes whole segments after VAD segmentation; high accuracy, multilingual, supports ITN (inverse text normalization).
-    * **Zipformer streaming engine (optional)**: `sherpa-onnx-streaming-zipformer-bilingual-zh-en`, recognize-while-listening, low latency; available in `int8` (fast) / `standard` (accurate) variants.
+* **FR2 [Core]: Speech Recognition (ASR) — Multi-Engine Architecture** *(v1.5 update, Story 2-7)*
+    * **Zipformer streaming engine (default, recommended)**: `sherpa-onnx-streaming-zipformer-bilingual-zh-en`, recognize-while-listening, low latency; available in `int8` (fast) / `standard` (accurate) variants; a punctuation model adds punctuation automatically.
+    * **Qwen3-ASR offline engine (optional)**: Recognizes whole segments after VAD segmentation; best accuracy, dialects and hotwords, for users who value accuracy most.
+    * **SenseVoice offline engine (optional)**: Recognizes whole segments after VAD segmentation; high accuracy, multilingual, supports ITN (inverse text normalization).
+    * **DeepSeek cloud engine (optional)**: Uploads the audio after recording stops; requires an API key.
+    * Upgrading does not change the engine a user has saved.
     * Engine and model variant are **hot-switchable** via tray menu, no app restart required.
     * **Audio Capture**: 16k mono; primary path `libpulse-simple` (device names match system settings, automatic resampling, PipeWire/PulseAudio integration), fallback path PortAudio (non-PulseAudio systems).
-* **FR3 [Core]: Intelligent Endpoint Detection** *(v1.2 update)*
-    * **SenseVoice path (default)**: Uses a standalone **silero VAD model** (`silero_vad.onnx`, loaded via sherpa-onnx VAD API) for speech segmentation; segmented recognition depends on VAD speech segments.
-    * **Zipformer path**: Uses sherpa-onnx built-in endpoint rules (rule1/2/3); silero VAD is not loaded.
-    * Both paths behave consistently: preview text is auto-submitted when a silence pause is detected.
+* **FR3 [Core]: Intelligent Endpoint Detection** *(v1.5 update)*
+    * **Qwen3-ASR and SenseVoice path**: Uses a standalone **silero VAD model** (`silero_vad.onnx`, loaded via sherpa-onnx VAD API) for speech segmentation; segmented recognition depends on VAD speech segments.
+    * **Zipformer path (default)**: Uses sherpa-onnx built-in endpoint rules (rule1/2/3); silero VAD is not loaded.
+    * Both paths behave consistently: a silence pause only splits segments; it neither ends the recording nor submits text. Text is submitted when the hotkey is pressed again or the talk key is released. DeepSeek has no endpoint detection; it stops and submits automatically at 120 seconds.
 * **FR4 [Integration]: Text Submission**
     * Client connects to `$XDG_RUNTIME_DIR/nextalk-fcitx5.sock` via Unix Domain Socket.
     * Protocol: `[4-byte length (LE)] + [UTF-8 text]`.
@@ -62,7 +66,7 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
     * UI shows prompt: "Copied to clipboard, please paste"; window auto-hides after 2 seconds.
 * **FR8 [Core]: Model Management** *(v1.2 New)*
     * Models use a **download-on-first-run** strategy, stored at `$XDG_DATA_HOME/nextalk/models` (default `~/.local/share/nextalk/models`).
-    * Manages three model classes: Zipformer (int8/standard), SenseVoice, and silero VAD.
+    * Managed models: Zipformer (int8/standard), Qwen3-ASR, SenseVoice, silero VAD, the punctuation model and the polish models.
     * Default download source is GitHub Releases (k2-fsa/sherpa-onnx); custom download URL supported via config file.
     * Downloads must show progress and support cancellation; integrity is verified after download — corrupted files must not enter the loading flow.
 * **FR9 [System]: Init Wizard and Error Handling** *(v1.2 New, Story 3-7)*

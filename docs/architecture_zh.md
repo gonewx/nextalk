@@ -12,13 +12,14 @@
 | 2026-11-01 | 2.4 | 补记 v0.2.14 GNOME 扩展后端；记录 v0.3.3 已发布的 IBus 主 Panel 路径及 Fcitx5 → GNOME 扩展 → 剪贴板三级注入链 | Codex |
 | 2026-11-14 | 2.5 | 同步 v0.4.0：四引擎、DeepSeek 云端会话、统一设置窗口与版本号 | Codex |
 | 2026-12-07 | 2.6 | 语音窗口改为圆点加卡片；补充麦克风超时与中断、上屏失败、连续按键、启动日志和窗口位置的行为 | Claude |
+| 2026-12-07 | 2.7 | 默认引擎改为流式 Zipformer；更新模型校验表，补充标点模型的下载时机 | Claude |
 
 ## 1. 简介 (Introduction)
 
 **Nextalk** 是一款专为 Linux 设计的高性能语音输入应用，采用混合架构 (Hybrid Architecture)。它结合了现代化的 **Flutter** 前端（负责 UI、流程编排和 AI 推理）与原生的 **C++** 引擎（Fcitx5 插件）来提供系统级输入能力。
 
 系统设计为 **Monorepo (单体仓库)**，包含两个通过 IPC 通信的独立进程：
-1.  **Voice Capsule (客户端)**: 一个独立的 Flutter 桌面应用，负责 UI 显示、音频采集、模型管理和语音识别（Qwen3-ASR 默认 / SenseVoice / Zipformer / DeepSeek 云端）。
+1.  **Voice Capsule (客户端)**: 一个独立的 Flutter 桌面应用，负责 UI 显示、音频采集、模型管理和语音识别（Zipformer 默认 / Qwen3-ASR / SenseVoice / DeepSeek 云端）。
 2.  **Nextalk Addon (服务端)**: 一个轻量级的 Fcitx5 插件，负责接收文本并注入到目标应用程序。
 
 ## 2. 高层架构 (High Level Architecture)
@@ -35,10 +36,11 @@ graph TD
         Capture -- "回退" --> PA[PortAudio]
         Capture -- "FFI (零拷贝)" --> Pipeline[AudioInferencePipeline]
         Pipeline -- "ASREngine 接口" --> Engine{ASR 引擎}
-        Engine -- "默认" --> QW[Qwen3-ASR 离线引擎]
+        Engine -- "默认" --> ZF[Zipformer 流式引擎]
+        Engine -- "可选" --> QW[Qwen3-ASR 离线引擎]
         Engine -- "可选" --> DS[DeepSeek 云端: 停止后上传]
         Engine -- "可选" --> SV[SenseVoice 离线引擎]
-        Engine -- "可选" --> ZF[Zipformer 流式引擎]
+        QW -- "分段" --> VAD
         SV -- "分段" --> VAD[silero VAD]
         ZF -- "端点判定" --> EP[内置端点规则 rule1/2/3]
         Engine -- "文本流" --> Logic[HotkeyController / 业务逻辑]
@@ -118,11 +120,11 @@ nextalk/
         │   │   ├── asr_engine.dart          # ASREngine 接口
         │   │   ├── asr_engine_factory.dart  # 按配置构造引擎
         │   │   ├── engine_initializer.dart  # 初始化/模型检查
-        │   │   ├── qwen3_asr_engine.dart   # 默认本地引擎
+        │   │   ├── qwen3_asr_engine.dart   # 离线引擎 (可选，精度最高)
         │   │   ├── deepseek_asr_engine.dart # 云端录音会话
         │   │   ├── deepseek_asr_client.dart # HTTPS 上传与错误映射
         │   │   ├── sensevoice_engine.dart   # 离线引擎 (可选)
-        │   │   └── zipformer_engine.dart    # 流式引擎
+        │   │   └── zipformer_engine.dart    # 流式引擎 (默认)
         │   ├── audio_capture.dart           # 采集门面 (Pulse 主/PortAudio 回退)
         │   ├── pulse_audio_capture.dart     # libpulse-simple 采集实现
         │   ├── audio_device_service.dart    # 设备枚举与选择 (Story 3-9)
@@ -151,10 +153,10 @@ nextalk/
 | 组件 | 技术 | 版本 | 选型理由 |
 | :--- | :--- | :--- | :--- |
 | **前端 UI** | Flutter (Dart) | 3.x+ | Linux 上最佳的真透明无边框渲染能力。 |
-| **ASR 引擎 (默认)** | Qwen3-ASR 0.6B | — | 本地分段识别，支持热词。 |
+| **ASR 引擎 (默认)** | Sherpa-onnx Zipformer (流式) | Latest | 边听边识别，低延迟；int8/standard 双版本；标点由 CT-Transformer 模型补上。 |
+| **ASR 引擎 (可选)** | Qwen3-ASR 0.6B | — | 本地分段识别，精度最高，支持热词。 |
 | **ASR 引擎 (云端)** | DeepSeek | HTTPS | 停止后上传完整录音，需要 API Key。 |
 | **ASR 引擎 (可选)** | Sherpa-onnx SenseVoice (离线) | Latest | VAD 分段后整段识别，精度高，多语言，支持 ITN。 |
-| **ASR 引擎 (可选)** | Sherpa-onnx Zipformer (流式) | Latest | 边听边识别，低延迟；int8/standard 双版本。 |
 | **端点检测 (SenseVoice)** | silero VAD (经 sherpa-onnx VAD API) | Latest | 独立 VAD 模型，负责离线路径分段。 |
 | **端点检测 (Zipformer)** | sherpa-onnx 内置端点规则 (rule1/2/3) | Latest | 流式路径不加载 silero VAD。 |
 | **音频采集 (主)** | libpulse-simple | Latest | 设备名与系统设置一致、自动重采样、适配 PipeWire/PulseAudio。 |
@@ -304,12 +306,12 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 
 | 引擎 | 处理路径 | 输出时机 |
 | :--- | :--- | :--- |
-| Qwen3-ASR（默认） | 本地模型、VAD 分段 | 每段识别后输出 |
+| Zipformer（默认） | 流式识别、内置端点规则 | 录音中逐字输出 |
+| Qwen3-ASR | 本地模型、VAD 分段 | 每段识别后输出 |
 | SenseVoice | 本地模型、silero VAD 分段 | 每段识别后输出 |
-| Zipformer | 流式识别、内置端点规则 | 录音中逐字输出 |
 | DeepSeek | 内存缓冲录音，停止后通过 HTTPS 上传 | 整段请求完成后输出 |
 
-`DeepSeekAsrEngine` 不加载本地模型；`DeepSeekAsrClient` 将音频编码为 16 kHz 单声道 PCM16 WAV。录音最长 120 秒，不进行实时转写或静音自动提交。录音中取消不会上传；请求发送后尽力取消，服务错误不自动重试或回退本地模型。结果仍经过原有文本处理与三级注入链。
+`DeepSeekAsrEngine` 不加载本地模型；`DeepSeekAsrClient` 将音频编码为 16 kHz 单声道 PCM16 WAV。录音最长 120 秒，到时自动停止并提交，不进行实时转写。录音中取消不会上传；请求发送后尽力取消，服务错误不自动重试或回退本地模型。结果仍经过原有文本处理与三级注入链。
 
 `DeepSeekSettingsStore` 将密钥存入 XDG 配置目录的 `settings.yaml`，限制文件为当前用户读写；非空文件密钥优先于 `DEEPSEEK_API_KEY`。连接测试上传程序生成的 1 秒静音。操作说明见 [DeepSeek 云端识别](deepseek-asr.md)。
 
@@ -351,20 +353,25 @@ typedef AcceptWaveformDart = void Function(Pointer<Void> stream, int sampleRate,
 
 1. **存储路径**: 遵循 XDG Base Directory 规范。
    * 路径: `$XDG_DATA_HOME/nextalk/models`（默认 `~/.local/share/nextalk/models`）
-2. **管理的模型（v2.1 更新）**:
+2. **管理的模型（v2.7 更新）**:
 
 | 模型 | 用途 | SHA256 校验 |
 | :--- | :--- | :--- |
 | Zipformer（int8 与 standard 权重同在一个压缩包） | 流式识别 | ✅ 压缩包有官方校验值，下载即校验 |
-| SenseVoice | 离线识别 | ⚠️ 官方未发布校验值，跳过 |
-| silero_vad.onnx | 端点检测（单文件，本地离线分段路径） | ⚠️ 官方未发布校验值，跳过 |
+| Qwen3-ASR 0.6B | 离线识别 | ✅ 下载后校验压缩包 |
+| SenseVoice | 离线识别 | ⚠️ 代码里没有校验值，跳过 |
+| silero_vad.onnx | 端点检测（单文件，Qwen3-ASR 和 SenseVoice 共用） | ✅ 下载后校验 |
+| CT-Transformer 标点模型 | 给 Zipformer 的文字补标点 | ✅ 下载后校验压缩包 |
+| 润色模型（Qwen3.5 GGUF） | 润色和翻译 | ✅ 下载后校验 |
 
-以上为早期本地模型校验表；当前默认引擎还包含 Qwen3-ASR 0.6B，下载与配置见 [Qwen3-ASR 说明](qwen3-asr.md)。DeepSeek 无本地模型文件，仅需密钥配置。
+校验值写在代码里，使用自定义下载地址时同样校验；手动放入目录的文件不校验。Qwen3-ASR 的下载与配置见 [Qwen3-ASR 说明](qwen3-asr.md)。DeepSeek 无本地模型文件，仅需密钥配置。
 
-3. **启动流程**: 应用启动 → 检查所需模型完整性 → 缺失则打开模型选择窗口，由用户选择下载或配置；齐备则初始化引擎。DeepSeek 仅检查密钥配置，不下载模型。下载支持进度、处理阶段显示与取消。
+标点模型不在下载页里。正在使用 Zipformer 且模型已装好时，在后台下载：启动时、切换到 Zipformer 时、下载页下载完成或检测到模型时、打开自动补标点时；没有成功时，每次录音结束后再试。下载失败只是没有标点，不影响识别和上屏。
+
+3. **启动流程**: 应用启动 → 检查所需模型完整性 → 缺失则打开模型选择窗口，由用户选择下载或配置；齐备则初始化引擎。没有保存过引擎的用户，默认的 Zipformer 没有安装时，直接使用已安装的其他模型，不打开窗口。DeepSeek 仅检查密钥配置，不下载模型。下载支持进度、处理阶段显示与取消。
 4. **模型来源**: GitHub Releases（`k2-fsa/sherpa-onnx`）。
-5. **自定义 URL**: 支持经配置文件按引擎（zipformer/sensevoice）分别自定义下载地址（2026-07-09 修复：此前 SenseVoice 字段不生效）。
-6. **已知限制**: 无官方校验值的模型仅做存在性/结构检查，供应链完整性依赖下载源可信（见 §6）。
+5. **自定义 URL**: 支持经配置文件按引擎（zipformer/sensevoice/qwen3_asr）分别自定义下载地址（2026-07-09 修复：此前 SenseVoice 字段不生效）。
+6. **已知限制**: 没有校验值的模型（SenseVoice）仅做存在性/结构检查，供应链完整性依赖下载源可信（见 §6）。
 
 ### 4.5 设置服务
 
@@ -380,8 +387,8 @@ typedef AcceptWaveformDart = void Function(Pointer<Void> stream, int sampleRate,
 ```yaml
 # ~/.config/nextalk/settings.yaml
 model:
-  # ASR 引擎类型: qwen3_asr | sensevoice | zipformer | deepseek
-  engine: qwen3_asr
+  # ASR 引擎类型: zipformer | sensevoice | qwen3_asr | deepseek
+  engine: zipformer
 
   deepseek:
     api_key: ""
@@ -488,7 +495,7 @@ bundle/
 * **/tmp 回退风险（v2.1 记载）**: `XDG_RUNTIME_DIR` 未设置时插件回退到 `/tmp/nextalk-fcitx5.sock`——世界可写目录下的可预测路径，存在被抢占/符号链接攻击的风险（`chmod 600` 无法防止路径抢占）。缓解：正常桌面会话始终设置 `XDG_RUNTIME_DIR`；该回退仅为异常环境兜底。后续可考虑拒绝启动替代回退。
 * **消息上限**: 单条消息上限 1MB，防止畸形长度前缀导致的内存放大。
 * **网络权限**: Flutter 客户端仅在模型下载时需要网络。
-* **下载校验**: 有官方 SHA256 的模型（Zipformer int8）下载后强制校验；无官方校验值的模型跳过校验（已知限制，见 §4.4）。
+* **下载校验**: 除 SenseVoice 外，所有模型下载后都强制校验 SHA256；SenseVoice 没有校验值，跳过（已知限制，见 §4.4）。
 * **音频故障**: 采集流打开失败（如设备独占/不存在）时，UI 以状态指示可视化告警，并可在设置窗口重新选择设备。录音途中的故障见 §4.2.1。
 * **日志**: `~/.local/share/nextalk/logs/diagnostic.log` 在每个启动阶段开始前写一行，启动停住时最后一行就是停住的地方；只有主实例写，转发 `--toggle` 等命令的进程不写。应用和 Fcitx5 插件的日志只写文字长度，不写识别、润色或翻译的内容。插件的改动要重启 Fcitx5 才生效：安装 DEB、RPM 和 Arch 包时会自动重启，重启没有成功或手动安装插件时要自己重启。
 * **初始化向导（Story 3-7）**: 首次运行引导模型下载、Fcitx5 插件检测与快捷键配置；致命错误弹对话框并给出恢复指引，提交失败保留已识别文本供复制/重试。

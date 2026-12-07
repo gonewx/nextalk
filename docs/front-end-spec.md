@@ -4,6 +4,7 @@
 
 | Date | Version | Description | Author |
 | :--- | :--- | :--- | :--- |
+| 2026-12-07 | 3.2 | Zipformer is recommended by default, a pause does not commit text, the flat dot is light red while processing | Claude |
 | 2026-12-07 | 3.1 | Smaller dot while processing; corrected the wizard, error cards and position memory | Claude |
 | 2026-12-06 | 3.0 | Voice window changed from a capsule to a dot plus a card | Claude |
 | 2025-12-29 | 2.0 | Complete UI/UX spec based on actual implementation | Tech Writer (Paige) |
@@ -187,7 +188,7 @@ Finishing a download or a check does not switch models. While downloading, the u
 #### Phase 1: Mode Selection
 
 - **Layout**: Centered card container.
-- **Title**: The model name, e.g. "Qwen3-ASR 0.6B (离线)".
+- **Title**: The model name, e.g. "Zipformer (Streaming)".
 - **Description**: "Voice model download required".
 - **Buttons**:
   - **Auto Download** (Primary, Red): "📥 Auto Download", with "(Recommended)" in small text below.
@@ -274,18 +275,20 @@ For unrecoverable application errors.
 3. Once the microphone is ready, the dot turns from gray to red with one clear wave, meaning the user can speak. Recording does not wait for the animation.
 4. User speaks → the dot opens into a card and the text appears in real time.
 
-### 4.2 Auto Commit (Fcitx5 Mode)
+### 4.2 Pause & Commit
 
-1. VAD detects silence (configurable threshold).
-2. The dot darkens, the waves stop, and the card keeps the recognized text.
-3. Text sent to Fcitx5 via Unix Domain Socket.
+A pause only splits the speech into segments; it neither ends the recording nor commits text. This is the same for all four engines. Text is committed as follows:
+
+1. User presses the hotkey again, or releases the talk key with push-to-talk (`--show` / `--hide`). DeepSeek stops automatically at 120 seconds, with the same effect.
+2. The dot shrinks, the waves stop, and the card keeps the recognized text.
+3. Text sent to Fcitx5 via Unix Domain Socket, or through the GNOME extension if Fcitx5 is unavailable.
 4. Window **instantly disappears**.
 
-### 4.3 Auto Commit (Clipboard Mode)
+### 4.3 Clipboard Mode
 
 Only when neither Fcitx5 nor the GNOME extension (IBus Panel → Main.inputMethod) can commit the text:
 
-1. VAD detects silence.
+1. User ends the recording as in 4.2.
 2. Text copied to system clipboard.
 3. State changes to **copiedToClipboard** (green dot + hint).
 4. After 2 seconds, window **instantly disappears**.
@@ -324,6 +327,7 @@ Only replaces the 3D dot when the shader is unavailable.
 | Scale Range | `1.0` ↔ `1.1`, sine; still on success, warning and no device |
 | Period | `2000ms` |
 | Glow Effect | Box shadow with radius `8 × scale`, opacity `0.6` |
+| Color | Disabled while warming up, Accent Red while recording, `#FFA3AB` while processing (light red; the dark red of the 3D dot is hard to see without highlights), otherwise the base color from 2.1 |
 | Color Change | `250ms`, `Curves.easeOut` |
 
 ### 5.2 3D Dot (Voice Orb)

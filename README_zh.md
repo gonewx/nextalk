@@ -12,12 +12,12 @@
 
 ## 特性
 
-- **离线识别** - 基于 Sherpa-onnx 三引擎：Qwen3-ASR 0.6B 离线引擎（默认推荐，精度最高、多语言及中文方言、热词）+ SenseVoice 离线引擎（轻量、自动标点）+ Zipformer 流式引擎（边说边出字），数据不出本地
+- **离线识别** - 基于 Sherpa-onnx 三引擎：Zipformer 流式引擎（默认推荐，边说边出字，自动补标点）+ Qwen3-ASR 0.6B 离线引擎（精度最高、多语言及中文方言、热词）+ SenseVoice 离线引擎（自动标点），数据不出本地
 - **低延迟** - Zipformer 流式引擎边说边转录；离线引擎每段说完即出字；文本上屏链路延迟 < 20ms
 - **透明悬浮窗** - 没说话时只有一个随声音起伏的 3D 圆点，出现文字后展开成卡片，不干扰工作流程
 - **Wayland 原生支持** - 系统快捷键和文本提交均支持 Wayland
 - **双语界面** - 中英双语 UI，在统一设置窗口中切换
-- **引擎与模型可选** - 通过托盘“模型选择”热切换 Qwen3-ASR / SenseVoice / Zipformer / DeepSeek 引擎，在设置中选择 Zipformer int8/standard 版本；Qwen3-ASR 支持自定义热词
+- **引擎与模型可选** - 通过托盘“模型选择”热切换 Zipformer / Qwen3-ASR / SenseVoice / DeepSeek 引擎，在设置中选择 Zipformer int8/standard 版本；Qwen3-ASR 支持自定义热词
 
 当前版本：[v0.6.0](https://github.com/gonewx/nextalk/releases/tag/v0.6.0) · [更新说明](CHANGELOG.md)
 
@@ -116,14 +116,14 @@ gnome-extensions enable nextalk@gonewx.com
 
 1. **启动应用** - 从应用菜单启动 Nextalk，或运行 `nextalk`
 2. **按下快捷键** - 圆点出现并开始录音。灰色表示麦克风还在准备，变红并弹出一圈光波后就可以说话
-3. **说话** - 圆点展开成卡片显示识别的文字，最多三行，更长时显示最新的三行（Qwen3-ASR/SenseVoice 每段停顿后约 1–2 秒出字，Zipformer 逐字实时显示）
+3. **说话** - 圆点展开成卡片显示识别的文字，最多三行，更长时显示最新的三行（Zipformer 逐字实时显示，Qwen3-ASR/SenseVoice 每段停顿后约 1–2 秒出字）
 4. **再次按下快捷键** - 停止录音，文字自动输入到当前应用
-5. **或等待自动提交（本地引擎）** - 停顿后自动提交文字；DeepSeek 需停止录音后上传识别，录音中不显示实时转写，最长 120 秒自动停止
+5. **中途可以停顿** - 停顿只用来分段，不会结束录音，也不会上屏；用 `nextalk --show` / `nextalk --hide` 做按住说话时，松开说话键才上屏。DeepSeek 在停止录音后上传识别，录音中不显示实时转写，录满 120 秒自动停止并上屏
 6. **按 Esc 取消** - 录音中按 Esc 放弃本次输入，文字不会上屏（由 Fcitx5 插件或 GNOME 扩展捕获，其余时间 Esc 不受影响）
 
 > **自动纠错**: 上屏前会自动修正全大写英文、口头禅（嗯、呃）、重复词和中文语境下的半角标点。可在 `~/.config/nextalk/settings.yaml` 的 `text:` 节调整开关，并通过 `replacements` 配置自定义纠错词典（如 `"派森": "Python"`）。
 
-> **首次运行**: 应用会打开模型选择窗口，可点击下载本地语音识别模型（默认 Qwen3-ASR 约 840MB，需 1.8GB 以上可用空间；SenseVoice/Zipformer 约 200MB），解压依赖系统 `tar` 与 `bzip2`。也可配置 DeepSeek，无需下载本地模型。
+> **首次运行**: 应用会打开模型选择窗口，可点击下载本地语音识别模型。推荐的 Zipformer 约 490MB，安装期间需 1.1GB 以上可用空间，装好后在后台另外下载约 62 MiB 的标点模型，下载失败不影响识别。更看重准确率、需要方言或热词时，可以选 Qwen3-ASR（约 840MB，需 1.8GB 以上可用空间，解压依赖系统 `tar` 与 `bzip2`）。也可配置 DeepSeek，无需下载本地模型。升级不会改变已经选好的引擎。
 
 ### 润色与翻译
 
@@ -189,7 +189,7 @@ gnome-extensions enable nextalk@gonewx.com
 | **显示服务** | X11 或 Wayland |
 | **音频系统** | PulseAudio 或 PipeWire（`pipewire-pulse`） |
 | **输入法** | Fcitx5 |
-| **磁盘空间** | 默认 Qwen3-ASR 模型约 840MB，首次安装解压期间需 1.8GB 以上可用空间；SenseVoice/Zipformer 约 200MB |
+| **磁盘空间** | 默认 Zipformer 模型下载约 490MB，安装期间需 1.1GB 以上可用空间，装好后连同标点模型约占 610MB；Qwen3-ASR 下载约 840MB，SenseVoice 约 1GB，安装期间分别需 1.8GB、2GB 以上 |
 | **CPU** | x86_64；Qwen3-ASR 为 0.6B 参数模型，CPU 越强出字越快 |
 
 ## 配置
@@ -200,9 +200,9 @@ gnome-extensions enable nextalk@gonewx.com
 
 | 引擎 | 说明 |
 |------|------|
-| `qwen3_asr` (默认推荐) | Qwen3-ASR 0.6B 离线引擎：VAD 分段后整段识别，精度最高，多语言及中文方言，支持热词；每段说完约 1–2 秒出字 |
-| `sensevoice` | 离线引擎：VAD 分段后整段识别，模型小、速度快，自动标点，多语言 (zh/en/ja/ko/yue) |
-| `zipformer` | 流式引擎：边听边识别，文字逐字出现 |
+| `zipformer` (默认推荐) | 流式引擎：边听边识别，文字逐字出现，自动补标点，中英双语 |
+| `qwen3_asr` | Qwen3-ASR 0.6B 离线引擎：VAD 分段后整段识别，精度最高，多语言及中文方言，支持热词；每段说完约 1–2 秒出字。适合更看重准确率、能接受稍慢出字的用户 |
+| `sensevoice` | 离线引擎：VAD 分段后整段识别，速度快，自动标点，多语言 (zh/en/ja/ko/yue) |
 | `deepseek` | 云端引擎：需要 API Key 和网络，停止录音后上传识别，无需本地模型 |
 
 Zipformer 版本：`int8`（速度快、内存小）/ `standard`（精度更高）。
@@ -217,8 +217,8 @@ Zipformer 版本：`int8`（速度快、内存小）/ `standard`（精度更高�
 
 ```yaml
 model:
-  # ASR 引擎: qwen3_asr | sensevoice | zipformer | deepseek
-  engine: qwen3_asr
+  # ASR 引擎: zipformer | sensevoice | qwen3_asr | deepseek
+  engine: zipformer
 
   deepseek:
     api_key: ""         # 可选；留空时读取 DEEPSEEK_API_KEY 环境变量
@@ -339,7 +339,7 @@ sudo rpm -e nextalk
 sudo pacman -R nextalk
 ```
 
-用户数据（含已下载的模型，Qwen3-ASR 约 840MB）保留在 `~/.local/share/nextalk/`，如需完全清理请手动删除。
+用户数据（含已下载的模型，Zipformer 约 530MB，Qwen3-ASR 约 940MB）保留在 `~/.local/share/nextalk/`，如需完全清理请手动删除。
 
 ## 项目结构
 
@@ -486,8 +486,8 @@ pactl list sources    # 系统级调试命令
 ## 致谢
 
 - [Sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) - 高性能离线语音识别引擎
-- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) - 默认语音识别模型
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) - 轻量离线语音识别模型
+- [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) - 高精度离线语音识别模型
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) - 多语言离线语音识别模型
 - [Fcitx5](https://github.com/fcitx/fcitx5) - 现代化输入法框架
 - [Flutter](https://flutter.dev) - 跨平台 UI 框架
 

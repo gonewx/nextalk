@@ -1,6 +1,6 @@
 # Nextalk Flutter 客户端
 
-`voice_capsule` 是 Nextalk 的 Linux 桌面客户端，负责音频采集、语音识别、胶囊窗口、统一设置窗口及文本上屏编排。支持 Qwen3-ASR（默认）、SenseVoice、Zipformer 本地引擎和 DeepSeek 云端引擎。
+`voice_capsule` 是 Nextalk 的 Linux 桌面客户端，负责音频采集、语音识别、胶囊窗口、统一设置窗口及文本上屏编排。支持 Zipformer（默认）、Qwen3-ASR、SenseVoice 本地引擎和 DeepSeek 云端引擎。
 
 从仓库根目录运行：
 
