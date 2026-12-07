@@ -189,17 +189,18 @@ class _VoiceOrbState extends State<VoiceOrb>
     final motion = _motion;
     return SizedBox.square(
       dimension: widget.size,
-      child: motion == null
-          ? Center(child: _buildFlatDot())
-          : RepaintBoundary(
-              child: CustomPaint(
+      // 两种圆点都逐帧重绘，隔开后不牵连旁边的内容
+      child: RepaintBoundary(
+        child: motion == null
+            ? Center(child: _buildFlatDot())
+            : CustomPaint(
                 painter: VoiceOrbPainter(
                   shader: _shader!,
                   motion: motion,
                   pixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1,
                 ),
               ),
-            ),
+      ),
     );
   }
 
@@ -284,7 +285,8 @@ class OrbMotion extends ChangeNotifier {
       _stopMotion();
     } else if (value == OrbPhase.recording) {
       _burstAge = 0;
-    } else if (value == OrbPhase.preparing) {
+    } else if (value != OrbPhase.polishing && value != OrbPhase.translating) {
+      // 就绪光波表示可以说话，准备、完成和出错时不能留着
       _burstAge = _burstSeconds;
     }
     notifyListeners();

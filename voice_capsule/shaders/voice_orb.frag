@@ -92,12 +92,18 @@ vec4 metal(vec2 p, float aa) {
     // xyz 是离表面最近的位置，w 是那里的距离
     vec4 near = vec4(p, h, 9.0);
     float z = h;
-    // 命中或穿出后跳过剩余步数；不用 break，否则 GLES 2 版本会变成它不支持的无限循环
-    for (int i = 0; i < 24; i++) {
+    // 最多 80 步：多数像素约 10 步命中，擦过轮廓的视线收敛慢，步数不够轮廓会缺口。
+    // 命中或穿出后跳过剩余步数，分两层是为了一次跳过 8 步；
+    // 不用 break，否则 GLES 2 版本会变成它不支持的无限循环
+    for (int i = 0; i < 10; i++) {
       if (near.w >= 0.002 && z > -h) {
-        float s = blob(vec3(p, z), cs);
-        near = s < near.w ? vec4(p, z, s) : near;
-        z -= s * 0.75;
+        for (int j = 0; j < 8; j++) {
+          if (near.w >= 0.002 && z > -h) {
+            float s = blob(vec3(p, z), cs);
+            near = s < near.w ? vec4(p, z, s) : near;
+            z -= s * 0.75;
+          }
+        }
       }
     }
     float m = 1.0 - smoothstep(0.002, aa, near.w);

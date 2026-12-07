@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/capsule_colors.dart';
+import 'package:voice_capsule/services/animation_ticker_service.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
 import 'package:voice_capsule/services/voice_level.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
@@ -111,6 +113,37 @@ class _Pixels {
     }
     return max;
   }
+}
+
+/// 与着色器 blob() 相同的距离函数，小于 0 表示在圆点内部
+double _blob(double x, double y, double z, double t, double level) {
+  final c = math.cos(t * 0.5), s = math.sin(t * 0.5);
+  final d = math.sin((x * c - z * s) * 3.1 + t * 1.7) *
+      math.sin(y * 2.7 + t * 1.3) *
+      math.sin((x * s + z * c) * 2.9 - t * 1.1);
+  return math.sqrt(x * x + y * y + z * z) -
+      0.66 -
+      (0.05 + 0.17 * level) * d -
+      0.06 * level;
+}
+
+/// 视线是否穿过圆点内部：沿 z 密集取样，不依赖着色器的步进
+bool _insideOutline(double x, double y, double t, double level) {
+  for (var z = -1.0; z <= 1.0; z += 0.01) {
+    if (_blob(x, y, z, t, level) < -0.002) return true;
+  }
+  return false;
+}
+
+/// 统计被邻居的重绘带着一起重绘的次数
+class _PaintCounter extends CustomPainter {
+  int count = 0;
+
+  @override
+  void paint(Canvas canvas, Size size) => count++;
+
+  @override
+  bool shouldRepaint(_PaintCounter oldDelegate) => false;
 }
 
 void main() {
@@ -227,7 +260,52 @@ void main() {
     });
   });
 
+  group('录音刚开始就结束', () {
+    for (final phase in [
+      OrbPhase.success,
+      OrbPhase.warning,
+      OrbPhase.disabled,
+    ]) {
+      testWidgets('切到 ${phase.name} 时不带就绪光波和弹跳', (tester) async {
+        await loadShader(tester);
+        await tester.pumpWidget(_host(OrbPhase.recording));
+        await _run(tester, 120);
+        expect(_motion(tester).burst, inExclusiveRange(0, 1));
+        expect(_motion(tester).scale, greaterThan(1.01));
+
+        await tester.pumpWidget(_host(phase));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(_motion(tester).burst, 1);
+        expect(_motion(tester).scale, closeTo(1, 1e-6));
+      });
+    }
+  });
+
   group('动画', () {
+    for (final shader in [true, false]) {
+      testWidgets('动画帧不重绘旁边的内容 (着色器: $shader)', (tester) async {
+        // 不启动的话平面圆点大小不变，测不出重绘
+        AnimationTickerService.instance.start();
+        addTearDown(AnimationTickerService.instance.stop);
+        if (shader) await loadShader(tester);
+        final neighbour = _PaintCounter();
+        await tester.pumpWidget(Directionality(
+          textDirection: TextDirection.ltr,
+          child: Row(children: [
+            CustomPaint(painter: neighbour, size: const Size(20, 20)),
+            const VoiceOrb(phase: OrbPhase.recording, size: 75),
+          ]),
+        ));
+        await _run(tester, 400);
+        final before = neighbour.count;
+        final scale = AnimationTickerService.instance.breathingScale;
+        await _run(tester, 300);
+        expect(AnimationTickerService.instance.breathingScale, isNot(scale));
+        expect(neighbour.count, before);
+        AnimationTickerService.instance.stop();
+      });
+    }
+
     testWidgets('改变大小和阶段不重启动画', (tester) async {
       await loadShader(tester);
       await tester.pumpWidget(_host(OrbPhase.recording));
@@ -365,6 +443,54 @@ void main() {
             fail('第 $i 帧像素 ${p ~/ 4} 不是预乘 alpha');
           }
         }
+      }
+    });
+
+    testWidgets('大音量时轮廓没有缺口', (tester) async {
+      await loadShader(tester);
+      const n = 300; // 150 尺寸，2 倍像素
+      for (final (time, level) in [
+        (27.0, 1.0),
+        (27.0, 0.7),
+        (10.8, 1.0),
+        (79.65, 1.0),
+        (99.0, 1.0),
+        (128.25, 1.0),
+      ]) {
+        // 用没有就绪光波的阶段，缩放恰好为 1
+        final motion = OrbMotion(OrbPhase.polishing)
+          ..time = time
+          ..level = level;
+        final program = (await tester.runAsync(
+            () => ui.FragmentProgram.fromAsset('shaders/voice_orb.frag')))!;
+        final shader = program.fragmentShader();
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)..scale(2);
+        VoiceOrbPainter(shader: shader, motion: motion, pixelRatio: 2)
+            .paint(canvas, const Size.square(150));
+        final picture = recorder.endRecording();
+        final pixels = (await tester.runAsync(() async {
+          final image = await picture.toImage(n, n);
+          final data =
+              await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+          image.dispose();
+          return _Pixels(data!.buffer.asUint8List(), n);
+        }))!;
+        picture.dispose();
+        shader.dispose();
+        motion.dispose();
+
+        var missing = 0;
+        for (var y = 0; y < n; y++) {
+          for (var x = 0; x < n; x++) {
+            if (pixels.channel(x, y, 3) >= 191) continue;
+            final px = ((x + 0.5) * 2 / n - 1) * 1.7;
+            final py = (1 - (y + 0.5) * 2 / n) * 1.7;
+            if (px * px + py * py > 1) continue;
+            if (_insideOutline(px, py, time, level)) missing++;
+          }
+        }
+        expect(missing, lessThanOrEqualTo(2), reason: '时间 $time 音量 $level');
       }
     });
 
