@@ -17,6 +17,13 @@ class BackloggedCapture extends MockAudioCapture {
   bool reading = false;
   bool overlapped = false;
   bool failPending = false;
+  bool failStop = false;
+  @override
+  Future<void> stop() async {
+    if (failStop) throw StateError('native');
+    await super.stop();
+  }
+
   @override
   Future<int?> pendingFrames() async {
     if (failPending) throw StateError('native');
@@ -153,5 +160,26 @@ void main() {
         expect(await pipeline.stop(), '包含尾字');
       });
     }
+    test('$type 关麦克风抛异常：识别结果还在，回到空闲', () async {
+      final capture = BackloggedCapture();
+      final pipeline = AudioInferencePipeline(
+          audioCapture: capture,
+          asrEngine: TailEngine()..setEngineType(type),
+          modelManager: MockModelManager());
+      addTearDown(pipeline.dispose);
+      for (final cancel in [false, true]) {
+        capture.failStop = false;
+        expect(await pipeline.start(), PipelineError.none);
+        capture.failStop = true;
+        if (cancel) {
+          await pipeline.cancel();
+        } else {
+          capture.remaining = 11200;
+          expect(await pipeline.stop(), '包含尾字');
+        }
+        expect(pipeline.state, PipelineState.idle);
+      }
+      capture.failStop = false;
+    });
   }
 }

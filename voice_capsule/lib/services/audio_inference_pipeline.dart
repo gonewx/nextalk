@@ -483,20 +483,27 @@ class AudioInferencePipeline {
       return await _finishLocal();
     } finally {
       // 收尾抛异常也要关掉麦克风、回到空闲，否则之后每次录音都启动失败
-      try {
-        await _audioCapture.stop();
-      } finally {
-        // 注意: 不再调用 _asrEngine.reset() —— 会话隔离已由 finalizeUtterance()
-        // 内部的流重建承担。上游 Reset() 不清特征提取器，残留帧会串入下一次发话。
-        _resetVoiceLevel();
-        _markMicReady();
-        _stopRequested = false;
-        _lastEmittedText = '';
-        _loopCompleter = null;
-        _vadTriggeredStop = false; // Story 2-6: 重置标志
-        _recordingStartTime = null; // Story 2-6: 清空录音开始时间
-        _setState(PipelineState.idle);
-      }
+      await _closeMicrophone();
+      // 注意: 不再调用 _asrEngine.reset() —— 会话隔离已由 finalizeUtterance()
+      // 内部的流重建承担。上游 Reset() 不清特征提取器，残留帧会串入下一次发话。
+      _resetVoiceLevel();
+      _markMicReady();
+      _stopRequested = false;
+      _lastEmittedText = '';
+      _loopCompleter = null;
+      _vadTriggeredStop = false; // Story 2-6: 重置标志
+      _recordingStartTime = null; // Story 2-6: 清空录音开始时间
+      _setState(PipelineState.idle);
+    }
+  }
+
+  /// 关麦克风；失败只记录，不能丢掉识别结果或停在半路
+  Future<void> _closeMicrophone() async {
+    try {
+      await _audioCapture.stop();
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Pipeline] ⚠️ 关闭麦克风失败: ${e.runtimeType}');
     }
   }
 
@@ -581,7 +588,7 @@ class AudioInferencePipeline {
     try {
       await _loopCompleter?.future;
       if (!_cloudCancelled) await _drainTailAudio();
-      await _audioCapture.stop();
+      await _closeMicrophone();
       // 上传可能要几秒，圆点不能停在最后的音量
       _resetVoiceLevel();
       if (_cloudCancelled || _isDisposed) return '';
@@ -590,7 +597,7 @@ class AudioInferencePipeline {
     } finally {
       _markMicReady();
       _resetVoiceLevel();
-      await _audioCapture.stop();
+      await _closeMicrophone();
       _asrEngine.reset();
       _stopRequested = false;
       _lastEmittedText = '';
@@ -639,7 +646,7 @@ class AudioInferencePipeline {
       }
     }
 
-    await _audioCapture.stop();
+    await _closeMicrophone();
 
     // VAD 触发的停止已在 _handleEndpoint() 收过尾，不得重复收尾
     if (!_vadTriggeredStop) {
@@ -688,7 +695,7 @@ class AudioInferencePipeline {
           waitedMs += pollIntervalMs;
         }
       }
-      await _audioCapture.stop();
+      await _closeMicrophone();
     }
 
     // 2. 关闭 StreamController
@@ -762,7 +769,7 @@ class AudioInferencePipeline {
     // 已通过 finalizeUtterance() 重建了流，此时 stream 是全新的，无需 reset。
     _markMicReady(); // 循环退出 (含设备丢失/VAD 停止) 时释放等待者
     if (_vadTriggeredStop && _state == PipelineState.running) {
-      await _audioCapture.stop();
+      await _closeMicrophone();
       _stopRequested = false;
       _lastEmittedText = '';
       _vadTriggeredStop = false;
