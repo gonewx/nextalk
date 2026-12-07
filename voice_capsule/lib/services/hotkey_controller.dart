@@ -162,8 +162,11 @@ class HotkeyController {
   /// 这段文字来自中断的录音：上屏失败后留在卡片里，重试成功仍要提示可能不完整
   bool _textIncomplete = false;
 
-  /// 正在复制卡片里的文字，见 [_waitForCopy]
+  /// 正在复制卡片里的文字；关闭或重试提交后不再等它的结果
   Future<void>? _copying;
+
+  /// 在等这次复制结果的按键，完成值是能不能开始录音，见 [_waitForCopy]
+  Completer<bool>? _copyWait;
 
   /// 润色会话的取消令牌：从进入润色到上屏结束一直存在，
   /// 期间 Esc / 任意快捷键只取消润色 (上屏原文)，不丢弃文本、不开始新录音
@@ -235,20 +238,33 @@ class HotkeyController {
 
   /// 复制卡片里的文字时按了键：等结果再开始录音，返回能不能开始
   ///
-  /// 复制失败时文字要留在卡片里，不能被新录音盖掉。期间 Esc、松开说话键或
-  /// 打开设置都会放弃这次开始。
-  Future<bool> _waitForCopy() async {
-    final session = _submissionId;
-    if (_pendingStart == session) return false;
-    _pendingStart = session;
-    await _copying;
-    if (_pendingStart != session) return false;
-    _pendingStart = null;
-    return _lastState.state != CapsuleState.error;
+  /// 复制失败时文字要留在卡片里，不能被新录音盖掉。期间 Esc、松开说话键、打开设置、
+  /// 关闭卡片或重试提交都会立即放弃这次开始，之后的按键不受影响。
+  Future<bool> _waitForCopy() {
+    if (_copyWait != null) return Future.value(false);
+    // 卡片没有焦点，等待期间 Esc 也要能取消
+    CancelKeyService.instance.arm();
+    return (_copyWait = Completer<bool>()).future;
+  }
+
+  void _endCopyWait({required bool start}) {
+    final wait = _copyWait;
+    if (wait == null) return;
+    _copyWait = null;
+    CancelKeyService.instance.disarm();
+    wait.complete(start);
+  }
+
+  /// 不再等正在进行的复制：它的结果作废，等它的按键也放弃
+  void _abandonCopy() {
+    if (_copying != null) _submissionId++;
+    _copying = null;
+    _endCopyWait(start: false);
   }
 
   /// 放弃待开始的录音，正在提交的文字不受影响 (打开设置、退出应用时调用)
   void dropPendingStart() {
+    _endCopyWait(start: false);
     final pending = _pendingStart;
     _pendingStart = null;
     if (pending != null && pending == _committing && pending == _submissionId) {
@@ -361,6 +377,8 @@ class HotkeyController {
         _pipeline?.abandonStop();
         break;
       case HotkeyState.idle:
+        // 正在复制：失败时文字要留在卡片里，成功后提示自己消失
+        if (_copying != null) return;
         if (WindowService.instance.isVisible) {
           await dismissError();
         }
@@ -376,6 +394,7 @@ class HotkeyController {
     // 正在打开设置：现在提交会上屏到设置窗口，关闭后卡片会回来
     if (configurationOpen) return;
 
+    _abandonCopy();
     final submission = ++_submissionId;
     _committing = submission;
     _state = HotkeyState.submitting;
@@ -404,7 +423,10 @@ class HotkeyController {
     try {
       await copying;
     } finally {
-      if (identical(_copying, copying)) _copying = null;
+      if (identical(_copying, copying)) {
+        _copying = null;
+        _endCopyWait(start: _lastState.state != CapsuleState.error);
+      }
     }
   }
 
@@ -416,8 +438,7 @@ class HotkeyController {
     _lastRecognizedText = null;
     // 隐藏完成之前按的切换键要开始新录音，还没返回的复制也不能把卡片带回来
     _lastState = _lastState.copyWith(toggleCommits: false);
-    if (_copying != null) _submissionId++;
-    _copying = null;
+    _abandonCopy();
     await _hideAndBecomeIdle();
   }
 
@@ -441,6 +462,7 @@ class HotkeyController {
   /// Story 3-7: 重试录音 (AC10: 错误状态下的恢复操作)
   /// 保持窗口显示，重新尝试开始录音
   Future<void> retryRecording() async {
+    if (_copying != null && !await _waitForCopy()) return;
     _lastRecognizedText = null;
     _state = HotkeyState.idle;
     // 恢复托盘图标为正常状态
@@ -1415,7 +1437,7 @@ class HotkeyController {
     _isInitialized = false;
     _keyOperation = null;
     _lastState = CapsuleStateData.idle();
-    _copying = null;
+    _abandonCopy();
     _pendingStart = null;
     _talkKeyHeld = false;
     _submitCancelled = false;

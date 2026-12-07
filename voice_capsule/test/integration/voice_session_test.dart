@@ -3090,6 +3090,200 @@ void main() {
       await release(tester);
     });
 
+    /// 采集出错的卡片，点了复制还没返回，又按了一次键
+    Future<String> copyingThenKey(WidgetTester tester, {bool talk = false}) async {
+      final text = await keptCard(tester, '采集出错');
+      recover();
+      clipboardGate = Completer();
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 50);
+      talk ? unawaited(controller.show()) : await press(tester);
+      await run(tester, 50);
+      return text;
+    }
+
+    for (final talk in [false, true]) {
+      final how = talk ? '说话键' : '切换键';
+
+      for (final fails in [true, false]) {
+        sessionTest(
+            '复制时按$how，再点重试提交，上屏前复制${fails ? '失败' : '成功'}：上屏一次，不开始录音',
+            (tester) async {
+          final text = await copyingThenKey(tester, talk: talk);
+          clipboardFails = fails;
+          fcitx.gate = Completer();
+          await tester.tap(find.text('重试提交'));
+          await run(tester, 50);
+          clipboardGate!.complete();
+          await run(tester, 100);
+          fcitx.gate!.complete();
+          await run(tester, 400);
+          expect(fcitx.sent, [text]);
+          expect(mic.starts, 1);
+          expectNotice(incomplete);
+          await press(tester);
+          await run(tester, 300);
+          expect(controller.state, HotkeyState.recording);
+          await release(tester);
+        });
+      }
+
+      for (final fails in [false, true]) {
+        sessionTest(
+            '复制时按$how，按 Esc 再按一次，复制${fails ? '失败：文字留在卡片里' : '成功：开始一次录音'}',
+            (tester) async {
+          final text = await copyingThenKey(tester, talk: talk);
+          clipboardFails = fails;
+          expect(CancelKeyService.instance.isArmed, isTrue);
+          unawaited(controller.cancel());
+          await run(tester, 50);
+          expect(CancelKeyService.instance.isArmed, isFalse);
+          // 防抖之外的第二次按键，仍等同一次复制
+          talk ? unawaited(controller.show()) : await press(tester);
+          await run(tester, 300);
+          expect(mic.starts, 1);
+          clipboardGate!.complete();
+          await run(tester, 300);
+          expect(fcitx.sent, isEmpty);
+          if (fails) {
+            expectCard(find.text('"$text"'));
+            expect(controller.preservedText, text);
+            expect(mic.starts, 1);
+            expect(CancelKeyService.instance.isArmed, isFalse);
+          } else {
+            expect(clipboard, [text]);
+            expect(controller.state, HotkeyState.recording);
+            expect(mic.starts, 2);
+          }
+          await release(tester);
+        });
+      }
+
+      for (final again in [true, false]) {
+        sessionTest(
+            '复制时按$how，再点放弃：${again ? '第二次按键马上录音' : '之后不会自己录音'}',
+            (tester) async {
+          await copyingThenKey(tester, talk: talk);
+          await tester.tap(find.text('放弃'));
+          await run(tester, 100);
+          expectHidden();
+          expect(CancelKeyService.instance.isArmed, isFalse);
+          if (again) {
+            talk ? unawaited(controller.show()) : await press(tester);
+            await run(tester, 300);
+            expect(controller.state, HotkeyState.recording);
+            expect(CancelKeyService.instance.isArmed, isTrue);
+          }
+          clipboardGate!.complete();
+          await run(tester, 2500);
+          expect(mic.starts, again ? 2 : 1);
+          expect(controller.state,
+              again ? HotkeyState.recording : HotkeyState.idle);
+          if (!again) expectHidden();
+          expect(CancelKeyService.instance.isArmed, again);
+          await release(tester);
+        });
+      }
+    }
+
+    sessionTest('复制时只按 Esc，复制失败：文字留在卡片里', (tester) async {
+      final text = await keptCard(tester, '采集出错');
+      clipboardGate = Completer();
+      clipboardFails = true;
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 50);
+      unawaited(controller.cancel());
+      await run(tester, 50);
+      clipboardGate!.complete();
+      await run(tester, 300);
+      expectCard(find.text('"$text"'));
+      expect(controller.preservedText, text);
+      // 有了结果之后 Esc 照常关闭
+      unawaited(controller.cancel());
+      await run(tester, 300);
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('复制时点重试提交，上屏后再按键：不等还没返回的复制', (tester) async {
+      final text = await keptCard(tester, '采集出错');
+      recover();
+      clipboardGate = Completer();
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 50);
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 400);
+      expect(fcitx.sent, [text]);
+      await press(tester);
+      await run(tester, 300);
+      expect(controller.state, HotkeyState.recording);
+      clipboardGate!.complete();
+      await run(tester, 300);
+      expect(controller.state, HotkeyState.recording);
+      await release(tester);
+    });
+
+    sessionTest('复制时按说话键，松开后马上再按：开始一次录音', (tester) async {
+      final text = await copyingThenKey(tester, talk: true);
+      unawaited(controller.hide());
+      unawaited(controller.show());
+      await run(tester, 50);
+      clipboardGate!.complete();
+      await run(tester, 300);
+      expect(clipboard, [text]);
+      expect(controller.state, HotkeyState.recording);
+      expect(mic.starts, 2);
+      await release(tester);
+    });
+
+    for (final fails in [false, true]) {
+      sessionTest('复制时重试录音，复制${fails ? '失败：文字留在卡片里' : '成功：开始录音'}',
+          (tester) async {
+        final text = await keptCard(tester, '采集出错');
+        recover();
+        clipboardGate = Completer();
+        clipboardFails = fails;
+        await tester.tap(find.text('复制文本'));
+        await run(tester, 50);
+        unawaited(controller.retryRecording());
+        await run(tester, 50);
+        expect(controller.preservedText, text);
+        clipboardGate!.complete();
+        await run(tester, 300);
+        if (fails) expectCard(find.text('"$text"'));
+        expect(mic.starts, fails ? 1 : 2);
+        await release(tester);
+      });
+    }
+
+    sessionTest('复制时按键，再点一次复制：只复制一次，按键仍有效', (tester) async {
+      final text = await copyingThenKey(tester);
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 50);
+      clipboardGate!.complete();
+      await run(tester, 300);
+      expect(clipboard, [text]);
+      expect(controller.state, HotkeyState.recording);
+      expect(mic.starts, 2);
+      await release(tester);
+    });
+
+    sessionTest('复制时按键，再打开设置，关闭后按键：照常录音，不会自己开始', (tester) async {
+      await copyingThenKey(tester);
+      controller.configurationOpen = true;
+      await run(tester, 50);
+      clipboardGate!.complete();
+      await run(tester, 300);
+      expect(mic.starts, 1);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      controller.configurationOpen = false;
+      await press(tester);
+      await run(tester, 300);
+      expect(controller.state, HotkeyState.recording);
+      expect(mic.starts, 2);
+      await release(tester);
+    });
+
     for (final toggled in [true, false]) {
       final how = toggled ? '切换键' : '按住说话';
       sessionTest('$how打开失败，点刷新检测重录又中断：说明只在照做有效时出现', (tester) async {
