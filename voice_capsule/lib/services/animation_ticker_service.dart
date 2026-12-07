@@ -5,10 +5,9 @@ import 'package:flutter/scheduler.dart';
 import '../constants/animation_constants.dart';
 
 /// 全局动画 Ticker 服务
-/// 在应用启动时预热，确保呼吸灯动画无延迟显示
 ///
-/// 使用单例模式，所有动画组件共享同一个 ticker，
-/// 即使窗口隐藏，ticker 也持续运行。
+/// 使用单例模式，所有呼吸圆点共享同一个 ticker。只在有圆点显示时运行：
+/// 运行中的 ticker 会让引擎一直出帧，窗口隐藏时不能留着。
 class AnimationTickerService {
   AnimationTickerService._();
   static final AnimationTickerService instance = AnimationTickerService._();
@@ -16,12 +15,10 @@ class AnimationTickerService {
   Ticker? _ticker;
   Duration _elapsed = Duration.zero;
   bool _isRunning = false;
+  int _users = 0;
 
   /// 呼吸动画周期 (毫秒)
   int get _breathingPeriodMs => AnimationConstants.breathingPeriod.inMilliseconds;
-
-  /// 波纹动画周期 (毫秒)
-  int get _ripplePeriodMs => AnimationConstants.rippleDuration.inMilliseconds;
 
   /// 是否正在运行
   bool get isRunning => _isRunning;
@@ -40,16 +37,18 @@ class AnimationTickerService {
         AnimationConstants.breathingAmplitude * normalizedSin;
   }
 
-  /// 获取波纹动画当前值 [0.0, 1.0]，支持多层波纹偏移
-  double rippleValue(int index, int totalCount) {
-    if (!_isRunning) return 0.0;
-    final offset = index / totalCount;
-    final ms = _elapsed.inMilliseconds % _ripplePeriodMs;
-    final baseValue = ms / _ripplePeriodMs;
-    return (baseValue + offset) % 1.0;
+  /// 圆点开始动画时调用，与 [release] 成对
+  void acquire() {
+    _users++;
+    start();
   }
 
-  /// 启动 ticker (在 main.dart 中调用)
+  /// 圆点停止动画时调用，最后一个停止后 ticker 也停止
+  void release() {
+    if (--_users == 0) stop();
+  }
+
+  /// 启动 ticker
   void start() {
     if (_isRunning) return;
 
@@ -62,7 +61,7 @@ class AnimationTickerService {
     _elapsed = elapsed;
   }
 
-  /// 停止 ticker (应用退出时调用)
+  /// 停止 ticker
   void stop() {
     _ticker?.stop();
     _ticker?.dispose();

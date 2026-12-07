@@ -131,6 +131,48 @@ static void nextalk_prepare_capsule(GtkWindow* window) {
   }
 }
 
+static gboolean nextalk_lookup_int(FlValue* map, const char* key, int* out) {
+  FlValue* value = fl_value_lookup_string(map, key);
+  if (value == nullptr || fl_value_get_type(value) != FL_VALUE_TYPE_INT) {
+    return FALSE;
+  }
+  *out = static_cast<int>(fl_value_get_int(value));
+  return TRUE;
+}
+
+static gboolean nextalk_lookup_rect(FlValue* args, cairo_rectangle_int_t* rect) {
+  return args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP &&
+         nextalk_lookup_int(args, "x", &rect->x) &&
+         nextalk_lookup_int(args, "y", &rect->y) &&
+         nextalk_lookup_int(args, "width", &rect->width) &&
+         nextalk_lookup_int(args, "height", &rect->height) &&
+         rect->width > 0 && rect->height > 0;
+}
+
+// 位置和大小放在一个请求里提交，中间不会出现只移动了的窗口。
+static void nextalk_set_bounds(GtkWindow* window,
+                               const cairo_rectangle_int_t* rect) {
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  if (native != nullptr) {
+    gdk_window_move_resize(native, rect->x, rect->y, rect->width, rect->height);
+  }
+  // 让 GTK 记住同样的几何，否则下次布局会改回去
+  gtk_window_move(window, rect->x, rect->y);
+  gtk_window_resize(window, rect->width, rect->height);
+}
+
+// 只让指定区域接收鼠标，透明空白处的点击落到下面的窗口。
+// 参数为空或不完整时恢复整窗，避免按钮点不到。
+static void nextalk_set_input_region(GtkWindow* window, FlValue* args) {
+  cairo_rectangle_int_t rect = {0, 0, 0, 0};
+  cairo_region_t* region = nullptr;
+  if (nextalk_lookup_rect(args, &rect)) {
+    region = cairo_region_create_rectangle(&rect);
+  }
+  gtk_widget_input_shape_combine_region(GTK_WIDGET(window), region);
+  if (region != nullptr) cairo_region_destroy(region);
+}
+
 // 胶囊默认不抢焦点；配置表单需要显式允许键盘输入。
 static void nextalk_window_method_call(FlMethodChannel* channel,
                                       FlMethodCall* call,
@@ -143,6 +185,7 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
     if (fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
       const gboolean enabled = fl_value_get_bool(args);
       nextalk_cancel_attention(window);
+      nextalk_set_input_region(window, nullptr);
       gtk_window_set_decorated(window, enabled);
       gtk_window_set_type_hint(window, enabled ? GDK_WINDOW_TYPE_HINT_NORMAL
                                                : GDK_WINDOW_TYPE_HINT_UTILITY);
@@ -168,6 +211,18 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
     // 不使用 gtk_window_present，也不通过会调用 present 的插件 restore 路径。
     gtk_window_deiconify(window);
     gtk_widget_show(GTK_WIDGET(window));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(fl_method_call_get_name(call), "setBounds") == 0) {
+    cairo_rectangle_int_t rect = {0, 0, 0, 0};
+    if (nextalk_lookup_rect(fl_method_call_get_args(call), &rect)) {
+      nextalk_set_bounds(window, &rect);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    } else {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "bad_args", "setBounds needs x, y, width, height", nullptr));
+    }
+  } else if (g_strcmp0(fl_method_call_get_name(call), "setInputRegion") == 0) {
+    nextalk_set_input_region(window, fl_method_call_get_args(call));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(fl_method_call_get_name(call), "presentConfigurationAttention") == 0) {
     FlValue* args = fl_method_call_get_args(call);
@@ -262,6 +317,21 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(window));
   gtk_widget_show(GTK_WIDGET(view));
   gtk_widget_realize(GTK_WIDGET(view));
+#ifdef GDK_WINDOWING_X11
+  // 卡片窗口向上放大时，X 服务器默认把旧画面留在窗口左上角，圆点会在
+  // 错误的一端闪一下。让旧画面停在屏幕上原来的位置。
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  if (GDK_IS_X11_WINDOW(native)) {
+    XSetWindowAttributes attributes;
+    attributes.bit_gravity = StaticGravity;
+    XChangeWindowAttributes(GDK_WINDOW_XDISPLAY(native), GDK_WINDOW_XID(native),
+                            CWBitGravity, &attributes);
+  }
+#endif
+  // 没有映射过的窗口只有 1x1。先分配真实大小，界面才能在隐藏时预画，
+  // 首次显示也不用等新尺寸的画面。
+  GtkAllocation allocation = {0, 0, 400, 120};
+  gtk_widget_size_allocate(GTK_WIDGET(window), &allocation);
 
   // NEXTALK: 启动 engine 死亡看门狗 (详见文件顶部说明)。
   // 状态随进程存活, 故意不释放。

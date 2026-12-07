@@ -57,7 +57,7 @@ OrbPhase? orbPhaseFor(CapsuleStateData data) {
     CapsuleState.error => data.errorType == CapsuleErrorType.audioNoDevice
         ? OrbPhase.disabled
         : OrbPhase.warning,
-    // 与 StateIndicator 一致，初始化过程用警告色
+    // 初始化过程用警告色
     CapsuleState.initializing ||
     CapsuleState.downloading ||
     CapsuleState.extracting =>

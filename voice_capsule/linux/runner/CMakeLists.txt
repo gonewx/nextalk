@@ -23,6 +23,8 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+# 直接调用 Xlib 设置窗口放大时旧画面的位置
+target_link_libraries(${BINARY_NAME} PRIVATE X11)
 # dlsym: 运行时探测 fl_dart_project_set_ui_thread_policy (见 my_application.cc)
 target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
 

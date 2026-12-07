@@ -37,6 +37,8 @@ void main() {
       },
       onCancel: () {},
     ))));
+    // 录音时只有圆点没有文字，时长限制在这里说明
+    expect(find.textContaining('最长 120 秒'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNull);
     await tester.enterText(find.byType(TextField), 'first-key');

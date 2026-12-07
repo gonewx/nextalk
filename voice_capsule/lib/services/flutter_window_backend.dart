@@ -1,7 +1,7 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import 'package:meta/meta.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
@@ -45,10 +45,40 @@ enum _PendingSavePolicy {
   discard,
 }
 
+/// 已经放大成卡片的窗口
+class _CardWindow {
+  _CardWindow(this.dotPosition, this.shift);
+
+  /// 收起后圆点窗口的位置，拖动保存后随之更新
+  Offset dotPosition;
+
+  /// 卡片窗口相对圆点窗口的位移，保存位置时扣除
+  final Offset shift;
+
+  /// 放大后用户移动过窗口；没有移动过就没有新位置要存
+  bool moved = false;
+}
+
 /// Flutter 原生窗口后端
 /// SCP-002: 简化版 - 唯一的窗口后端实现
 class FlutterWindowBackend with WindowListener {
-  FlutterWindowBackend();
+  FlutterWindowBackend({
+    ValueNotifier<bool>? contentVisible,
+    ValueNotifier<bool>? cardUpward,
+  })  : contentVisible = contentVisible ?? ValueNotifier(false),
+        cardUpward = cardUpward ?? ValueNotifier(false);
+
+  /// 界面是否需要绘制内容：映射窗口之前置位，隐藏之后清除
+  final ValueNotifier<bool> contentVisible;
+
+  /// 卡片窗口是否向上展开，在窗口放大之前更新
+  final ValueNotifier<bool> cardUpward;
+
+  /// 窗口隐藏后由界面清掉旧内容，下次 [show] 会等它完成
+  Future<void> Function()? onHidden;
+
+  /// 等待上一次收起和定位的上限，平台调用卡住时不能拖住录音
+  static const Duration geometryTimeout = Duration(milliseconds: 500);
 
   /// 拖动过程中合并位置写入的防抖时长
   ///
@@ -67,6 +97,8 @@ class FlutterWindowBackend with WindowListener {
   /// 与 [savePositionDebounce] 同量级：WM 的平移在一两帧内完成，400ms 足够覆盖；
   /// 代价是紧接程序化变更后 400ms 内完成的极快拖动不被记住（之后的拖动照常生效）。
   static const Duration geometrySettleWindow = Duration(milliseconds: 400);
+
+  static const MethodChannel _channel = MethodChannel('nextalk/window');
 
   SharedPreferences? _prefs;
   bool _isInitialized = false;
@@ -93,6 +125,31 @@ class FlutterWindowBackend with WindowListener {
 
   /// 程序化变更结束后的抑制尾巴（configure-event 在动作返回之后才陆续到达）
   DateTime? _suppressSaveUntil;
+
+  /// 几何操作串行化链：展开、收起、改尺寸不交叠
+  Future<void> _geometryChain = Future<void>.value();
+
+  /// 窗口当前是卡片大小时不为 null
+  _CardWindow? _card;
+
+  /// 本次显示期间的展开操作，多次要求展开共用一个
+  Future<bool>? _expansion;
+
+  /// 每次隐藏加一，未完成的展开据此作废
+  int _session = 0;
+
+  /// 最近一次 show()/hide() 的意图，等待期间可能已经改变
+  bool _shouldShow = false;
+
+  /// 未完成的隐藏和随后的收起
+  Future<void>? _hiding;
+
+  /// 最近一次程序设定的圆点窗口位置；窗口管理器可能还没移动到位，
+  /// 静置窗口内以它为准
+  Offset? _placedPosition;
+
+  /// 当前点击区域，null 为整窗
+  Rect? _inputRegion;
 
   final StreamController<void> _onMovedController =
       StreamController<void>.broadcast();
@@ -150,6 +207,7 @@ class FlutterWindowBackend with WindowListener {
 
   Future<void> show() async {
     if (!_isInitialized) return;
+    _shouldShow = true;
     if (configurationMode) {
       if (await windowManager.isMinimized()) await windowManager.restore();
       await windowManager.show();
@@ -159,29 +217,53 @@ class FlutterWindowBackend with WindowListener {
       await windowManager.focus();
       return;
     }
-    if (_isVisible) return;
+    final hiding = _hiding;
+    if (_isVisible && hiding == null) return;
+    if (hiding != null) {
+      // 上一次的收起还没完成：等它，否则会先以卡片的大小和位置出现
+      await hiding.timeout(geometryTimeout, onTimeout: () {});
+      if (!_shouldShow || _isVisible) return;
+    }
 
+    final mapping = _mapCapsule();
+    _geometryChain = mapping.then((_) {}, onError: (Object _) {});
+    await mapping;
+  }
+
+  Future<void> _mapCapsule() {
     // 整个"map 窗口 → 恢复位置"期间都算程序化几何变更：
     // 实测窗口会先以 pre-map 伪坐标 (58,0) 出现并触发 configure-event，
     // 那不是用户位置，绝不能落盘
-    await _runProgrammaticGeometryChange(
+    return _runProgrammaticGeometryChange(
       () async {
-        await const MethodChannel('nextalk/window')
-            .invokeMethod<void>('showCapsule');
-        await windowManager.setSkipTaskbar(true);
+        contentVisible.value = true;
+        // 两个请求一起发出：分开等的话，第二个会排在窗口首次绘制后面
+        // (实测首次按键多等约 50ms)，推迟录音开始
+        await Future.wait([
+          _channel.invokeMethod<void>('showCapsule'),
+          windowManager.setSkipTaskbar(true),
+        ]);
         _isVisible = true;
 
         // 在窗口可见后再设置位置
         await Future.delayed(const Duration(milliseconds: 50));
-        await _restorePosition();
+        try {
+          await _placeCapsule().timeout(geometryTimeout);
+        } catch (_) {/* 定位失败或卡住不影响录音 */}
       },
       pendingSave: _PendingSavePolicy.discard,
     );
   }
 
+  Future<void> _placeCapsule() async {
+    // 上次收起失败时补做
+    if (_card != null) await _collapse();
+    await _restorePosition();
+  }
+
   Future<void> presentConfigurationAttention({String? activationToken}) async {
     if (!_isInitialized || !configurationMode) return;
-    await const MethodChannel('nextalk/window').invokeMethod<void>(
+    await _channel.invokeMethod<void>(
         'presentConfigurationAttention', {'activationToken': activationToken});
     if (!_isVisible) await windowManager.center();
     _isVisible = true;
@@ -189,13 +271,24 @@ class FlutterWindowBackend with WindowListener {
 
   Future<void> hide() async {
     if (!_isInitialized) return;
+    _shouldShow = false;
     if (!_isVisible) return;
 
-    await _saveConfigurationSize();
-    // 趁窗口仍可见把最新坐标落盘；之后 _isVisible 为 false，保存路径会被守卫挡掉
-    await flushPendingSave();
-    await windowManager.hide();
-    _isVisible = false;
+    _session++;
+    _expansion = null;
+    final settled = Completer<void>();
+    _hiding = settled.future;
+    try {
+      await _saveConfigurationSize();
+      // 趁窗口仍可见把最新坐标落盘；之后 _isVisible 为 false，保存路径会被守卫挡掉
+      await flushPendingSave();
+      await windowManager.hide();
+      _isVisible = false;
+      contentVisible.value = false;
+    } finally {
+      // 先隐藏再收起，看不到缩小过程；上屏不等它
+      unawaited(_settleHidden(settled));
+    }
     if (configurationMode) {
       // 等待桌面处理设置窗口的焦点释放，避免立即重映射同一窗口时继承焦点。
       final deadline = DateTime.now().add(const Duration(milliseconds: 500));
@@ -203,6 +296,121 @@ class FlutterWindowBackend with WindowListener {
         if (DateTime.now().isAfter(deadline)) break;
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+    }
+  }
+
+  /// 隐藏之后恢复圆点窗口并清掉旧内容
+  Future<void> _settleHidden(Completer<void> settled) async {
+    try {
+      if (!_isVisible) {
+        await Future.wait([collapseCard(), if (onHidden != null) onHidden!()]);
+      }
+    } catch (_) {/* 清理失败不影响下次显示 */}
+    if (identical(_hiding, settled.future)) _hiding = null;
+    settled.complete();
+  }
+
+  /// 把窗口放大成卡片大小，返回是否向上展开；失败时不抛异常
+  ///
+  /// 一次显示期间只放大一次，直到隐藏才收起，逐字输出时窗口不会反复缩放。
+  Future<bool> expandCard() {
+    if (!_isInitialized || configurationMode || !_shouldShow) {
+      return Future.value(false);
+    }
+    final session = _session;
+    return _expansion ??= _serialize(() async {
+      try {
+        await _expand(session).timeout(geometryTimeout);
+      } catch (_) {/* 窗口没有放大也照常识别和上屏 */}
+      return cardUpward.value;
+    });
+  }
+
+  Future<void> _expand(int session) async {
+    if (session != _session || !_isVisible || _card != null) return;
+    final settling = _isSaveSuppressed;
+    await _runProgrammaticGeometryChange(() async {
+      final dot = settling && _placedPosition != null
+          ? _placedPosition!
+          : await windowManager.getPosition();
+      final placement =
+          WindowConstants.cardPlacement(dot, await _currentWorkAreas());
+      if (session != _session) return;
+      final card = _CardWindow(dot, placement.position - dot);
+      _card = card;
+      cardUpward.value = placement.upward;
+      // 放大后圆点在窗口里的位置会变，界面重新排版之前用整窗
+      unawaited(setInputRegion(null));
+      try {
+        // window_manager 先移动再改大小，向上展开时圆点会在中间跳到上端；
+        // 用原生方法一次提交
+        await _channel.invokeMethod<void>('setBounds', {
+          'x': placement.position.dx.round(),
+          'y': placement.position.dy.round(),
+          'width': WindowConstants.cardWindowSize.width.toInt(),
+          'height': WindowConstants.cardWindowSize.height.toInt(),
+        });
+        if (identical(_card, card)) _windowSize = WindowConstants.cardWindowSize;
+      } catch (_) {
+        if (identical(_card, card)) _clearCard();
+      }
+    });
+  }
+
+  /// 恢复圆点窗口的大小和位置；失败时不抛异常，下次显示时再补
+  Future<void> collapseCard() => _serialize(() async {
+        try {
+          await _collapse().timeout(geometryTimeout);
+        } catch (_) {/* 见 _placeCapsule */}
+      });
+
+  Future<void> _collapse() async {
+    final card = _card;
+    if (card == null) return;
+    await _runProgrammaticGeometryChange(() async {
+      unawaited(setInputRegion(null));
+      await windowManager
+          .setBounds(card.dotPosition & WindowConstants.defaultWindowSize);
+      if (!identical(_card, card)) return;
+      _windowSize = WindowConstants.defaultWindowSize;
+      _placedPosition = card.dotPosition;
+      _clearCard();
+    });
+    _expansion = null;
+  }
+
+  void _clearCard() {
+    _card = null;
+    cardUpward.value = false;
+  }
+
+  Future<T> _serialize<T>(Future<T> Function() operation) {
+    final next = _geometryChain.then((_) => operation());
+    _geometryChain = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  /// 只让 [region] 接收鼠标，其余点击落到下面的窗口；null 恢复整窗
+  ///
+  /// 失败时退回整窗：宁可多挡一点，也不能让错误按钮点不到。
+  Future<void> setInputRegion(Rect? region) async {
+    if (!_isInitialized || region == _inputRegion) return;
+    if (region != null && configurationMode) return;
+    _inputRegion = region;
+    try {
+      if (region == null) {
+        await _channel.invokeMethod<void>('setInputRegion');
+        return;
+      }
+      final left = region.left.floor(), top = region.top.floor();
+      await _channel.invokeMethod<void>('setInputRegion', {
+        'x': left,
+        'y': top,
+        'width': region.right.ceil() - left,
+        'height': region.bottom.ceil() - top,
+      });
+    } catch (_) {
+      if (region != null) await setInputRegion(null);
     }
   }
 
@@ -242,9 +450,16 @@ class FlutterWindowBackend with WindowListener {
     // 于是"程序化 setSize() 后在静置窗内 hide()"会把 WM 平移后的伪坐标
     // 当成用户位置写进 prefs（向导/展开态之后胶囊永久错位）。
     if (!force && _isSaveSuppressed) return;
+    // 卡片窗口的位置是程序算的，用户没有移动过就没有新位置
+    final card = _card;
+    if (card != null && !card.moved) return;
 
     try {
-      final position = await windowManager.getPosition();
+      var position = await windowManager.getPosition();
+      if (card != null) {
+        position -= card.shift;
+        card.dotPosition = position;
+      }
       // 脏值守卫：(0,0) 是 Wayland 原生后端的伪值签名，写入会污染位置记忆
       if (!WindowConstants.shouldPersistPosition(position.dx, position.dy)) {
         return;
@@ -295,13 +510,14 @@ class FlutterWindowBackend with WindowListener {
 
   Future<void> setSize(double width, double height) async {
     if (!_isInitialized) return;
-    await _runProgrammaticGeometryChange(() async {
-      await windowManager.setSize(Size(width, height));
-      _windowSize = Size(width, height);
-      // 变大后可能溢出工作区：400x120 → 540x540 若原本贴近工作区下沿，
-      // 向导窗口会越过下边缘，按钮点不到且要等到下次重启才恢复
-      await _clampIntoWorkArea();
-    });
+    await _serialize(() => _runProgrammaticGeometryChange(() async {
+          await windowManager.setSize(Size(width, height));
+          _windowSize = Size(width, height);
+          _clearCard();
+          // 变大后可能溢出工作区：400x120 → 540x540 若原本贴近工作区下沿，
+          // 向导窗口会越过下边缘，按钮点不到且要等到下次重启才恢复
+          await _clampIntoWorkArea();
+        }));
   }
 
   /// 按当前窗口尺寸把窗口回钳进工作区（尺寸变化后调用）
@@ -465,6 +681,7 @@ class FlutterWindowBackend with WindowListener {
           if (workArea.width > 0 &&
               workArea.height > 0 &&
               WindowConstants.shouldPersistPosition(target.dx, target.dy)) {
+            _placedPosition = target;
             await windowManager.setPosition(target);
             return;
           }
@@ -472,6 +689,7 @@ class FlutterWindowBackend with WindowListener {
           // workarea 查询失败 → 退回普通居中
         }
 
+        _placedPosition = null;
         await windowManager.center();
       },
       pendingSave: _PendingSavePolicy.discard,
@@ -501,6 +719,7 @@ class FlutterWindowBackend with WindowListener {
   }
 
   Future<void> _applyPosition(Offset position) async {
+    _placedPosition = position;
     await _runProgrammaticGeometryChange(
       () => windowManager.setPosition(position),
       // 恢复/默认定位是权威动作：此刻挂起的坐标只可能是窗口刚 map 出来的
@@ -567,6 +786,7 @@ class FlutterWindowBackend with WindowListener {
   void _schedulePositionSave() {
     // 程序化几何变更引发的移动不是用户意图，直接丢弃
     if (configurationMode || _isSaveSuppressed) return;
+    _card?.moved = true;
 
     _saveDebounceTimer?.cancel();
     _saveDebounceTimer = Timer(savePositionDebounce, () {

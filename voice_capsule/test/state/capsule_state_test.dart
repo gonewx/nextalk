@@ -351,4 +351,24 @@ void main() {
       );
     });
   });
+
+  group('CapsuleStateData displayMessage Tests', () {
+    test('listening state has correct displayMessage', () {
+      final state = CapsuleStateData.listening(text: '你好');
+      expect(state.displayMessage, '你好');
+    });
+
+    test('error state returns default error message', () {
+      final state = CapsuleStateData.error(CapsuleErrorType.audioInitFailed);
+      expect(state.displayMessage, '音频设备初始化失败');
+    });
+
+    test('error state with custom message uses it', () {
+      final state = CapsuleStateData.error(
+        CapsuleErrorType.unknown,
+        message: '自定义错误',
+      );
+      expect(state.displayMessage, '自定义错误');
+    });
+  });
 }

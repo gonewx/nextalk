@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 
@@ -23,6 +24,19 @@ class WindowService with WindowListener {
 
   bool _isInitialized = false;
   VoidCallback? onConfigurationClose;
+
+  final ValueNotifier<bool> _contentVisible = ValueNotifier(true);
+  final ValueNotifier<bool> _cardUpward = ValueNotifier(false);
+
+  /// 界面是否需要绘制内容；初始化之前没有窗口可隐藏，视为需要
+  ValueListenable<bool> get contentVisible => _contentVisible;
+
+  /// 卡片窗口是否向上展开，在窗口放大之前更新
+  ValueListenable<bool> get cardUpward => _cardUpward;
+
+  /// 窗口隐藏后由界面清掉旧内容，下次 [show] 会等它完成 (有上限)
+  Future<void> Function()? onHidden;
+
   String? shortcutActivationToken;
 
   /// 是否处于初始化向导模式 (此时快捷键释放不应隐藏窗口)
@@ -59,7 +73,10 @@ class WindowService with WindowListener {
     if (_isInitialized) return;
 
     // 初始化 Flutter 窗口后端
-    _backend = FlutterWindowBackend();
+    _contentVisible.value = false;
+    _backend = FlutterWindowBackend(
+        contentVisible: _contentVisible, cardUpward: _cardUpward);
+    _backend!.onHidden = () async => onHidden?.call();
     await _backend!.initialize();
     _log('Flutter window backend initialized');
 
@@ -91,6 +108,7 @@ class WindowService with WindowListener {
   Future<void> setConfigurationMode(bool enabled) async {
     if (!_isInitialized) return;
     _backend!.configurationMode = enabled;
+    unawaited(_backend!.setInputRegion(null));
     if (!enabled) shortcutActivationToken = null;
     _isInInitWizardMode = enabled;
     await windowManager.setPreventClose(enabled);
@@ -136,13 +154,22 @@ class WindowService with WindowListener {
         WindowConstants.initWizardWidth, WindowConstants.initWizardHeight);
   }
 
-  /// 动态调整窗口高度以适应内容
-  Future<void> setExpandedMode(bool expanded) async {
+  /// 放大成卡片窗口，返回是否向上展开；失败时不抛异常，隐藏后自动收起
+  Future<bool> expandCard() async {
+    if (!_isInitialized || _backend == null) return false;
+    return _backend!.expandCard();
+  }
+
+  /// 恢复圆点窗口的大小和位置；失败时不抛异常
+  Future<void> collapseCard() async {
     if (!_isInitialized || _backend == null) return;
-    final targetHeight = expanded
-        ? WindowConstants.windowHeightExpanded
-        : WindowConstants.windowHeight;
-    await _backend!.setSize(WindowConstants.windowWidth, targetHeight);
+    await _backend!.collapseCard();
+  }
+
+  /// 只让 [region] 接收鼠标，null 恢复整窗；失败时不抛异常
+  Future<void> setInputRegion(Rect? region) async {
+    if (!_isInitialized || _backend == null) return;
+    await _backend!.setInputRegion(region);
   }
 
   /// 设置状态 (兼容性占位)

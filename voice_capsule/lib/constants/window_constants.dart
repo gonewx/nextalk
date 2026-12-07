@@ -8,12 +8,12 @@ class WindowConstants {
   WindowConstants._();
 
   /// 窗口总尺寸 (包含阴影区域的画布) - AC3
-  /// 基础高度用于正常胶囊状态，动态调整由 WindowService 处理
+  /// 这是只有圆点时的尺寸，有内容时由 WindowService 放大到 [cardWindowHeight]
   static const double windowWidth = 400.0;
   static const double windowHeight = 120.0;
 
-  /// 错误状态下的扩展高度 (包含操作按钮)
-  static const double windowHeightExpanded = 180.0;
+  /// 显示卡片时的窗口高度，宽度不变
+  static const double cardWindowHeight = 280.0;
 
   /// 初始化向导窗口尺寸 (Story 3-7)
   /// 足够容纳最大的手动安装界面
@@ -37,6 +37,8 @@ class WindowConstants {
 
   /// 胶囊默认尺寸 (位置计算的默认窗口尺寸)
   static const Size defaultWindowSize = Size(windowWidth, windowHeight);
+
+  static const Size cardWindowSize = Size(windowWidth, cardWindowHeight);
 
   /// 位置边界校验的兜底矩形
   ///
@@ -184,14 +186,23 @@ class WindowConstants {
     List<Rect>? workAreas, {
     Size size = defaultWindowSize,
   }) {
-    if (workAreas == null || workAreas.isEmpty) return null;
+    final best = _nearestWorkArea(
+        Rect.fromLTWH(x, y, size.width, size.height), workAreas);
+    if (best == null) return null;
 
-    final window = Rect.fromLTWH(x, y, size.width, size.height);
+    return Offset(
+      _clampAxis(x, best.left, best.right, size.width),
+      _clampAxis(y, best.top, best.bottom, size.height),
+    );
+  }
+
+  /// 与 [window] 交集最大的工作区；全都无交集时取中心距离最近的那个
+  static Rect? _nearestWorkArea(Rect window, List<Rect>? workAreas) {
     Rect? best;
     var bestOverlap = -1.0;
     var bestDistance = double.infinity;
 
-    for (final area in workAreas) {
+    for (final area in workAreas ?? const <Rect>[]) {
       if (area.width <= 0 || area.height <= 0) continue;
       final overlap = window.intersect(area);
       final overlapArea = (overlap.width > 0 && overlap.height > 0)
@@ -206,11 +217,31 @@ class WindowConstants {
         bestDistance = distance;
       }
     }
-    if (best == null) return null;
+    return best;
+  }
 
-    return Offset(
-      _clampAxis(x, best.left, best.right, size.width),
-      _clampAxis(y, best.top, best.bottom, size.height),
+  /// 圆点窗口放大成卡片窗口后的位置
+  ///
+  /// 默认向下展开；下方放不下时向上，窗口下沿不动。结果钳进圆点所在的工作区，
+  /// 卡片完整可见（[clampToWorkAreas] 的调用方在窗口露出一半时就不再移动，
+  /// 不够用）。拿不到工作区时位置不变，向下展开。
+  static ({Offset position, bool upward}) cardPlacement(
+    Offset dotPosition,
+    List<Rect>? workAreas,
+  ) {
+    final area = _nearestWorkArea(dotPosition & defaultWindowSize, workAreas);
+    if (area == null) return (position: dotPosition, upward: false);
+
+    const growth = cardWindowHeight - windowHeight;
+    final upward = dotPosition.dy + cardWindowHeight > area.bottom &&
+        dotPosition.dy - growth >= area.top;
+    return (
+      position: Offset(
+        _clampAxis(dotPosition.dx, area.left, area.right, windowWidth),
+        _clampAxis(upward ? dotPosition.dy - growth : dotPosition.dy, area.top,
+            area.bottom, cardWindowHeight),
+      ),
+      upward: upward,
     );
   }
 

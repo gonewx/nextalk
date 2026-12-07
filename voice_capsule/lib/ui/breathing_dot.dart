@@ -6,7 +6,7 @@ import '../services/animation_ticker_service.dart';
 
 /// 呼吸红点组件
 /// Story 3-3: 状态机与动画系统
-/// 使用全局 AnimationTickerService 实现预热，确保无延迟显示
+/// 缩放取自全局 AnimationTickerService，只在动画期间占用它
 class BreathingDot extends StatefulWidget {
   const BreathingDot({
     super.key,
@@ -32,6 +32,23 @@ class _BreathingDotState extends State<BreathingDot>
     with SingleTickerProviderStateMixin {
   Ticker? _ticker;
   bool _tickerCreated = false;
+
+  /// 正在占用全局 ticker
+  bool _acquired = false;
+
+  /// 自己的 ticker 会随 TickerMode 暂停，全局的不会，需要一起放开
+  void _syncGlobalTicker(bool needed) {
+    if (needed == _acquired) return;
+    _acquired = needed;
+    final service = AnimationTickerService.instance;
+    needed ? service.acquire() : service.release();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncGlobalTicker(widget.animate && TickerMode.valuesOf(context).enabled);
+  }
 
   @override
   void initState() {
@@ -69,11 +86,13 @@ class _BreathingDotState extends State<BreathingDot>
       } else {
         _stopTicker();
       }
+      _syncGlobalTicker(widget.animate && TickerMode.valuesOf(context).enabled);
     }
   }
 
   @override
   void dispose() {
+    _syncGlobalTicker(false);
     _ticker?.stop();
     _ticker?.dispose();
     _ticker = null;
@@ -82,7 +101,7 @@ class _BreathingDotState extends State<BreathingDot>
 
   @override
   Widget build(BuildContext context) {
-    // 使用全局预热的动画值
+    // 使用全局的动画值
     final scale = AnimationTickerService.instance.breathingScale;
 
     return Transform.scale(

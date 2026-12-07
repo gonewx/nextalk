@@ -36,6 +36,7 @@ class VoicePanel extends StatelessWidget {
     required this.translateTarget,
     this.actions,
     this.expandUpward = false,
+    this.onRegionChanged,
   });
 
   final CapsuleStateData data;
@@ -48,6 +49,9 @@ class VoicePanel extends StatelessWidget {
 
   /// 窗口向上展开，卡片贴窗口底部
   final bool expandUpward;
+
+  /// 每次排版后报告圆点或卡片在窗口内的范围，用来限制鼠标点击区域
+  final ValueChanged<Rect>? onRegionChanged;
 
   static const Key cardKey = ValueKey('voice-card');
 
@@ -66,6 +70,7 @@ class VoicePanel extends StatelessWidget {
         translateTarget: translateTarget,
         actions: actions,
         expandUpward: expandUpward,
+        onRegionChanged: onRegionChanged,
       ),
     );
   }
@@ -84,6 +89,9 @@ const double _tickWidth = 16;
 /// 圆点单独显示和在卡片内的画布边长
 const double _orbSize = 150;
 const double _dockedOrbSize = 75;
+
+/// 圆点接收鼠标的范围：本体约 60，大音量时更大，不含扩散的光波
+const double _dotHitSize = 96;
 
 /// 圆点中心到卡片左边的距离
 const double _dockedOrbX = 36;
@@ -116,12 +124,14 @@ class _Panel extends StatefulWidget {
     required this.translateTarget,
     required this.actions,
     required this.expandUpward,
+    required this.onRegionChanged,
   });
 
   final CapsuleStateData data;
   final String translateTarget;
   final Widget? actions;
   final bool expandUpward;
+  final ValueChanged<Rect>? onRegionChanged;
 
   @override
   State<_Panel> createState() => _PanelState();
@@ -143,6 +153,21 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
 
   /// 展开前已经有圆点，需要从中间移过去
   bool _fromDot = false;
+
+  /// 等本帧结束后报告的范围
+  Rect? _region;
+
+  void _onLayout(Rect region) {
+    if (widget.onRegionChanged == null) return;
+    if (_region == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final region = _region!;
+        _region = null;
+        if (mounted) widget.onRegionChanged?.call(region);
+      });
+    }
+    _region = region;
+  }
 
   @override
   void didUpdateWidget(_Panel oldWidget) {
@@ -184,6 +209,7 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
         dock: dock,
         upward: widget.expandUpward,
         dockedOrbY: _cardPadding.top + _scaledLineHeight(context) / 2,
+        onLayout: _onLayout,
       ),
       children: [
         if (hasCard)
@@ -246,6 +272,7 @@ class _PanelLayout extends MultiChildLayoutDelegate {
     required this.dock,
     required this.upward,
     required this.dockedOrbY,
+    required this.onLayout,
   }) : super(relayout: animation);
 
   /// 圆点从中间 (0) 到卡片左侧 (1) 的进度
@@ -255,9 +282,13 @@ class _PanelLayout extends MultiChildLayoutDelegate {
   /// 卡片内圆点中心到卡片顶部的距离，与第一行文字对齐
   final double dockedOrbY;
 
+  /// 圆点或卡片所在的范围
+  final ValueChanged<Rect> onLayout;
+
   @override
   void performLayout(Size size) {
     var orb = Offset(size.width / 2, upward ? size.height - _dotCenter : _dotCenter);
+    var region = Rect.fromCircle(center: orb, radius: _dotHitSize / 2);
     if (hasChild(_PanelSlot.card)) {
       final card = layoutChild(_PanelSlot.card,
           const BoxConstraints.tightFor(width: VoicePanel.cardWidth));
@@ -268,10 +299,12 @@ class _PanelLayout extends MultiChildLayoutDelegate {
             : _dotCenter - dockedOrbY,
       );
       positionChild(_PanelSlot.card, origin);
+      region = origin & card;
       orb = Offset.lerp(orb, origin + Offset(_dockedOrbX, dockedOrbY), dock())!;
     }
     final orbSize = layoutChild(_PanelSlot.orb, const BoxConstraints());
     positionChild(_PanelSlot.orb, orb - orbSize.center(Offset.zero));
+    onLayout(region);
   }
 
   // dock 是随组件更新的闭包，无法比较；卡片约束不变时不会重新排版

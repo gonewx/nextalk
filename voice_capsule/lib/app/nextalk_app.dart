@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../constants/settings_constants.dart';
+import '../constants/window_constants.dart';
 import '../l10n/app_localizations.dart';
 import '../services/audio_capture.dart';
 import '../services/hotkey_controller.dart';
@@ -15,16 +16,17 @@ import '../services/tray_service.dart';
 import '../services/update_service.dart';
 import '../services/window_service.dart';
 import '../state/capsule_state.dart';
-import '../ui/capsule_widget.dart';
 import '../ui/settings/settings_window.dart';
 import '../ui/error_action_widget.dart';
+import '../ui/voice_card.dart';
+import '../ui/voice_orb.dart';
 
 /// Nextalk 应用根组件
 /// Story 3-6: 完整业务流串联
 /// Story 3-7: 错误状态操作按钮集成 + 初始化向导路由
 /// Story 3-9: 启动时音频设备错误提示 (AC16, AC17)
 ///
-/// 使用 StreamBuilder 绑定状态流到 UI，自动处理生命周期。
+/// 订阅状态流并更新 UI，窗口随内容在圆点和卡片之间切换。
 /// 根据模型状态路由到初始化向导或正常胶囊 UI。
 class NextalkApp extends StatefulWidget {
   const NextalkApp({
@@ -56,7 +58,34 @@ class NextalkApp extends StatefulWidget {
 }
 
 class _NextalkAppState extends State<NextalkApp> {
-  bool _isExpanded = false;
+  StreamSubscription<CapsuleStateData>? _stateSubscription;
+
+  // 初始状态使用 listening，便于开发调试
+  // 生产环境中窗口启动时隐藏，首次显示时 HotkeyController 会先发送 warmingUp 状态
+  CapsuleStateData _data = CapsuleStateData.listening();
+
+  /// 最近一次没有内容的状态，窗口放大完成之前继续显示它
+  late CapsuleStateData _dotData = _data;
+
+  /// 正在显示带操作按钮的错误
+  bool _errorActions = false;
+
+  /// 本次显示期间已经要求放大窗口
+  bool _cardRequested = false;
+
+  /// 放大操作已返回，展开方向已确定
+  bool _cardPlaced = false;
+
+  /// 放大后的窗口已经画过一帧圆点
+  bool _cardSized = false;
+
+  /// 不再等窗口变大，直接显示卡片
+  bool _cardOverdue = false;
+  Timer? _cardTimer;
+
+  /// 启动后在隐藏的窗口里预画的内容，提前编译显卡管线并加载中文字体
+  CapsuleStateData? _prewarmData;
+
   bool _settingsOpen = false;
   bool _settingsBusy = false;
   bool _recordingHint = false;
@@ -120,7 +149,13 @@ class _NextalkAppState extends State<NextalkApp> {
         () => _openSettings(engine: EngineType.deepseek);
     TrayService.instance.onShowInitWizard =
         (engine) => _showInitWizard(targetEngine: engine);
-    WindowService.instance.onConfigurationClose = _closeSettings;
+    final window = WindowService.instance;
+    window.onConfigurationClose = _closeSettings;
+    _stateSubscription = widget.stateController.stream.listen(_onState);
+    window.contentVisible.addListener(_onVisibilityChanged);
+    window.cardUpward.addListener(_rebuild);
+    window.onHidden = _drawHiddenFrame;
+    if (!window.contentVisible.value) unawaited(_prewarm());
     HotkeyController.instance.onRecordingBlocked = _explainRecordingBlocked;
     final settings = SettingsService.instance;
     if (!widget.modelManager.isEngineReady(settings.engineType) ||
@@ -138,10 +173,100 @@ class _NextalkAppState extends State<NextalkApp> {
     TrayService.instance.onShowSettings = null;
     TrayService.instance.onShowInitWizard = null;
     TrayService.instance.onShowDeepSeekSettings = null;
-    WindowService.instance.onConfigurationClose = null;
+    final window = WindowService.instance;
+    window.onConfigurationClose = null;
+    window.contentVisible.removeListener(_onVisibilityChanged);
+    window.cardUpward.removeListener(_rebuild);
+    window.onHidden = null;
+    _stateSubscription?.cancel();
+    _cardTimer?.cancel();
     HotkeyController.instance.configurationOpen = false;
     HotkeyController.instance.onRecordingBlocked = null;
     super.dispose();
+  }
+
+  void _rebuild() => setState(() {});
+
+  void _onState(CapsuleStateData data) {
+    setState(() {
+      _data = data;
+      if (!hasCardContent(data)) _dotData = data;
+    });
+    _updateAutoHide();
+    _requestCard();
+  }
+
+  void _onVisibilityChanged() {
+    if (WindowService.instance.contentVisible.value) {
+      _rebuild();
+      // 新状态先于 show() 发出，但要到微任务才送达；等它到了再判断，
+      // 否则上一次的文字会触发放大
+      scheduleMicrotask(_requestCard);
+    } else {
+      setState(_resetCard);
+    }
+  }
+
+  void _resetCard() {
+    _cardTimer?.cancel();
+    _cardTimer = null;
+    _cardRequested = false;
+    _cardPlaced = false;
+    _cardSized = false;
+    _cardOverdue = false;
+    _dotData = hasCardContent(_data) ? CapsuleStateData.idle() : _data;
+  }
+
+  /// 出现内容时放大窗口，每次显示只放大一次；识别和上屏都不等它
+  Future<void> _requestCard() async {
+    final window = WindowService.instance;
+    if (!mounted ||
+        _cardRequested ||
+        !window.contentVisible.value ||
+        !hasCardContent(_data) ||
+        _settingsOpen ||
+        _windowTransition) {
+      return;
+    }
+    _cardRequested = true;
+    // 放大迟迟不完成也要显示内容，错误按钮不能一直不出现
+    final timer = _showCardAfter(const Duration(milliseconds: 800));
+    await window.expandCard();
+    // 计时器已换掉：期间隐藏过或已经超时
+    if (!mounted || !identical(timer, _cardTimer)) return;
+    timer.cancel();
+    setState(() => _cardPlaced = true);
+    if (MediaQueryData.fromView(View.of(context)).size.height <
+        WindowConstants.cardWindowHeight) {
+      // 新尺寸通常随后一两帧就到；窗口管理器不给这么高时不再等
+      _showCardAfter(const Duration(milliseconds: 150));
+    }
+  }
+
+  Timer _showCardAfter(Duration delay) =>
+      _cardTimer = Timer(delay, () => setState(() => _cardOverdue = true));
+
+  /// 在录音中才做的话，加载字体会卡住界面线程，编译管线会推迟圆点和卡片
+  Future<void> _prewarm() async {
+    await VoiceOrb.preload();
+    final visible = WindowService.instance.contentVisible;
+    // 先画圆点，再画变成卡片的几帧；按键出现就让路
+    for (var i = 0; i < 8 && mounted && !visible.value; i++) {
+      setState(() => _prewarmData =
+          CapsuleStateData.listening(text: i == 0 ? '' : '语音输入 Nextalk'));
+      await _drawHiddenFrame();
+    }
+    if (!mounted) return;
+    setState(() => _prewarmData = null);
+    if (!visible.value) await _drawHiddenFrame();
+  }
+
+  /// 窗口隐藏时框架不再出帧，强制画一帧并等它完成
+  Future<void> _drawHiddenFrame() async {
+    final binding = WidgetsBinding.instance;
+    final frame = binding.endOfFrame;
+    binding.scheduleForcedFrame();
+    await frame;
   }
 
   Future<void> _explainRecordingBlocked() async {
@@ -221,7 +346,9 @@ class _NextalkAppState extends State<NextalkApp> {
       if (mounted) {
         setState(() {
           _settingsOpen = false;
-          _isExpanded = false;
+          _errorActions = false;
+          _data = CapsuleStateData.idle();
+          _resetCard();
         });
       }
       await _prepareHiddenFrame();
@@ -303,115 +430,64 @@ class _NextalkAppState extends State<NextalkApp> {
     );
   }
 
-  /// 构建正常的胶囊 UI
+  /// 构建语音窗口：没有内容时是圆点，有内容时是卡片
   Widget _buildCapsuleUI() {
-    return StreamBuilder<CapsuleStateData>(
-      stream: widget.stateController.stream,
-      // 初始状态使用 listening，便于开发调试
-      // 生产环境中窗口启动时隐藏，首次显示时 HotkeyController 会发送 listening 状态
-      initialData: CapsuleStateData.listening(),
-      builder: (context, snapshot) {
-        final state = snapshot.data ?? CapsuleStateData.listening();
-        final l10n = AppLocalizations.of(context);
-
-        // 状态相关的显示逻辑由 CapsuleWidget 统一处理
-        // NextalkApp 只负责传递状态和控制 showHint
-        final showHint = (state.state == CapsuleState.listening ||
-                state.state == CapsuleState.warmingUp) &&
-            state.recognizedText.isEmpty;
-
-        // Story 3-8: 错误状态的提示文字 (国际化)
-        final hintText = state.state == CapsuleState.error
-            ? state.displayMessage
-            : state.state == CapsuleState.warmingUp
-                ? LanguageService.instance.tr('mic_warming_up')
-            : SettingsService.instance.actualEngineType == EngineType.deepseek
-                ? (LanguageService.instance.isZh
-                    ? '正在录音（最长 120 秒）'
-                    : 'Recording (up to 120 seconds)')
-                : (l10n?.listening ?? '正在聆听...');
-
-        // Story 3-7: 错误状态时显示操作按钮
-        final isErrorWithActions = state.state == CapsuleState.error &&
-            _shouldShowErrorActions(state.errorType);
-
-        // SCP-002: 剪贴板复制成功状态（复制完成后才显示）
-        final isCopiedToClipboard =
-            state.state == CapsuleState.copiedToClipboard;
-
-        // 动态调整窗口大小：错误状态需要更多空间
-        _updateWindowSize(isErrorWithActions);
-
-        // 使用 LayoutBuilder 检测可用空间，避免在窗口扩展前渲染导致溢出警告
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            // 只有当窗口高度足够时才显示操作按钮 (阈值 > 基础高度)
-            final hasEnoughSpace = constraints.maxHeight > 140;
-            final showActions = isErrorWithActions && hasEnoughSpace;
-
-            return Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CapsuleWidget(
-                  text: state.recognizedText,
-                  showHint: showHint,
-                  hintText: hintText,
-                  stateData: state,
-                ),
-                // SCP-002: 剪贴板复制成功提示（醒目样式）
-                if (isCopiedToClipboard)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xCC000000), // 80% 黑色背景
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: const Color(0xFF4CAF50), // 绿色边框
-                          width: 1,
-                        ),
-                      ),
-                      child: Text(
-                        LanguageService.instance.tr('clipboard_paste_hint'),
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: Color(0xFF81C784), // 浅绿色文字
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ),
-                // Story 3-7: 错误操作按钮 (只在空间足够时显示)
-                if (showActions)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: _buildErrorActions(context, state),
-                  ),
-              ],
-            );
+    final window = WindowService.instance;
+    if (!window.contentVisible.value) {
+      final data = _prewarmData;
+      if (data == null) return const _BlankFrame();
+      // 画完再整块擦掉：此时正好按键，窗口映射出来也是空的。
+      // 不能用 Opacity，那样编译的是另一套管线
+      return CustomPaint(
+        foregroundPainter: const _ErasePainter(),
+        child: VoicePanel(data: data, translateTarget: ''),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 窗口还没放大时先留在圆点：晚一帧出现好过在错误的位置闪一下
+        final cardReady = _cardOverdue || _cardSized;
+        if (_cardPlaced &&
+            !_cardSized &&
+            constraints.maxHeight >= WindowConstants.cardWindowHeight) {
+          // 新尺寸的第一帧仍只画圆点。第一次画卡片要编译管线，GTK 等不到
+          // 新尺寸的画面就会把旧画面平铺进大窗口，出现好几个圆点
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _cardPlaced) setState(() => _cardSized = true);
+          });
+        }
+        final waiting = hasCardContent(_data) && !cardReady;
+        return VoicePanel(
+          data: waiting ? _dotData : _data,
+          translateTarget: SettingsService.instance.translateTarget,
+          expandUpward: window.cardUpward.value,
+          actions: _hasErrorActions(_data)
+              ? _buildErrorActions(context, _data)
+              : null,
+          onRegionChanged: (region) {
+            if (!window.contentVisible.value) return;
+            // 窗口大小还没定或装不下时不限制，保证按钮点得到
+            final whole = Offset.zero & constraints.biggest;
+            final certain =
+                !waiting && whole.expandToInclude(region) == whole;
+            window.setInputRegion(certain ? region : null);
           },
         );
       },
     );
   }
 
-  /// 根据是否需要扩展模式动态调整窗口大小
-  void _updateWindowSize(bool needsExpanded) {
-    if (needsExpanded != _isExpanded) {
-      _isExpanded = needsExpanded;
-      // 使用 post-frame callback 确保在布局完成后调整窗口
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _settingsOpen || _windowTransition) return;
-        WindowService.instance.setExpandedMode(needsExpanded);
-        // 当显示错误操作按钮时，阻止快捷键自动隐藏窗口
-        WindowService.instance.preventAutoHide = needsExpanded;
-      });
-    }
+  bool _hasErrorActions(CapsuleStateData data) =>
+      data.state == CapsuleState.error &&
+      _shouldShowErrorActions(data.errorType);
+
+  /// 显示错误操作按钮时，阻止快捷键自动隐藏窗口
+  void _updateAutoHide() {
+    final needed = _hasErrorActions(_data);
+    if (needed == _errorActions) return;
+    _errorActions = needed;
+    if (_settingsOpen || _windowTransition) return;
+    WindowService.instance.preventAutoHide = needed;
   }
 
   /// 判断是否应该显示错误操作按钮
@@ -441,7 +517,7 @@ class _NextalkAppState extends State<NextalkApp> {
 
     return ErrorActionWidget(
       errorType: state.errorType!,
-      message: '', // 消息已在 CapsuleWidget 中显示
+      message: '', // 消息已在卡片中显示
       actions: actions,
       preservedText: state.preservedText,
     );
@@ -604,4 +680,26 @@ class _NextalkAppState extends State<NextalkApp> {
       );
     }
   }
+}
+
+/// 隐藏窗口里的空白帧
+///
+/// 完全没有内容的帧不会提交给窗口，旧画面会留到下次显示，所以画一层看不见的底色。
+class _BlankFrame extends StatelessWidget {
+  const _BlankFrame();
+
+  @override
+  Widget build(BuildContext context) =>
+      const SizedBox.expand(child: ColoredBox(color: Color(0x01000000)));
+}
+
+class _ErasePainter extends CustomPainter {
+  const _ErasePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      canvas.drawRect(Offset.zero & size, Paint()..blendMode = BlendMode.clear);
+
+  @override
+  bool shouldRepaint(_ErasePainter oldDelegate) => false;
 }

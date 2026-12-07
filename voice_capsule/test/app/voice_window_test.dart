@@ -1,0 +1,339 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:voice_capsule/app/nextalk_app.dart';
+import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/constants/window_constants.dart';
+import 'package:voice_capsule/services/language_service.dart';
+import 'package:voice_capsule/services/model_manager.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/window_service.dart';
+import 'package:voice_capsule/state/capsule_state.dart';
+import 'package:voice_capsule/ui/voice_card.dart';
+import 'package:voice_capsule/ui/voice_orb.dart';
+
+class _ReadyModelManager extends ModelManager {
+  @override
+  bool isEngineReady(EngineType engineType) => true;
+}
+
+/// 真实的 NextalkApp 和 WindowService，只有平台通道是假的；
+/// 假窗口改变大小时，界面的尺寸随下一帧改变
+void main() {
+  const workArea = Rect.fromLTWH(0, 0, 1920, 1080);
+  const dotSize = WindowConstants.defaultWindowSize;
+  const cardSize = WindowConstants.cardWindowSize;
+  const middle = Offset(700, 300);
+  const bottom = Offset(700, 940);
+
+  final service = WindowService.instance;
+  final card = find.byKey(VoicePanel.cardKey);
+  late StreamController<CapsuleStateData> states;
+  late Rect bounds;
+  late int resizes;
+  late List<Rect?> regions;
+  late Completer<void>? stuckBounds;
+
+  Future<void> start(WidgetTester tester, Offset at,
+      {int prewarmFrames = 12}) async {
+    SharedPreferences.setMockInitialValues({
+      WindowConstants.positionXKey: at.dx,
+      WindowConstants.positionYKey: at.dy,
+    });
+    states = StreamController.broadcast();
+    bounds = Offset.zero & dotSize;
+    resizes = 0;
+    regions = [];
+    stuckBounds = null;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = dotSize;
+    addTearDown(tester.view.reset);
+
+    final messenger = tester.binding.defaultBinaryMessenger;
+    Future<Object?> handleWindowCall(MethodCall call) async {
+      if (call.method == 'getBounds') {
+        return {
+          'x': bounds.left,
+          'y': bounds.top,
+          'width': bounds.width,
+          'height': bounds.height
+        };
+      }
+      if (call.method == 'setBounds') {
+        await stuckBounds?.future;
+        final args = (call.arguments as Map).cast<String, dynamic>();
+        bounds = Rect.fromLTWH(
+            (args['x'] as num?)?.toDouble() ?? bounds.left,
+            (args['y'] as num?)?.toDouble() ?? bounds.top,
+            (args['width'] as num?)?.toDouble() ?? bounds.width,
+            (args['height'] as num?)?.toDouble() ?? bounds.height);
+        if (args['height'] == cardSize.height) resizes++;
+        tester.view.physicalSize = bounds.size;
+      }
+      return call.method.startsWith('is') ? false : null;
+    }
+
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'), handleWindowCall);
+    messenger.setMockMethodCallHandler(const MethodChannel('nextalk/window'),
+        (call) async {
+      if (call.method == 'setBounds') return handleWindowCall(call);
+      if (call.method == 'setInputRegion') {
+        final a = (call.arguments as Map?)?.cast<String, int>();
+        regions.add(a == null
+            ? null
+            : Rect.fromLTWH(a['x']! + .0, a['y']! + .0, a['width']! + .0,
+                a['height']! + .0));
+      }
+      return null;
+    });
+    final display = {
+      'id': '1',
+      'name': '1',
+      'size': {'width': workArea.width, 'height': workArea.height},
+      'visiblePosition': {'dx': 0.0, 'dy': 0.0},
+      'visibleSize': {'width': workArea.width, 'height': workArea.height},
+      'scaleFactor': 1.0
+    };
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('dev.leanflutter.plugins/screen_retriever'),
+        (call) async => switch (call.method) {
+              'getCursorScreenPoint' => {'dx': 0.0, 'dy': 0.0},
+              'getAllDisplays' => {
+                  'displays': [display]
+                },
+              _ => display,
+            });
+
+    await service.initialize();
+    // 读取着色器是真实 I/O，完成和通知都要在 runAsync 里等
+    await tester.runAsync(VoiceOrb.preload);
+    await tester.pumpWidget(NextalkApp(
+        stateController: states, modelManager: _ReadyModelManager()));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    // 启动时在隐藏的窗口里预画圆点和卡片，画完移除
+    for (var i = 0; i < prewarmFrames; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    addTearDown(() {
+      service.preventAutoHide = false;
+      LanguageService.instance.localeNotifier.value = const Locale('zh');
+    });
+  }
+
+  Future<void> finish(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+    await service.dispose();
+    await states.close();
+  }
+
+  /// 与 HotkeyController._startRecording 相同的顺序：先更新状态，再显示
+  Future<void> press(WidgetTester tester) async {
+    states.add(CapsuleStateData.warmingUp());
+    final showing = service.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await showing;
+    await tester.pump();
+  }
+
+  Future<void> send(WidgetTester tester, CapsuleStateData data,
+      {int frames = 4}) async {
+    states.add(data);
+    for (var i = 0; i < frames; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+  }
+
+  Future<void> run(WidgetTester tester, int ms) async {
+    for (var i = 0; i < ms; i += 20) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  }
+
+  testWidgets('隐藏时没有圆点，也不再请求新的帧', (tester) async {
+    await start(tester, middle);
+    expect(find.byType(VoiceOrb), findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+
+    await press(tester);
+    expect(find.byType(VoiceOrb), findsOneWidget);
+    await service.hide();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(VoiceOrb), findsNothing);
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await finish(tester);
+  });
+
+  testWidgets('预画途中按键：直接从圆点开始，看不到预画的文字', (tester) async {
+    await start(tester, middle, prewarmFrames: 5);
+    final sample = find.textContaining('Nextalk');
+    expect(sample, findsOneWidget, reason: '隐藏时正在预画');
+    expect(find.byType(VoicePanel), findsOneWidget);
+
+    states.add(CapsuleStateData.warmingUp());
+    final showing = service.show();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(sample, findsNothing);
+      expect(card, findsNothing);
+      expect(find.byType(VoiceOrb), findsOneWidget);
+    }
+    await showing;
+    expect(resizes, 0);
+    await finish(tester);
+  });
+
+  for (final (name, at, upward) in [
+    ('向下', middle, false),
+    ('向上', bottom, true),
+  ]) {
+    testWidgets('$name展开：圆点在屏幕上不动，卡片只在放大后的窗口里出现', (tester) async {
+      await start(tester, at);
+      await press(tester);
+      final dot = at + tester.getCenter(find.byType(VoiceOrb));
+      expect(dot, at + const Offset(200, 60));
+
+      states.add(CapsuleStateData.listening(text: '你好'));
+      var frames = 0;
+      var dotInCardWindow = false;
+      while (card.evaluate().isEmpty) {
+        dotInCardWindow |= tester
+                .getSize(find.byType(VoicePanel))
+                .height ==
+            cardSize.height;
+        expect(frames++, lessThan(8));
+        expect(bounds.topLeft + tester.getCenter(find.byType(VoiceOrb)), dot,
+            reason: '第 $frames 帧');
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(tester.view.physicalSize, cardSize);
+      expect(dotInCardWindow, isTrue, reason: '新尺寸的第一帧只画圆点');
+      expect(tester.widget<VoicePanel>(find.byType(VoicePanel)).expandUpward,
+          upward);
+      await run(tester, 400);
+      final rect = tester.getRect(card).shift(bounds.topLeft);
+      expect(workArea.expandToInclude(rect), workArea);
+
+      for (final text in ['你好世界', '你好世界今天', '你好世界今天开会']) {
+        await send(tester, CapsuleStateData.listening(text: text));
+        expect(find.text(text), findsOneWidget);
+      }
+      await send(tester, CapsuleStateData.processing(text: '你好世界今天开会'));
+      await send(tester, CapsuleStateData.polishing(original: '你好世界今天开会'));
+      await send(
+          tester,
+          CapsuleStateData.polishing(
+              original: '你好世界今天开会',
+              polished: '你好。',
+              stage: PolishStage.translating));
+      expect(find.text('正在翻译…'), findsOneWidget);
+      expect(resizes, 1);
+      await finish(tester);
+    });
+  }
+
+  testWidgets('再次按键从圆点开始，没有上一次的文字、大小和位置', (tester) async {
+    await start(tester, bottom);
+    await press(tester);
+    await send(tester, CapsuleStateData.listening(text: '上一次'));
+    expect(find.text('上一次'), findsOneWidget);
+
+    // 还停在上一次的状态 (idle 晚于隐藏约 100ms)，立即再次按键
+    await send(tester, CapsuleStateData.processing(text: '上一次'));
+    await service.hide();
+    states.add(CapsuleStateData.warmingUp());
+    final showing = service.show();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.text('上一次'), findsNothing);
+      expect(card, findsNothing);
+    }
+    await showing;
+    await tester.pump();
+    expect(bounds, bottom & dotSize);
+    expect(find.byType(VoiceOrb), findsOneWidget);
+    expect(resizes, 1, reason: '旧文字不能触发展开');
+
+    await send(tester, CapsuleStateData.listening(text: '这一次'));
+    expect(find.text('这一次'), findsOneWidget);
+    expect(resizes, 2);
+    await finish(tester);
+  });
+
+  testWidgets('窗口可见时重试：回到圆点，位置不变，不再缩放窗口', (tester) async {
+    await start(tester, bottom);
+    await press(tester);
+    final dot = bottom + const Offset(200, 60);
+    await send(tester, CapsuleStateData.error(CapsuleErrorType.audioDeviceBusy));
+    expect(card, findsOneWidget);
+    expect(service.preventAutoHide, isTrue);
+
+    await send(tester, CapsuleStateData.warmingUp());
+    expect(card, findsNothing);
+    expect(service.preventAutoHide, isFalse);
+    expect(bounds.topLeft + tester.getCenter(find.byType(VoiceOrb)), dot);
+    expect(regions.last!.shift(bounds.topLeft).center, dot);
+    await send(tester, CapsuleStateData.listening(text: '你好'));
+    expect(find.text('你好'), findsOneWidget);
+    expect(resizes, 1);
+    await finish(tester);
+  });
+
+  testWidgets('放大一直没有完成：卡片和按钮照样出现，用整窗接收点击', (tester) async {
+    await start(tester, middle);
+    await press(tester);
+    stuckBounds = Completer();
+    await send(tester, CapsuleStateData.error(CapsuleErrorType.audioDeviceBusy));
+    expect(card, findsNothing);
+    await run(tester, 1000);
+    expect(card, findsOneWidget);
+    expect(find.text('刷新检测'), findsOneWidget);
+    expect(regions.last, isNull);
+    await finish(tester);
+  });
+
+  testWidgets('点击区域跟随圆点和卡片，大小不变时不重复设置', (tester) async {
+    await start(tester, middle);
+    await press(tester);
+    expect(regions.single!.center, const Offset(200, 60));
+    expect(regions.single!.width, inInclusiveRange(70, 120));
+
+    await send(tester, CapsuleStateData.listening(text: '一'));
+    await run(tester, 400);
+    expect(regions.last, tester.getRect(card));
+    final count = regions.length;
+    await send(tester, CapsuleStateData.listening(text: '一二'));
+    await send(tester, CapsuleStateData.listening(text: '一二三'));
+    expect(regions, hasLength(count));
+
+    await send(tester, CapsuleStateData.listening(text: '很长的一句话' * 10));
+    await run(tester, 400);
+    expect(regions, hasLength(count + 1));
+    expect(regions.last, tester.getRect(card));
+    await finish(tester);
+  });
+
+  testWidgets('错误按钮都在点击区域内', (tester) async {
+    for (final at in [middle, bottom]) {
+      await start(tester, at);
+      await press(tester);
+      await send(
+          tester,
+          CapsuleStateData.error(CapsuleErrorType.socketError,
+              preservedText: '没有上屏的文字'));
+      await run(tester, 400);
+      for (final label in ['复制文本', '重试提交', '放弃']) {
+        final button = tester.getRect(find.text(label));
+        expect(regions.last!.expandToInclude(button), regions.last);
+      }
+      await finish(tester);
+    }
+  });
+}

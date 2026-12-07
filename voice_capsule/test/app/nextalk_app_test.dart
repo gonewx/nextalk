@@ -1,40 +1,26 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/app/nextalk_app.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
-import 'package:voice_capsule/ui/capsule_widget.dart';
-import 'package:voice_capsule/ui/gradient_text_flow.dart';
+import 'package:voice_capsule/ui/voice_card.dart';
+import 'package:voice_capsule/ui/voice_orb.dart';
 
-/// 辅助函数: 查找文本 (支持普通 Text 和 GradientTextFlowWithFade)
-Finder findTextInCapsule(String text) {
-  return find.byWidgetPredicate((widget) {
-    if (widget is GradientTextFlowWithFade) {
-      return widget.text == text;
-    }
-    return false;
-  });
+/// 辅助函数: 验证文本显示在卡片中
+void expectTextInCard(WidgetTester tester, String text) {
+  expect(
+      find.descendant(
+          of: find.byKey(VoicePanel.cardKey), matching: find.text(text)),
+      findsOneWidget);
 }
 
-/// 辅助函数: 验证文本是否显示在胶囊中
-void expectTextInCapsule(WidgetTester tester, String text) {
-  // 先尝试普通 Text
-  final textFinder = find.text(text);
-  if (textFinder.evaluate().isNotEmpty) {
-    expect(textFinder, findsOneWidget);
-    return;
-  }
-  // 再尝试 GradientTextFlowWithFade
-  final gradientFinder = findTextInCapsule(text);
-  expect(gradientFinder, findsOneWidget,
-      reason: '文本 "$text" 未在普通 Text 或 GradientTextFlowWithFade 中找到');
-}
-
-/// 辅助函数: 验证文本不存在
-void expectTextNotInCapsule(WidgetTester tester, String text) {
-  expect(find.text(text), findsNothing);
-  expect(findTextInCapsule(text), findsNothing);
+/// 辅助函数: 验证只有圆点，没有卡片和文字
+void expectDotOnly(WidgetTester tester) {
+  expect(find.byType(VoiceOrb), findsOneWidget);
+  expect(find.byKey(VoicePanel.cardKey), findsNothing);
+  expect(find.byType(Text), findsNothing);
 }
 
 /// 测试用 ModelManager，模拟模型已就绪状态
@@ -62,7 +48,7 @@ void main() {
       await stateController.close();
     });
 
-    testWidgets('应该正确渲染 CapsuleWidget', (tester) async {
+    testWidgets('应该正确渲染 VoicePanel', (tester) async {
       await tester.pumpWidget(NextalkApp(
         stateController: stateController,
         modelManager: testModelManager,
@@ -70,7 +56,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.byType(CapsuleWidget), findsOneWidget);
+      expect(find.byType(VoicePanel), findsOneWidget);
     });
 
     testWidgets('初始状态应该是 listening (便于开发调试)', (tester) async {
@@ -81,11 +67,11 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      // listening 状态 (无文本) 应该显示 hint
-      expect(find.text('正在聆听...'), findsOneWidget);
+      // listening 状态 (无文本) 应该只显示圆点
+      expectDotOnly(tester);
     });
 
-    testWidgets('listening 状态 (无文本) 应该显示 hint', (tester) async {
+    testWidgets('listening 状态 (无文本) 应该只显示圆点', (tester) async {
       await tester.pumpWidget(NextalkApp(
         stateController: stateController,
         modelManager: testModelManager,
@@ -93,10 +79,10 @@ void main() {
       await tester.pump(); // 首帧
 
       stateController.add(CapsuleStateData.listening());
-      await tester.pump(); // 等待 StreamBuilder 更新
+      await tester.pump(); // 等待状态更新
       await tester.pump(const Duration(milliseconds: 100)); // 等待动画第一帧
 
-      expect(find.text('正在聆听...'), findsOneWidget);
+      expectDotOnly(tester);
     });
 
     testWidgets('listening 状态 (有文本) 应该显示识别文本', (tester) async {
@@ -110,7 +96,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expectTextInCapsule(tester, '你好');
+      expectTextInCard(tester, '你好');
     });
 
     testWidgets('processing 状态应该继续显示文本', (tester) async {
@@ -124,7 +110,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expectTextInCapsule(tester, '你好世界');
+      expectTextInCard(tester, '你好世界');
     });
 
     testWidgets('error 状态 (socketError) 应该显示错误消息', (tester) async {
@@ -168,45 +154,45 @@ void main() {
       stateController.add(CapsuleStateData.listening());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('正在聆听...'), findsOneWidget);
+      expectDotOnly(tester);
 
       // listening (有文本)
       stateController.add(CapsuleStateData.listening(text: '你好'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expectTextInCapsule(tester, '你好');
+      expectTextInCard(tester, '你好');
 
       // listening -> processing
       stateController.add(CapsuleStateData.processing(text: '你好世界'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expectTextInCapsule(tester, '你好世界');
+      expectTextInCard(tester, '你好世界');
 
       // processing -> idle
       stateController.add(CapsuleStateData.idle());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       // idle 状态文本清空
-      expectTextNotInCapsule(tester, '你好世界');
+      expect(find.text('你好世界'), findsNothing);
     });
 
-    testWidgets('StreamBuilder 应该自动管理订阅生命周期', (tester) async {
+    testWidgets('连续的状态更新都应该显示', (tester) async {
       await tester.pumpWidget(NextalkApp(
         stateController: stateController,
         modelManager: testModelManager,
       ));
       await tester.pump();
 
-      // 发送多个状态更新，确保 StreamBuilder 正常工作
+      // 发送多个状态更新，确保订阅正常工作
       stateController.add(CapsuleStateData.listening(text: '测试1'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expectTextInCapsule(tester, '测试1');
+      expectTextInCard(tester, '测试1');
 
       stateController.add(CapsuleStateData.listening(text: '测试2'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expectTextInCapsule(tester, '测试2');
+      expectTextInCard(tester, '测试2');
     });
   });
 }

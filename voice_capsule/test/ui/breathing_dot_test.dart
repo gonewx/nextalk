@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/capsule_colors.dart';
+import 'package:voice_capsule/services/animation_ticker_service.dart';
 import 'package:voice_capsule/ui/breathing_dot.dart';
 
 Widget buildTestWidget(Widget child) {
@@ -166,5 +167,32 @@ void main() {
       // Should not throw any errors
       expect(find.byType(BreathingDot), findsNothing);
     });
+  });
+
+  testWidgets('只有动画中的圆点在显示时，全局 ticker 才运行', (tester) async {
+    final service = AnimationTickerService.instance;
+    Widget dots(List<bool> animate) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(children: [
+            for (final (i, a) in animate.indexed)
+              BreathingDot(key: ValueKey(i), animate: a)
+          ]),
+        );
+    expect(service.isRunning, isFalse);
+    await tester.pumpWidget(dots([true, true]));
+    await tester.pump(const Duration(milliseconds: 100));
+    final scale = service.breathingScale;
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(service.breathingScale, isNot(scale));
+
+    await tester.pumpWidget(dots([true]));
+    expect(service.isRunning, isTrue);
+    await tester.pumpWidget(dots([false]));
+    expect(service.isRunning, isFalse);
+    await tester.pumpWidget(dots([true]));
+    expect(service.isRunning, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    expect(service.isRunning, isFalse);
+    expect(tester.binding.transientCallbackCount, 0);
   });
 }

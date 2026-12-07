@@ -5,7 +5,6 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 
 import 'app/nextalk_app.dart';
-import 'services/animation_ticker_service.dart';
 import 'constants/app_info.dart';
 import 'constants/hotkey_constants.dart';
 import 'constants/settings_constants.dart';
@@ -456,9 +455,6 @@ Future<void> main(List<String> args) async {
       exit(0);
     }
 
-    // 启动动画预热服务 (确保呼吸灯无延迟显示)
-    AnimationTickerService.instance.start();
-
     // Story 3-7: 初始化诊断日志系统
     await DiagnosticLogger.instance.initialize();
     DiagnosticLogger.instance.info('main', '应用启动 (SCP-002 极简架构)');
@@ -657,9 +653,6 @@ Future<void> main(List<String> args) async {
     // 10. 设置托盘回调 (AC12: 释放所有资源, AC16: 重连 Fcitx5)
     TrayService.instance.onBeforeExit = () async {
       DiagnosticLogger.instance.info('main', '开始清理资源...');
-
-      // 停止动画预热服务
-      AnimationTickerService.instance.stop();
 
       // 停止单实例服务
       await SingleInstance.instance.dispose();

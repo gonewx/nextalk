@@ -538,4 +538,72 @@ void main() {
       );
     });
   });
+
+  group('cardPlacement 卡片窗口的位置', () {
+    const area = Rect.fromLTWH(0, 32, 2560, 1408);
+    const cardSize =
+        Size(WindowConstants.windowWidth, WindowConstants.cardWindowHeight);
+
+    test('下方放得下时位置不变，向下展开', () {
+      expect(WindowConstants.cardPlacement(const Offset(100, 200), [area]),
+          (position: const Offset(100, 200), upward: false));
+      // 刚好放得下
+      expect(WindowConstants.cardPlacement(const Offset(100, 1160), [area]),
+          (position: const Offset(100, 1160), upward: false));
+    });
+
+    test('工作区底部时上移 160，向上展开', () {
+      expect(WindowConstants.cardPlacement(const Offset(100, 1161), [area]),
+          (position: const Offset(100, 1001), upward: true));
+      final dot = WindowConstants.defaultPosition(area);
+      expect(WindowConstants.cardPlacement(dot, [area]),
+          (position: dot - const Offset(0, 160), upward: true));
+    });
+
+    test('副屏在负坐标时按副屏计算', () {
+      const left = Rect.fromLTWH(-1920, -300, 1920, 1080);
+      // 在主屏上是下方放得下的高度，在副屏已经到底
+      expect(
+          WindowConstants.cardPlacement(const Offset(-1500, 640), [area, left]),
+          (position: const Offset(-1500, 480), upward: true));
+      expect(
+          WindowConstants.cardPlacement(const Offset(-1500, -250), [area, left]),
+          (position: const Offset(-1500, -250), upward: false));
+    });
+
+    test('上下都放不下时钳进工作区', () {
+      const low = Rect.fromLTWH(0, 32, 800, 300);
+      final placed =
+          WindowConstants.cardPlacement(const Offset(100, 82), [low]);
+      expect(placed, (position: const Offset(100, 52), upward: false));
+      expect(low.expandToInclude(placed.position & cardSize), low);
+      // 工作区比卡片窗口还矮：贴顶
+      expect(
+          WindowConstants.cardPlacement(
+              const Offset(100, 60), [const Rect.fromLTWH(0, 32, 800, 200)]),
+          (position: const Offset(100, 32), upward: false));
+    });
+
+    test('圆点窗口有一部分在工作区外时，卡片仍完整可见', () {
+      for (final dot in const [
+        Offset(-180, 500),
+        Offset(2350, 500),
+        Offset(100, 1380),
+        Offset(100, -20),
+        Offset(2350, 1380),
+      ]) {
+        final placed = WindowConstants.cardPlacement(dot, [area]);
+        expect(area.expandToInclude(placed.position & cardSize), area,
+            reason: '$dot -> $placed');
+        expect(placed.upward, dot.dy > 1000);
+      }
+    });
+
+    test('拿不到工作区时位置不变，向下展开', () {
+      for (final areas in <List<Rect>?>[null, [], [Rect.zero]]) {
+        expect(WindowConstants.cardPlacement(const Offset(100, 1400), areas),
+            (position: const Offset(100, 1400), upward: false));
+      }
+    });
+  });
 }

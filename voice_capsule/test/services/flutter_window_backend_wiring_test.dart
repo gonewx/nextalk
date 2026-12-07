@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,6 +52,13 @@ void main() {
   late int focusedReads;
   late List<String> calls;
 
+  /// 每次改变窗口几何的参数，以及每次设置的点击区域 (null 为整窗)
+  late List<Map<String, dynamic>> boundsCalls;
+  late List<Map<String, dynamic>?> regions;
+
+  /// 在假窗口管理器处理之前执行，可以等待（模拟卡住）或抛出（模拟失败）
+  late Future<void> Function(MethodCall call)? intercept;
+
   /// 模拟 WM 在 resize 时顺带平移窗口（实测 4600,1300 → 4580,900）
   late Offset? resizeInducedShift;
 
@@ -70,11 +79,15 @@ void main() {
     nativeMaximized = false;
     focusedReads = 0;
     calls = <String>[];
+    boundsCalls = [];
+    regions = [];
+    intercept = null;
     resizeInducedShift = null;
     mapPseudoPosition = null;
 
     Future<dynamic> handleWindowCall(MethodCall call) async {
       calls.add(call.method);
+      if (intercept != null) await intercept!(call);
       switch (call.method) {
         case 'getBounds':
           return <String, dynamic>{
@@ -85,6 +98,7 @@ void main() {
           };
         case 'setBounds':
           final args = (call.arguments as Map).cast<String, dynamic>();
+          boundsCalls.add(args);
           final width = (args['width'] as num?)?.toDouble() ?? bounds.width;
           final height = (args['height'] as num?)?.toDouble() ?? bounds.height;
           var left = (args['x'] as num?)?.toDouble() ?? bounds.left;
@@ -138,11 +152,20 @@ void main() {
           calls.add('showCapsule');
           return handleWindowCall(const MethodCall('show'));
         }
+        if (call.method == 'setBounds') {
+          calls.add('atomicBounds');
+          return handleWindowCall(call);
+        }
+        if (call.method == 'setInputRegion') {
+          if (intercept != null) await intercept!(call);
+          regions.add((call.arguments as Map?)?.cast<String, dynamic>());
+        }
         return null;
       });
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(srChannel, (MethodCall call) async {
+      if (intercept != null) await intercept!(call);
       switch (call.method) {
         case 'getPrimaryDisplay':
           return displayJson(
@@ -589,7 +612,7 @@ void main() {
       resizeInducedShift = const Offset(4580, 900);
       await backend.setSize(
         WindowConstants.windowWidth,
-        WindowConstants.windowHeightExpanded,
+        WindowConstants.cardWindowHeight,
       );
 
       // 关键：不等静置窗结束就 hide() —— 这条路径完全绕过防抖，
@@ -613,7 +636,7 @@ void main() {
       resizeInducedShift = const Offset(2680, 400);
       await backend.setSize(
         WindowConstants.windowWidth,
-        WindowConstants.windowHeightExpanded,
+        WindowConstants.cardWindowHeight,
       );
 
       expect(
@@ -658,6 +681,382 @@ void main() {
       );
       // 用户原位置不被回钳动作覆盖
       expect(await readStored(), (nearBottom.dx, nearBottom.dy));
+    });
+  });
+
+  group('卡片窗口 (真实接线)', () {
+    const dotSize = WindowConstants.defaultWindowSize;
+    const cardSize = WindowConstants.cardWindowSize;
+    const middle = Offset(3000, 500);
+    final bottom = Offset(3000, primaryWorkArea.bottom - dotSize.height - 10);
+
+    Map<String, Object> saved(Offset at) => {
+          WindowConstants.positionXKey: at.dx,
+          WindowConstants.positionYKey: at.dy,
+        };
+
+    /// 显示圆点并等抑制窗口结束
+    Future<void> showDot(Offset at) async {
+      await createBackend(saved(at));
+      await backend.show();
+      await settleSuppression();
+      boundsCalls.clear();
+    }
+
+    /// 等隐藏之后的收起完成
+    Future<void> settleCollapse() =>
+        Future<void>.delayed(const Duration(milliseconds: 20));
+
+    for (final (name, at, shift) in [
+      ('向下', middle, Offset.zero),
+      ('向上', bottom, const Offset(0, -160)),
+    ]) {
+      group(name, () {
+        final upward = shift != Offset.zero;
+
+        test('一次调用同时改变位置和大小，隐藏后恢复，保存的坐标不变', () async {
+          await showDot(at);
+          expect(await backend.expandCard(), upward);
+          expect(backend.cardUpward.value, upward);
+          expect(bounds, (at + shift) & cardSize);
+          expect(boundsCalls, hasLength(1),
+              reason: '分两次改变会有一帧位置或大小不对');
+
+          await settleSuppression();
+          await backend.hide();
+          await settleCollapse();
+          expect(bounds, at & dotSize);
+          expect(backend.windowSize, dotSize);
+          expect(backend.cardUpward.value, isFalse);
+          expect(await readStored(), (at.dx, at.dy));
+
+          await backend.show();
+          expect(bounds, at & dotSize);
+        });
+
+        test('展开期间拖动，保存对应的圆点位置', () async {
+          await showDot(at);
+          await backend.expandCard();
+          await settleSuppression();
+          simulateUserDrag(backend, bounds.topLeft + const Offset(30, 40));
+          await settleDebounce();
+          expect(await readStored(), (at.dx + 30, at.dy + 40));
+          await backend.hide();
+          await settleCollapse();
+          expect(bounds, (at + const Offset(30, 40)) & dotSize);
+          expect(await readStored(), (at.dx + 30, at.dy + 40));
+        });
+
+        test('拖动后不等防抖就隐藏或退出，同样保存圆点位置', () async {
+          await showDot(at);
+          await backend.expandCard();
+          await settleSuppression();
+          simulateUserDrag(backend, bounds.topLeft + const Offset(30, 40));
+          await backend.hide();
+          expect(await readStored(), (at.dx + 30, at.dy + 40));
+
+          await backend.show();
+          expect(bounds, (at + const Offset(30, 40)) & dotSize);
+          await backend.expandCard();
+          await settleSuppression();
+          simulateUserDrag(backend, bounds.topLeft - const Offset(30, 40));
+          await backend.dispose();
+          expect(await readStored(), (at.dx, at.dy));
+        });
+      });
+    }
+
+    test('窗口管理器在放大时顺带移动窗口，不影响保存和恢复', () async {
+      await showDot(bottom);
+      resizeInducedShift = const Offset(2990, 900);
+      await backend.expandCard();
+      backend.onWindowMove();
+      await settleSuppression();
+      await settleDebounce();
+      resizeInducedShift = null;
+      await backend.hide();
+      await settleCollapse();
+      expect(await readStored(), (bottom.dx, bottom.dy));
+      expect(bounds, bottom & dotSize);
+    });
+
+    test('没有保存过位置时，展开和收起也不写入位置', () async {
+      await createBackend({});
+      await backend.show();
+      await backend.expandCard();
+      await settleSuppression();
+      await backend.hide();
+      await settleCollapse();
+      expect(await readStored(), (null, null));
+      expect(bounds, expectedDefaultPosition & dotSize);
+    });
+
+    test('显示后马上展开，以恢复的目标为准，不用还没移动到位的坐标', () async {
+      await createBackend(saved(bottom));
+      await backend.show();
+      // 窗口管理器还没处理移动请求
+      bounds = const Offset(58, 0) & dotSize;
+      expect(await backend.expandCard(), isTrue);
+      expect(bounds, (bottom - const Offset(0, 160)) & cardSize);
+    });
+
+    test('显示过程中要求展开：等位置恢复后再放大', () async {
+      await createBackend(saved(bottom));
+      mapPseudoPosition = const Offset(58, 0);
+      final showing = backend.show();
+      final expanding = backend.expandCard();
+      await showing;
+      expect(await expanding, isTrue);
+      expect(bounds, (bottom - const Offset(0, 160)) & cardSize);
+    });
+
+    test('多次要求展开只放大一次', () async {
+      await showDot(middle);
+      final first = backend.expandCard();
+      await Future.wait([first, backend.expandCard()]);
+      await backend.expandCard();
+      expect(boundsCalls, hasLength(1));
+    });
+
+    test('放大由一个原生请求同时改变位置和大小', () async {
+      await showDot(bottom);
+      calls.clear();
+      await backend.expandCard();
+      expect(calls.where((c) => c.endsWith('Bounds') && c != 'getBounds'),
+          ['atomicBounds', 'setBounds'],
+          reason: 'setBounds 是假窗口对同一个请求的记录');
+      expect(bounds.size, cardSize);
+    });
+
+    test('展开未完成时隐藏再显示：最终是圆点大小，位置不漂移', () async {
+      for (final method in ['getAllDisplays', 'setBounds']) {
+        await showDot(bottom);
+        final gate = Completer<void>();
+        intercept = (call) async {
+          if (call.method == method) await gate.future;
+        };
+        final expanding = backend.expandCard();
+        await settleCollapse();
+        await backend.hide();
+        final showing = backend.show();
+        intercept = null;
+        gate.complete();
+        await expanding;
+        await showing;
+        await settleCollapse();
+        expect(bounds, bottom & dotSize, reason: method);
+        expect(backend.windowSize, dotSize);
+        expect(backend.cardUpward.value, isFalse);
+        expect(await readStored(), (bottom.dx, bottom.dy));
+        // 新的一次仍能展开
+        expect(await backend.expandCard(), isTrue);
+        expect(bounds.size, cardSize);
+        await backend.dispose();
+      }
+    });
+
+    test('连续多次展开、隐藏、显示，位置不漂移', () async {
+      await showDot(bottom);
+      for (var i = 0; i < 5; i++) {
+        unawaited(backend.expandCard());
+        await backend.hide();
+        await backend.show();
+        await backend.expandCard();
+        await backend.hide();
+        await backend.show();
+      }
+      expect(bounds, bottom & dotSize);
+      expect(await readStored(), (bottom.dx, bottom.dy));
+    });
+
+    test('hide() 不等待收起，show() 等收起完成再映射窗口', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'setBounds') await gate.future;
+      };
+      await backend.hide().timeout(const Duration(milliseconds: 100));
+      expect(nativeVisible, isFalse);
+
+      calls.clear();
+      final showing = backend.show();
+      await settleCollapse();
+      expect(calls, isNot(contains('showCapsule')));
+      intercept = null;
+      gate.complete();
+      await showing;
+      expect(nativeVisible, isTrue);
+      expect(bounds, bottom & dotSize);
+    });
+
+    test('收起一直卡住时，show() 仍在限定时间内返回', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'setBounds') await gate.future;
+      };
+      await backend.hide();
+      await backend.show().timeout(const Duration(seconds: 2));
+      expect(nativeVisible, isTrue);
+      expect(backend.isVisible, isTrue);
+      intercept = null;
+      gate.complete();
+    });
+
+    test('等待收起期间取消显示，窗口保持隐藏', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'setBounds') await gate.future;
+      };
+      await backend.hide();
+      final showing = backend.show();
+      await backend.hide();
+      intercept = null;
+      gate.complete();
+      await showing;
+      expect(nativeVisible, isFalse);
+      expect(backend.isVisible, isFalse);
+    });
+
+    test('隐藏还没完成时再次显示，窗口最终可见', () async {
+      await showDot(middle);
+      final hiding = backend.hide();
+      await backend.show();
+      await hiding;
+      expect(nativeVisible, isTrue);
+      expect(backend.isVisible, isTrue);
+    });
+
+    test('放大失败时不抛异常，拖动仍保存真实位置', () async {
+      await showDot(bottom);
+      intercept = (call) async {
+        if (call.method == 'setBounds') throw PlatformException(code: 'x');
+      };
+      expect(await backend.expandCard(), isFalse);
+      intercept = null;
+      expect(bounds, bottom & dotSize);
+      await settleSuppression();
+      simulateUserDrag(backend, bottom - const Offset(50, 60));
+      await backend.hide();
+      await settleCollapse();
+      expect(await readStored(), (bottom.dx - 50, bottom.dy - 60));
+    });
+
+    test('显示器查询失败时原地向下展开', () async {
+      await showDot(bottom);
+      intercept = (call) async {
+        if (call.method == 'getAllDisplays') throw PlatformException(code: 'x');
+      };
+      expect(await backend.expandCard(), isFalse);
+      expect(bounds, bottom & cardSize);
+    });
+
+    test('收起失败不抛异常，下次显示时补上', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      intercept = (call) async {
+        if (call.method == 'setBounds') throw PlatformException(code: 'x');
+      };
+      await backend.hide();
+      await settleCollapse();
+      intercept = null;
+      await backend.show();
+      expect(bounds, bottom & dotSize);
+      expect(backend.windowSize, dotSize);
+    });
+
+    test('隐藏时和设置模式下不展开', () async {
+      await createBackend(saved(middle));
+      expect(await backend.expandCard(), isFalse);
+      expect(bounds.size, dotSize);
+      backend.configurationMode = true;
+      await backend.show();
+      boundsCalls.clear();
+      expect(await backend.expandCard(), isFalse);
+      expect(boundsCalls, isEmpty);
+    });
+
+    test('卡片还开着就进入设置：收起先完成，设置尺寸不被覆盖', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      await backend.hide();
+      backend.configurationMode = true;
+      await backend.setSize(720, 680);
+      await settleCollapse();
+      expect(bounds.size, const Size(720, 680));
+      expect(backend.windowSize, const Size(720, 680));
+    });
+
+    test('内容可见标记：映射前置位，隐藏后清除', () async {
+      await createBackend(saved(middle));
+      expect(backend.contentVisible.value, isFalse);
+      bool? atMap;
+      intercept = (call) async {
+        if (call.method == 'show') atMap = backend.contentVisible.value;
+      };
+      await backend.show();
+      expect(atMap, isTrue);
+      await backend.hide();
+      expect(backend.contentVisible.value, isFalse);
+    });
+
+    test('show() 等界面清掉旧内容，但不会无限等待', () async {
+      await showDot(middle);
+      final cleared = Completer<void>();
+      backend.onHidden = () => cleared.future;
+      await backend.hide();
+      calls.clear();
+      final showing = backend.show();
+      await settleCollapse();
+      expect(calls, isNot(contains('showCapsule')));
+      cleared.complete();
+      await showing;
+      expect(calls, contains('showCapsule'));
+
+      backend.onHidden = () => Completer<void>().future;
+      await backend.hide();
+      await backend.show().timeout(const Duration(seconds: 2));
+      expect(nativeVisible, isTrue);
+    });
+
+    test('点击区域：相同时不重复发送，展开前恢复整窗', () async {
+      await showDot(middle);
+      const dot = Rect.fromLTWH(152, 12, 96, 96);
+      await backend.setInputRegion(dot);
+      await backend.setInputRegion(dot);
+      expect(regions, [
+        {'x': 152, 'y': 12, 'width': 96, 'height': 96}
+      ]);
+      await backend.expandCard();
+      expect(regions, hasLength(2));
+      expect(regions.last, isNull);
+      // 小数向外取整
+      await backend.setInputRegion(const Rect.fromLTRB(10.5, 31.2, 390, 99.1));
+      expect(regions.last, {'x': 10, 'y': 31, 'width': 380, 'height': 69});
+      await backend.hide();
+      await settleCollapse();
+      expect(regions.last, isNull);
+    });
+
+    test('点击区域：设置失败时退回整窗，设置模式下不限制', () async {
+      await showDot(middle);
+      intercept = (call) async {
+        if (call.method == 'setInputRegion' && call.arguments != null) {
+          throw PlatformException(code: 'x');
+        }
+      };
+      await backend.setInputRegion(const Rect.fromLTWH(0, 0, 10, 10));
+      expect(regions, [null]);
+      intercept = null;
+      regions.clear();
+      await backend.hide();
+      backend.configurationMode = true;
+      await backend.setInputRegion(const Rect.fromLTWH(0, 0, 10, 10));
+      expect(regions, isEmpty);
     });
   });
 
@@ -799,6 +1198,34 @@ void main() {
       await disposal;
 
       expect(await readStored(), (3100.0, 980.0));
+    });
+
+    test('WindowService 的展开、收起和设置模式的点击区域', () async {
+      SharedPreferences.setMockInitialValues({
+        WindowConstants.positionXKey: 3000.0,
+        WindowConstants.positionYKey: 1300.0,
+      });
+      installStubs();
+      activeBackend = null;
+      final service = WindowService.instance;
+      await service.initialize();
+      expect(service.contentVisible.value, isFalse);
+      await service.show();
+      expect(service.contentVisible.value, isTrue);
+      expect(await service.expandCard(), isTrue);
+      expect(service.cardUpward.value, isTrue);
+      expect(bounds, const Rect.fromLTWH(3000, 1140, 400, 280));
+      await service.collapseCard();
+      expect(bounds, const Rect.fromLTWH(3000, 1300, 400, 120));
+
+      const dot = Rect.fromLTWH(152, 12, 96, 96);
+      await service.setInputRegion(dot);
+      await service.hide();
+      await service.setConfigurationMode(true);
+      expect(regions.last, isNull);
+      await service.setConfigurationMode(false);
+      await service.setInputRegion(dot);
+      expect(regions.last, isNotNull);
     });
   });
 }
