@@ -127,7 +127,7 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 - **Dot**: shrinks to 0.85 of its size while recording, a darker red (colors in 2.1), without waves; it does not follow the voice and only breathes calmly with a 2-second period, changing size by ±3.5%. Recording has stopped and recognition is being finished. Size, waves and color all differ, not color alone.
 - **Transition from recording**: the dot shrinks and the color darkens while the waves and the level movement fade smoothly to 0, without a jump (see 5.2); the glow on the card weakens at the same time.
-- **Content**: if there is text, the card and the recognized text stay and "Esc to cancel" still works; with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
+- **Content**: if there is text, the card and the recognized text stay. "Esc to cancel" still works until recognition has finished; once the commit begins, Esc is returned to the user's app (see [architecture 4.1.3](architecture.md#413-three-tier-text-injection-and-clipboard-fallback)); with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
 
 #### State D: Polishing and Translating
 
@@ -328,7 +328,7 @@ Only replaces the 3D dot when the shader is unavailable.
 | Period | `2000ms` |
 | Glow Effect | Box shadow with radius `8 × scale`, opacity `0.6` |
 | Color | Disabled while warming up, Accent Red while recording, `#FFA3AB` while processing (light red; the dark red of the 3D dot is hard to see without highlights), otherwise the base color from 2.1 |
-| Color Change | `250ms`, `Curves.easeOut` |
+| Color and Size Change | `250ms`, `Curves.easeOut`; with reduced motion the size changes at once |
 
 ### 5.2 3D Dot (Voice Orb)
 

@@ -239,7 +239,7 @@ v0.2.14 引入的 GNOME 扩展后端此前未在本文记录。自 v0.3.3（2026
 | 2b. Panel 不可用或返回 ERR | 尝试 `Main.inputMethod.commit()`；拒绝 X11/XWayland、无窗口焦点及 `currentFocus` 为 null 的情况（getter 为 undefined 时检查 `_currentFocus`） |
 | 3. 扩展不可用、D-Bus 失败/超时或内部两条路径均失败 | 复制到剪贴板；扩展在两条路径均失败时返回 ERR |
 
-Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 从按键开始录音起捕获 Esc 取消输入，不等窗口出现，也无需让语音窗口获取焦点。
+Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 从按键开始录音起捕获 Esc 取消输入，到开始上屏时归还；不等窗口出现，也无需让语音窗口获取焦点。
 
 保留剪贴板行为：
 
@@ -251,8 +251,10 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 **上屏失败和取消**：
 
 * Fcitx5 连得上但发送失败时，插件可能已经收到文字，所以不换后端，也不自动重发：文字留在错误卡片里，由用户复制、重试或放弃。剪贴板写入失败也一样。卡片的行为见[界面规范 7.2、7.3](front-end-spec_zh.md#72-错误操作按钮)。
-* 连接 Fcitx5 可能要十几秒（每次最多 5 秒，共 3 次）。写入之前按 Esc，文字作废；开始写入之后不再取消。连接期间退出应用，文字也会丢失。
-* 上一段还在上屏时收到 `show`（按住说话）：等它结束再开始录音，期间松开或按 Esc 就不再开始；上一段出错时先显示错误，不开始录音。此时的切换键不起作用；润色中按任何快捷键见 §4.6。
+* 连接 Fcitx5 可能要十几秒（每次最多 5 秒，共 3 次）。连接期间退出应用，文字会丢失。
+* 开始上屏时，Esc 已经归还给用户的应用，用切换键、按住说话还是“重试提交”都一样：这时按 Esc 不影响 Nextalk，文字照常上屏。要作废文字，执行 `nextalk-toggle cancel` 或 `nextalk --cancel`，只在文字写入 Fcitx5、交给 GNOME 扩展或剪贴板之前有效。
+* 经过润色或翻译的文字，取消命令也不作废：润色中执行，放弃润色、上屏原话；润色完成后执行，结果照常上屏。上屏失败后“重试提交”时，取消命令照样能作废它。
+* 上一段还在上屏时收到 `show`（按住说话）：等它结束再开始录音，等待期间重新捕获 Esc。松开只放弃这次录音；按 Esc 或执行取消命令，除了放弃这次录音，还会作废还没写入的上一段文字，经过润色或翻译的除外。上一段出错时先显示错误，不开始录音。此时的切换键不起作用。从开始润色到上屏结束，`show` 不排队，也不开始录音；润色中按任何快捷键见 §4.6。
 
 **已知缺口与维护风险**：纯 XIM 应用尚未验证（实测 VM 中 GNOME 启动 `ibus-daemon` 未带 `--xim`）；Qt-X11 和 Electron 尚未验证。非 GNOME 桌面使用 IBus 且无 Fcitx5 时仍只能走剪贴板。`_panelService` 是 gnome-shell 私有字段，升级可能变更，因此保留 inputMethod 路径兜底。SCP-002 否定的是在 emoji 专用槽位注册 **Panel Extension**，并非通过既有的**主 Panel** 提交。详见[研究与 VM 回归记录](research/ibus-support-2026.md#81-poc-实测结果2026-11-01)。
 
