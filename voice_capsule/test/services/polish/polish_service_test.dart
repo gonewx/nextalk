@@ -177,16 +177,72 @@ void main() {
   test('translate uses polished text', () async {
     replies.add(Reply(['四点开会。']));
     replies.add(Reply(['Meeting at 4.']));
-    final stages = <PolishStage>[];
+    final reports = <(PolishStage, String)>[];
     final out = await make().run('嗯四点开会', SubmitMode.translate,
-        onPartial: (stage, p) => stages.add(stage));
+        onPartial: (stage, p) => reports.add((stage, p)));
     expect(bodies.length, 2);
     final msgs = (bodies[1]['messages'] as List).cast<Map>();
     final lastUser = msgs.lastWhere((m) => m['role'] == 'user');
     expect(lastUser['content'], '四点开会。');
     expect(out.text, 'Meeting at 4.');
     expect(out.usedOriginal, isFalse);
-    expect(stages, [PolishStage.polishing, PolishStage.translating]);
+    expect(reports, [
+      (PolishStage.polishing, '四点开会。'),
+      (PolishStage.polishing, '四点开会。'),
+      (PolishStage.translating, ''),
+      (PolishStage.translating, 'Meeting at 4.'),
+    ]);
+  });
+
+  test('翻译一开始就报告阶段，并先给出实际送去翻译的润色结果', () async {
+    replies.add(Reply(['把杰森', '发给我。 ']));
+    replies.add(Reply([], hang: true));
+    final reports = <(PolishStage, String)>[];
+    final translating = Completer<void>();
+    final cancel = PolishCancel();
+    final running = make(
+            processor: const TextPostProcessor(replacements: {'杰森': 'JSON'}))
+        .run('嗯把杰森发给我', SubmitMode.translate, cancel: cancel,
+            onPartial: (stage, p) {
+      reports.add((stage, p));
+      if (stage == PolishStage.translating) translating.complete();
+    });
+    // 模型还没有输出任何译文
+    await translating.future.timeout(const Duration(seconds: 3));
+    while (bodies.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final sent = (bodies[1]['messages'] as List).cast<Map>().last['content'];
+    expect(sent, contains('JSON'));
+    expect(reports.skip(reports.length - 2), [
+      (PolishStage.polishing, sent),
+      (PolishStage.translating, ''),
+    ]);
+    cancel.cancel();
+    final out = await running;
+    expect(out.reason, 'cancelled');
+    expect(out.text, '嗯把杰森发给我');
+  });
+
+  test('提前报告翻译阶段不算出字，首字超时照常触发', () async {
+    replies.add(Reply(['四点开会。']));
+    replies.add(Reply([], hang: true));
+    final stages = <PolishStage>[];
+    final sinceReport = Stopwatch();
+    // 卡顿阈值远小于首字预算：若提前报告被当成出字，100ms 就会超时
+    final out = await make(
+            timeout: const Duration(milliseconds: 600),
+            stall: const Duration(milliseconds: 100),
+            perChar: const Duration(seconds: 1))
+        .run('嗯四点开会', SubmitMode.translate, onPartial: (stage, _) {
+      stages.add(stage);
+      if (stage == PolishStage.translating) sinceReport.start();
+    });
+    expect(stages.last, PolishStage.translating);
+    expect(out.reason, 'timeout');
+    expect(out.text, '嗯四点开会');
+    expect(out.usedOriginal, isTrue);
+    expect(sinceReport.elapsedMilliseconds, inInclusiveRange(500, 3000));
   });
 
   test('timeout returns original', () async {

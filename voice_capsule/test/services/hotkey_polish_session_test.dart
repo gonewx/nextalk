@@ -393,6 +393,11 @@ void main() {
     expect(emitted.last.polishPartial, '润色');
     expect(emitted.last.polished, '');
     expect(emitted.last.polishStage, PolishStage.polishing);
+    // 译文还没出字时，润色结果已经随状态带上
+    polisher.lastOnPartial!(PolishStage.translating, '');
+    expect(emitted.last.polished, '润色');
+    expect(emitted.last.polishPartial, '');
+    expect(emitted.last.polishStage, PolishStage.translating);
     polisher.lastOnPartial!(PolishStage.translating, 'Pol');
     expect(emitted.last.recognizedText, '原文');
     expect(emitted.last.polished, '润色');

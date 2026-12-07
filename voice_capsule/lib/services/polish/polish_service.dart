@@ -49,6 +49,8 @@ abstract class Polisher {
 
   Future<void> prewarm();
 
+  /// [onPartial] 给出当前阶段的累计文本。翻译开始时先用润色阶段报告最终的
+  /// 润色结果，再用空文本报告翻译阶段，不等第一个译文字块。
   Future<PolishOutcome> run(
     String original,
     SubmitMode mode, {
@@ -168,6 +170,12 @@ class PolishService implements Polisher {
 
       // 翻译阶段重新给首字预算和硬上限（字数取润色结果的长度）
       watchdog.startStage(timeout, timeout + _perCharBudget * polished.length);
+      // 先给出实际送去翻译的文本（经过后处理，可能与最后一次 partial 不同），
+      // 再报告进入翻译；这两次不是模型出字，不碰计时
+      if (!abort.isCompleted) {
+        onPartial?.call(PolishStage.polishing, polished);
+        onPartial?.call(PolishStage.translating, '');
+      }
       final translatedRaw = await _stream(
         translateMessages(polished, _translateTarget()),
         maxTokens: min(1024, polished.length * 3 + 64),
