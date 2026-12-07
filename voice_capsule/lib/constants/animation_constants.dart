@@ -1,14 +1,8 @@
-import 'package:flutter/animation.dart';
-
 /// 动画参数常量
 /// Story 3-3: 状态机与动画系统
 /// [Source: docs/front-end-spec.md#5]
 class AnimationConstants {
   AnimationConstants._();
-
-  // ===== 波纹动画 (Ripple) =====
-  /// 爆发感曲线
-  static const Curve rippleCurve = Curves.easeOutQuad;
 
   // ===== 呼吸动画 (Breathing) =====
   /// 呼吸公式基础值: 1.0 + amplitude * sin(t)

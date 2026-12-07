@@ -11,6 +11,7 @@ import '../services/language_service.dart';
 import '../services/polish/polish_service.dart';
 import '../services/window_service.dart';
 import '../state/capsule_state.dart';
+import 'voice_card_painter.dart';
 import 'voice_orb.dart';
 
 /// 是否有内容要用卡片显示；没有时只显示圆点
@@ -83,7 +84,9 @@ const double _lineHeight = 26;
 const int _maxLines = 3;
 const EdgeInsets _cardPadding = EdgeInsets.fromLTRB(70, 16, 18, 10);
 const double _labelGap = 10;
-const double _maxLabelWidth = 84;
+
+/// 没有放大字体时标签的最大宽度，Inter、DejaVu Sans 等较宽的字体也放得下最长的英文名称
+const double _maxLabelWidth = 90;
 const double _tickWidth = 16;
 
 /// 圆点单独显示和在卡片内的画布边长
@@ -99,9 +102,9 @@ const double _dockedOrbX = 36;
 /// 圆点窗口高度的一半，放大后圆点到基准边的距离不变
 const double _dotCenter = 60;
 
-/// 字体放大后的行高
-double _scaledLineHeight(BuildContext context) =>
-    MediaQuery.textScalerOf(context).scale(_fontSize) / _fontSize * _lineHeight;
+/// [length] 随系统字体放大后的长度
+double _scaled(BuildContext context, double length) =>
+    MediaQuery.textScalerOf(context).scale(_fontSize) / _fontSize * length;
 
 bool _reducedMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context);
@@ -208,7 +211,7 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
         animation: _open,
         dock: dock,
         upward: widget.expandUpward,
-        dockedOrbY: _cardPadding.top + _scaledLineHeight(context) / 2,
+        dockedOrbY: _cardPadding.top + _scaled(context, _lineHeight) / 2,
         onLayout: _onLayout,
       ),
       children: [
@@ -374,7 +377,7 @@ class _VoiceCardState extends State<_VoiceCard> {
               tween: ColorTween(end: _glowFor(widget.phase)),
               duration: const Duration(milliseconds: 400),
               builder: (context, glow, _) =>
-                  CustomPaint(painter: _CardPainter(glow!)),
+                  CustomPaint(painter: VoiceCardPainter(glow!)),
             ),
           ),
         ),
@@ -493,7 +496,7 @@ class _VoiceCardState extends State<_VoiceCard> {
       width = math.max(width, painter.width);
       painter.dispose();
     }
-    return math.min(width.ceilToDouble(), _maxLabelWidth);
+    return math.min(width.ceilToDouble(), _scaled(context, _maxLabelWidth));
   }
 
   Widget _buildFooter() {
@@ -634,7 +637,7 @@ class _CardRowState extends State<_CardRow> with TickerProviderStateMixin {
 
   Widget _buildContent(BuildContext context, double settled) {
     final row = widget.row;
-    final lineHeight = _scaledLineHeight(context);
+    final lineHeight = _scaled(context, _lineHeight);
     final label = _labelAppears ? settled : 1.0;
     return ConstrainedBox(
       // 高度从原来的几行平滑收到一行
@@ -874,71 +877,3 @@ Color _glowFor(OrbPhase phase) => switch (phase) {
       OrbPhase.translating => const Color.fromRGBO(0, 190, 200, .24),
       _ => phase.base.withValues(alpha: .2),
     };
-
-/// 卡片底板：分层阴影、描边、渐变底色、上下边缘高光和圆点的反光
-class _CardPainter extends CustomPainter {
-  _CardPainter(this.glow);
-
-  final Color glow;
-
-  static const Radius _radius = Radius.circular(20);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final card = RRect.fromRectAndRadius(rect, _radius);
-
-    // 原型的大阴影左右超出窗口会被切断，这里收窄并减小模糊
-    canvas.drawRRect(
-        card.shift(const Offset(0, 16)).deflate(12),
-        Paint()
-          ..color = const Color.fromRGBO(0, 0, 0, .5)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10));
-    canvas.drawRRect(
-        card.shift(const Offset(0, 3)),
-        Paint()
-          ..color = const Color.fromRGBO(0, 0, 0, .28)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
-    canvas.drawDRRect(card.inflate(1), card,
-        Paint()..color = const Color.fromRGBO(255, 255, 255, .1));
-
-    // CSS 160deg 渐变线
-    const angle = 160 * math.pi / 180;
-    final dir = Offset(math.sin(angle), -math.cos(angle));
-    final half = dir * (size.width * dir.dx.abs() + size.height * dir.dy.abs()) / 2;
-    canvas.drawRRect(
-        card,
-        Paint()
-          ..shader = LinearGradient(
-            begin: Alignment(-half.dx / size.width * 2, -half.dy / size.height * 2),
-            end: Alignment(half.dx / size.width * 2, half.dy / size.height * 2),
-            colors: const [
-              Color.fromRGBO(54, 57, 63, .96),
-              Color.fromRGBO(22, 23, 26, .97),
-              Color.fromRGBO(16, 17, 19, .98),
-            ],
-            stops: const [0, .45, 1],
-          ).createShader(rect));
-
-    canvas.save();
-    canvas.clipRRect(card);
-    canvas.translate(44, 36);
-    canvas.scale(1, 120 / 170);
-    const reach = Rect.fromLTRB(-119, -119, 119, 119);
-    canvas.drawRect(
-        reach,
-        Paint()
-          ..shader = RadialGradient(colors: [glow, glow.withValues(alpha: 0)])
-              .createShader(reach));
-    canvas.restore();
-
-    Path edge(double dy) => Path.combine(PathOperation.difference,
-        Path()..addRRect(card), Path()..addRRect(card.shift(Offset(0, dy))));
-    canvas.drawPath(
-        edge(1), Paint()..color = const Color.fromRGBO(255, 255, 255, .28));
-    canvas.drawPath(edge(-1), Paint()..color = const Color.fromRGBO(0, 0, 0, .6));
-  }
-
-  @override
-  bool shouldRepaint(_CardPainter oldDelegate) => oldDelegate.glow != glow;
-}

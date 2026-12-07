@@ -83,7 +83,6 @@
   "notifyCopied": "已复制到剪贴板",
   "notifyLinkCopied": "链接已复制到剪贴板",
 
-  "listening": "正在聆听...",
   "actionRefresh": "刷新检测",
   "actionCopyText": "复制文本",
   "actionClose": "关闭",

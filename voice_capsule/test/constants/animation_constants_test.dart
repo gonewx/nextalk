@@ -1,14 +1,7 @@
-import 'package:flutter/animation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/animation_constants.dart';
 
 void main() {
-  group('AnimationConstants Ripple Tests', () {
-    test('rippleCurve is easeOutQuad', () {
-      expect(AnimationConstants.rippleCurve, Curves.easeOutQuad);
-    });
-  });
-
   group('AnimationConstants Breathing Tests', () {
     test('breathingBaseScale is 1.0', () {
       expect(AnimationConstants.breathingBaseScale, 1.0);

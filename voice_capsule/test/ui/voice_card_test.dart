@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +30,7 @@ Widget _host(
   bool reduceMotion = false,
   double textScale = 1,
   String? fontFamily,
+  ValueChanged<Rect>? onRegionChanged,
 }) {
   return MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -47,6 +49,7 @@ Widget _host(
         translateTarget: target,
         actions: actions,
         expandUpward: expandUpward,
+        onRegionChanged: onRegionChanged,
       ),
     ),
   );
@@ -77,6 +80,36 @@ Future<Uint8List> _windowAlpha(WidgetTester tester) async {
       for (var i = 3; i < data.lengthInBytes; i += 4) data.getUint8(i)
     ]);
   }))!;
+}
+
+/// 测试字体的英文字母和汉字一样宽，量英文宽度时用 SDK 自带的字体
+Future<void> _loadMeasuredFont(WidgetTester tester) =>
+    tester.runAsync(() async {
+      final bytes = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache'
+              '/artifacts/material_fonts/Roboto-Regular.ttf')
+          .readAsBytesSync();
+      await (FontLoader('Measured')
+            ..addFont(Future.value(ByteData.sublistView(bytes))))
+          .load();
+    });
+
+/// [body] 期间每次排版的对象，重复排版会出现多次
+Future<List<String>> _layoutsDuring(Future<void> Function() body) async {
+  final layouts = <String>[];
+  final id = RegExp(r'Laying out \(.*?\) (\w+#\w+)');
+  final print = debugPrint;
+  debugPrint = (message, {wrapWidth}) {
+    final match = id.firstMatch(message ?? '');
+    if (match != null) layouts.add(match[1]!);
+  };
+  debugPrintLayouts = true;
+  try {
+    await body();
+  } finally {
+    debugPrintLayouts = false;
+    debugPrint = print;
+  }
+  return layouts;
 }
 
 Finder get _card => find.byKey(VoicePanel.cardKey);
@@ -216,6 +249,33 @@ void main() {
       expect(tester.getSize(_card).width, 380);
     });
 
+    for (final shader in [true, false]) {
+      testWidgets('停止录音后圆点变小，布局和点击范围不变 (着色器: $shader)',
+          (tester) async {
+        if (shader) await tester.runAsync(VoiceOrb.preload);
+        for (final text in ['', '明天开会']) {
+          _setWindow(tester, text.isEmpty ? _dotWindow : _cardWindow);
+          final regions = <Rect>[];
+          final layouts = <List<Rect>>[];
+          for (final data in [
+            CapsuleStateData.listening(text: text),
+            CapsuleStateData.processing(text: text),
+          ]) {
+            await tester.pumpWidget(_host(data, onRegionChanged: regions.add));
+            await _run(tester, 600);
+            layouts.add([
+              for (final finder in [find.byType(VoiceOrb), _card, find.byType(Text)])
+                for (final e in finder.evaluate())
+                  tester.getRect(find.byElementPredicate((x) => x == e)),
+              regions.last,
+            ]);
+          }
+          expect(layouts[1], layouts[0]);
+          await tester.pumpWidget(const SizedBox());
+        }
+      });
+    }
+
     testWidgets('收尾期间 Esc 仍能取消，提示保留', (tester) async {
       _setWindow(tester, _cardWindow);
       await tester.pumpWidget(_host(CapsuleStateData.processing(text: '明天开会')));
@@ -295,6 +355,36 @@ void main() {
       expect(translateTargetLabel('Italiano', isZh: true), 'Italiano');
     });
 
+    testWidgets('放大字体时，每种目标语言的英文标签都完整显示', (tester) async {
+      LanguageService.instance.localeNotifier.value = const Locale('en');
+      _setWindow(tester, _cardWindow);
+      await _loadMeasuredFont(tester);
+      for (final scale in [1.0, 1.2, 2.0]) {
+        for (final target in PolishSettingsSection.translateTargets) {
+          await tester.pumpWidget(_host(
+              CapsuleStateData.polishing(
+                  original: 'one',
+                  polished: 'two',
+                  partial: 'three',
+                  stage: PolishStage.translating),
+              target: target,
+              textScale: scale,
+              fontFamily: 'Measured'));
+          await _run(tester, 400);
+          for (final label in [
+            'Original',
+            'Polished',
+            translateTargetLabel(target, isZh: false),
+          ]) {
+            final paragraph =
+                tester.renderObject<RenderParagraph>(find.text(label));
+            expect(paragraph.didExceedMaxLines, isFalse,
+                reason: '$label $scale 倍');
+          }
+        }
+      }
+    });
+
     testWidgets('说话转润色：新行展开，原话收成一行', (tester) async {
       _setWindow(tester, _cardWindow);
       final long = '明天下午三点开会' * 12;
@@ -368,6 +458,51 @@ void main() {
       expect(_charVisible(tester, word, 300, family.length), isTrue);
       // 标签不挤掉译文
       expect(tester.getSize(find.text(word)).width, greaterThan(190));
+    });
+
+    testWidgets('长文本每次更新只排版一次', (tester) async {
+      await tester.runAsync(VoiceOrb.preload);
+      _setWindow(tester, _cardWindow);
+      // 正在使用的，以及用完已释放的 (只剩文字)
+      final painters = <TextPainter>{};
+      final disposed = <String>[];
+      void onObject(ObjectEvent event) {
+        final object = event.object;
+        if (object is! TextPainter) return;
+        if (event is ObjectCreated) {
+          painters.add(object);
+        } else if (painters.remove(object)) {
+          disposed.add(object.plainText);
+        }
+      }
+
+      FlutterMemoryAllocations.instance.addListener(onObject);
+      addTearDown(
+          () => FlutterMemoryAllocations.instance.removeListener(onObject));
+      for (final state in [
+        (String text) => CapsuleStateData.listening(text: text),
+        (String text) =>
+            CapsuleStateData.polishing(original: '原话', partial: text),
+      ]) {
+        disposed.clear();
+        var text = '明天下午三点开会' * 100;
+        await tester.pumpWidget(_host(state(text)));
+        await _run(tester, 400);
+        for (var i = 0; i < 3; i++) {
+          text += '字';
+          final layouts = await _layoutsDuring(() async {
+            await tester.pumpWidget(_host(state(text)));
+            // 之后圆点的动画帧也不能再排版
+            await _run(tester, 100);
+          });
+          final paragraph = describeIdentity(
+              tester.renderObject<RenderParagraph>(find.text(text)));
+          expect(layouts.where((id) => id == paragraph), hasLength(1));
+          expect([...disposed, for (final p in painters) p.plainText]
+              .where((t) => t == text), hasLength(1), reason: '没有另外量一遍');
+        }
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('末尾换行不显示成空行', (tester) async {
@@ -577,6 +712,36 @@ void main() {
       }
     });
 
+    testWidgets('错误按钮总是靠右，有没有保留文字和说明都一样', (tester) async {
+      _setWindow(tester, _cardWindow);
+      double right(String label) => tester
+          .getRect(find.ancestor(
+              of: find.text(label),
+              matching: find.bySubtype<ButtonStyleButton>()))
+          .right;
+      for (final labels in [
+        ['关闭'],
+        ['复制文本', '重试提交', '放弃'],
+        // 换成两行
+        ['Retry Submit', 'Copy Text', 'Discard'],
+      ]) {
+        for (final preserved in [null, '短', long]) {
+          for (final hint in [null, '说明', long]) {
+            await tester.pumpWidget(_host(
+                CapsuleStateData.error(CapsuleErrorType.socketError),
+                actions: _actions(labels, preserved: preserved, hint: hint)));
+            final rows = <double, double>{};
+            for (final label in labels) {
+              final y = tester.getCenter(find.text(label)).dy;
+              rows[y] = math.max(rows[y] ?? 0, right(label));
+            }
+            expect(rows.values, everyElement(tester.getRect(_card).right - 22),
+                reason: '$labels 文字 ${preserved?.length} 说明 ${hint?.length}');
+          }
+        }
+      }
+    });
+
     testWidgets('系统放大字体时仍放得下', (tester) async {
       _setWindow(tester, _cardWindow);
       for (final value in cases.values) {
@@ -596,17 +761,7 @@ void main() {
         final lang = LanguageService.instance;
         lang.localeNotifier.value = Locale(locale);
         final hint = lang.tr('toggle_commits_hint');
-        // 测试字体的英文字母和汉字一样宽，用 SDK 自带的字体测量
-        if (locale == 'en') {
-          await tester.runAsync(() async {
-            final bytes = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache'
-                    '/artifacts/material_fonts/Roboto-Regular.ttf')
-                .readAsBytesSync();
-            await (FontLoader('Measured')
-                  ..addFont(Future.value(ByteData.sublistView(bytes))))
-                .load();
-          });
-        }
+        if (locale == 'en') await _loadMeasuredFont(tester);
         for (final key in [
           'error_mic_stalled_text_kept',
           'error_recognition_text_kept',

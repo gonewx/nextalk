@@ -61,6 +61,7 @@ class ErrorActionWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         // 错误消息 (已在别处显示时传空字符串，不留空行)
         if (message.isNotEmpty)
@@ -101,7 +102,7 @@ class ErrorActionWidget extends StatelessWidget {
           const SizedBox(height: 12),
           // 放不下时换行，不溢出
           Wrap(
-            alignment: WrapAlignment.center,
+            alignment: WrapAlignment.end,
             runSpacing: 6,
             children: actions.take(3).map((action) {
               return Padding(

@@ -242,9 +242,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notifyLinkCopied => 'Link Copied to Clipboard';
 
   @override
-  String get listening => 'Listening...';
-
-  @override
   String get actionRefresh => 'Refresh Detection';
 
   @override

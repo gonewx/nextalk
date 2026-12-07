@@ -201,7 +201,6 @@ class LanguageService {
       'clipboard_paste_hint': '已复制到剪贴板，请粘贴',
 
       // 通用
-      'listening': '正在聆听...',
       'esc_cancel_hint': 'Esc 取消',
       'esc_use_original_hint': 'Esc 用原话',
       'card_original': '原话',
@@ -297,7 +296,6 @@ class LanguageService {
       'clipboard_paste_hint': 'Copied to clipboard, please paste',
 
       // 通用
-      'listening': 'Listening...',
       'esc_cancel_hint': 'Esc to cancel',
       'esc_use_original_hint': 'Esc: use original',
       'card_original': 'Original',
