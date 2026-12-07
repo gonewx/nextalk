@@ -411,6 +411,46 @@ void main() {
           reason: '5 秒内用缓存');
     });
 
+    test('打开一直不返回时 libpulse 失败过一次：刷新重新问 libpulse，不重复排队', () async {
+      var pulse = 0;
+      var works = false;
+      final mic = [
+        AudioInputDevice(
+            index: 0,
+            paDeviceIndex: -1,
+            name: 'usb',
+            description: 'USB',
+            status: DeviceAvailability.available)
+      ];
+      service.enumeratePulse = () async {
+        pulse++;
+        return works ? mic : null;
+      };
+      gate = native.stall('open');
+      await capture.warmup();
+      final stuck = [
+        for (var i = 0; i < 3; i++)
+          service.loadInputDevices(forceRefresh: true)
+      ];
+      await wait();
+      stuck.add(service.loadInputDevices(forceRefresh: true));
+      await wait();
+      expect(pulse, 2);
+      works = true;
+      expect(
+          await service
+              .loadInputDevices(forceRefresh: true)
+              .timeout(const Duration(seconds: 5)),
+          mic);
+      expect(native.log, ['open']);
+      gate.complete();
+      for (final list in stuck) {
+        expect(await list, found);
+      }
+      expect(native.log.where((c) => c == 'enumerate'), hasLength(1));
+      expect(await service.loadInputDevices(), mic, reason: '迟到的列表不能盖掉新的');
+    });
+
     test('正在关闭时枚举：等关闭结束', () async {
       await capture.warmup();
       gate = native.stall('close');

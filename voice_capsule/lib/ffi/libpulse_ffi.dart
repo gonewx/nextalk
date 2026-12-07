@@ -373,6 +373,6 @@ class PulseDeviceEnumerator {
       pa.mainloopFree(mainloop);
     }
 
-    return _globalSources.isEmpty ? null : List.from(_globalSources);
+    return _globalDone ? List.from(_globalSources) : null;
   }
 }

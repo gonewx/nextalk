@@ -134,38 +134,65 @@ class AudioDeviceService {
   static List<AudioInputDevice> _portAudioDevices() =>
       instance._listInputDevicesViaPortAudio();
 
-  Future<List<AudioInputDevice>>? _loading;
+  /// 正在进行的枚举，每种最多一个
+  Future<List<AudioInputDevice>?>? _askingPulse;
+  Future<List<AudioInputDevice>>? _askingPortAudio;
+
+  /// libpulse 成功过，之后失败只是暂时的
+  bool _pulseWorked = false;
+
+  bool _listingComplete = false;
+
+  /// 最近一次 [loadInputDevices] 的列表能不能说明某个设备不存在。
+  ///
+  /// libpulse 暂时失败时，PortAudio 列出的是另一套名称，对不上不等于没有。
+  bool get isListingComplete => _listingComplete;
 
   /// 同 [listInputDevices]，不阻塞界面线程，也不和录音同时改 PortAudio 的全局状态。
   ///
-  /// 从不抛异常。音频服务没有反应时一直等，上限由调用方决定；期间再调用等的是同一次。
-  Future<List<AudioInputDevice>> loadInputDevices({bool forceRefresh = false}) {
+  /// 从不抛异常，失败时返回空列表。音频服务没有反应时一直等，上限由调用方决定。
+  /// 每次都重新问 libpulse：之前的调用卡在 PortAudio 上时，刷新仍然有效。
+  Future<List<AudioInputDevice>> loadInputDevices(
+      {bool forceRefresh = false}) async {
     final cached = _cachedDevices;
     if (!forceRefresh &&
         cached != null &&
         DateTime.now().difference(_cacheTime!) < _cacheTtl) {
-      return Future.value(cached);
+      return cached;
     }
-    return _loading ??= _load().whenComplete(() => _loading = null);
-  }
-
-  Future<List<AudioInputDevice>> _load() async {
+    List<AudioInputDevice>? pulse;
     try {
-      final pulse = await enumeratePulse();
-      _usePulse = pulse != null && pulse.isNotEmpty;
-      final devices = _usePulse!
-          ? pulse!
-          : await portAudioCalls.enqueue(enumeratePortAudio);
-      _cachedDevices = devices;
-      _cacheTime = DateTime.now();
-      return devices;
+      pulse = await (_askingPulse ??=
+          enumeratePulse().whenComplete(() => _askingPulse = null));
+    } catch (e) {
+      debugPrint('[AudioDeviceService] ❌ libpulse 枚举失败: ${e.runtimeType}');
+    }
+    if (pulse != null) _pulseWorked = true;
+    _usePulse = pulse != null && pulse.isNotEmpty;
+    _listingComplete = pulse != null;
+    if (_usePulse!) return _remember(pulse!);
+
+    try {
+      final devices = await (_askingPortAudio ??= portAudioCalls
+          .enqueue(enumeratePortAudio)
+          .whenComplete(() => _askingPortAudio = null));
+      // 等待期间 libpulse 又成功了，迟到的结果不能盖掉它
+      if (_usePulse!) return devices;
+      _listingComplete |= !_pulseWorked && devices.isNotEmpty;
+      return _remember(devices);
     } catch (e) {
       debugPrint('[AudioDeviceService] ❌ 枚举设备失败: ${e.runtimeType}');
       return [];
     }
   }
 
-  /// 使用 libpulse 枚举设备
+  List<AudioInputDevice> _remember(List<AudioInputDevice> devices) {
+    _cachedDevices = devices;
+    _cacheTime = DateTime.now();
+    return devices;
+  }
+
+  /// 使用 libpulse 枚举设备；null 表示失败，空列表表示没有麦克风
   List<AudioInputDevice>? _listInputDevicesViaPulse() {
     try {
       debugPrint('[AudioDeviceService] 🔍 尝试 libpulse 枚举...');
@@ -176,11 +203,6 @@ class AudioDeviceService {
         debugPrint('[AudioDeviceService] ⚠️ libpulse 枚举返回 null');
         return null;
       }
-      if (sources.isEmpty) {
-        debugPrint('[AudioDeviceService] ⚠️ libpulse 枚举返回空列表');
-        return null;
-      }
-
       debugPrint('[AudioDeviceService] 📋 libpulse 发现 ${sources.length} 个 source:');
       final devices = <AudioInputDevice>[];
       int displayIndex = 0;
@@ -201,7 +223,7 @@ class AudioDeviceService {
         ));
       }
 
-      return devices.isEmpty ? null : devices;
+      return devices;
     } catch (e) {
       debugPrint('[AudioDeviceService] ❌ libpulse 枚举失败: $e');
       return null;
@@ -262,6 +284,7 @@ class AudioDeviceService {
 
   /// 清除设备列表缓存
   void invalidateCache() {
+    _pulseWorked = false;
     _cachedDevices = null;
     _cacheTime = null;
   }

@@ -53,7 +53,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
   /// 设置页第一次显示时开始读取
   List<AudioInputDevice>? _devices;
   Timer? _devicesLimit;
-  bool _devicesOverdue = false, _devicesLoaded = false;
+  bool _devicesOverdue = false, _devicesComplete = false;
 
   /// 音频服务没有反应时可能一直等：设置照常可用，到时说明原因，迟到的结果照样用
   Future<void> _loadDevices({bool refresh = false}) async {
@@ -69,7 +69,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
     limit.cancel();
     setState(() {
       _devices = devices;
-      _devicesLoaded = true;
+      _devicesComplete = AudioDeviceService.instance.isListingComplete;
       _devicesOverdue = false;
     });
   }
@@ -350,7 +350,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
     };
     names.putIfAbsent(
         current,
-        () => _devicesLoaded
+        () => _devicesComplete
             ? '$current (${tr('不可用', 'unavailable')})'
             : current);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
