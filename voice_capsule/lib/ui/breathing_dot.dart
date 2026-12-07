@@ -47,7 +47,7 @@ class _BreathingDotState extends State<BreathingDot>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncGlobalTicker(widget.animate && TickerMode.valuesOf(context).enabled);
+    _syncGlobalTicker(widget.animate && TickerMode.of(context));
   }
 
   @override
@@ -86,7 +86,7 @@ class _BreathingDotState extends State<BreathingDot>
       } else {
         _stopTicker();
       }
-      _syncGlobalTicker(widget.animate && TickerMode.valuesOf(context).enabled);
+      _syncGlobalTicker(widget.animate && TickerMode.of(context));
     }
   }
 

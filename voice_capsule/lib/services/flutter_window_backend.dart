@@ -144,8 +144,11 @@ class FlutterWindowBackend with WindowListener {
   /// 未完成的隐藏和随后的收起
   Future<void>? _hiding;
 
-  /// 最近一次程序设定的圆点窗口位置；窗口管理器可能还没移动到位，
-  /// 静置窗口内以它为准
+  /// 隐藏超过等待上限时仍要显示，等隐藏真正完成再补
+  bool _showAfterHide = false;
+
+  /// 圆点窗口应在的位置：下次映射直接用它。窗口管理器可能还没移动到位，
+  /// 静置窗口内也以它为准
   Offset? _placedPosition;
 
   /// 当前点击区域，null 为整窗
@@ -222,7 +225,12 @@ class FlutterWindowBackend with WindowListener {
     if (hiding != null) {
       // 上一次的收起还没完成：等它，否则会先以卡片的大小和位置出现
       await hiding.timeout(geometryTimeout, onTimeout: () {});
-      if (!_shouldShow || _isVisible) return;
+      if (!_shouldShow) return;
+      if (_isVisible) {
+        // 原生隐藏还没返回；现在映射会被它盖掉，也不能让录音继续等
+        _showAfterHide = identical(_hiding, hiding);
+        return;
+      }
     }
 
     final mapping = _mapCapsule();
@@ -239,8 +247,14 @@ class FlutterWindowBackend with WindowListener {
         contentVisible.value = true;
         // 两个请求一起发出：分开等的话，第二个会排在窗口首次绘制后面
         // (实测首次按键多等约 50ms)，推迟录音开始
+        // 位置随映射一起提交，否则会先在上次卡片的位置出现约 50ms
+        final dot = _card?.dotPosition ?? _placedPosition;
         await Future.wait([
-          _channel.invokeMethod<void>('showCapsule'),
+          _channel.invokeMethod<void>(
+              'showCapsule',
+              dot == null
+                  ? null
+                  : _boundsArguments(dot & WindowConstants.defaultWindowSize)),
           windowManager.setSkipTaskbar(true),
         ]);
         _isVisible = true;
@@ -272,6 +286,7 @@ class FlutterWindowBackend with WindowListener {
   Future<void> hide() async {
     if (!_isInitialized) return;
     _shouldShow = false;
+    _showAfterHide = false;
     if (!_isVisible) return;
 
     _session++;
@@ -306,8 +321,15 @@ class FlutterWindowBackend with WindowListener {
         await Future.wait([collapseCard(), if (onHidden != null) onHidden!()]);
       }
     } catch (_) {/* 清理失败不影响下次显示 */}
-    if (identical(_hiding, settled.future)) _hiding = null;
+    final latest = identical(_hiding, settled.future);
+    if (latest) _hiding = null;
     settled.complete();
+    if (latest && _showAfterHide) {
+      _showAfterHide = false;
+      try {
+        await show();
+      } catch (_) {/* 补显示失败时没有调用方可以处理 */}
+    }
   }
 
   /// 把窗口放大成卡片大小，返回是否向上展开；失败时不抛异常
@@ -332,7 +354,7 @@ class FlutterWindowBackend with WindowListener {
     await _runProgrammaticGeometryChange(() async {
       final dot = settling && _placedPosition != null
           ? _placedPosition!
-          : await windowManager.getPosition();
+          : await _readPosition();
       final placement =
           WindowConstants.cardPlacement(dot, await _currentWorkAreas());
       if (session != _session) return;
@@ -344,12 +366,8 @@ class FlutterWindowBackend with WindowListener {
       try {
         // window_manager 先移动再改大小，向上展开时圆点会在中间跳到上端；
         // 用原生方法一次提交
-        await _channel.invokeMethod<void>('setBounds', {
-          'x': placement.position.dx.round(),
-          'y': placement.position.dy.round(),
-          'width': WindowConstants.cardWindowSize.width.toInt(),
-          'height': WindowConstants.cardWindowSize.height.toInt(),
-        });
+        await _channel.invokeMethod<void>('setBounds',
+            _boundsArguments(placement.position & WindowConstants.cardWindowSize));
         if (identical(_card, card)) _windowSize = WindowConstants.cardWindowSize;
       } catch (_) {
         if (identical(_card, card)) _clearCard();
@@ -369,6 +387,7 @@ class FlutterWindowBackend with WindowListener {
     if (card == null) return;
     await _runProgrammaticGeometryChange(() async {
       unawaited(setInputRegion(null));
+      // 隐藏时不用原生的 setBounds：随后打开设置会先按圆点大小映射，不再居中
       await windowManager
           .setBounds(card.dotPosition & WindowConstants.defaultWindowSize);
       if (!identical(_card, card)) return;
@@ -377,6 +396,24 @@ class FlutterWindowBackend with WindowListener {
       _clearCard();
     });
     _expansion = null;
+  }
+
+  static Map<String, int> _boundsArguments(Rect bounds) => {
+        'x': bounds.left.round(),
+        'y': bounds.top.round(),
+        'width': bounds.width.round(),
+        'height': bounds.height.round(),
+      };
+
+  /// 窗口当前位置
+  ///
+  /// 打开过设置后，插件仍会减去已经去掉的标题栏高度 (实测 37)，
+  /// 圆点会跳，保存的位置也越来越高，所以直接读窗口的原点。
+  Future<Offset> _readPosition() async {
+    if (configurationMode) return windowManager.getPosition();
+    final position =
+        (await _channel.invokeMapMethod<String, int>('getPosition'))!;
+    return Offset(position['x']!.toDouble(), position['y']!.toDouble());
   }
 
   void _clearCard() {
@@ -421,7 +458,7 @@ class FlutterWindowBackend with WindowListener {
 
   Future<(double x, double y)?> getPosition() async {
     if (!_isInitialized) return null;
-    final pos = await windowManager.getPosition();
+    final pos = await _readPosition();
     return (pos.dx, pos.dy);
   }
 
@@ -455,7 +492,7 @@ class FlutterWindowBackend with WindowListener {
     if (card != null && !card.moved) return;
 
     try {
-      var position = await windowManager.getPosition();
+      var position = await _readPosition();
       if (card != null) {
         position -= card.shift;
         card.dotPosition = position;
@@ -464,6 +501,7 @@ class FlutterWindowBackend with WindowListener {
       if (!WindowConstants.shouldPersistPosition(position.dx, position.dy)) {
         return;
       }
+      _placedPosition = position;
       await _prefs!.setDouble(WindowConstants.positionXKey, position.dx);
       await _prefs!.setDouble(WindowConstants.positionYKey, position.dy);
     } catch (e) {
@@ -528,7 +566,7 @@ class FlutterWindowBackend with WindowListener {
       final workAreas = await _currentWorkAreas();
       if (workAreas == null) return;
 
-      final position = await windowManager.getPosition();
+      final position = await _readPosition();
       if (WindowConstants.isValidPosition(
         position.dx,
         position.dy,

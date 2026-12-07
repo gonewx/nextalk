@@ -150,15 +150,45 @@ static gboolean nextalk_lookup_rect(FlValue* args, cairo_rectangle_int_t* rect) 
 }
 
 // 位置和大小放在一个请求里提交，中间不会出现只移动了的窗口。
+//
+// 大小提示固定为当前大小，用户不能缩放胶囊。不用 gtk_window_set_resizable(FALSE)：
+// 它的提示要到布局时才更新，窗口管理器会先按旧大小移动，圆点会跳；
+// 圆点窗口也会变成 200 高。
 static void nextalk_set_bounds(GtkWindow* window,
                                const cairo_rectangle_int_t* rect) {
+  GdkGeometry geometry = {};
   GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
   if (native != nullptr) {
+    // 先放开旧的限制，否则下面的请求会按旧大小处理
+    geometry.min_width = geometry.min_height = 1;
+    gdk_window_set_geometry_hints(native, &geometry, GDK_HINT_MIN_SIZE);
     gdk_window_move_resize(native, rect->x, rect->y, rect->width, rect->height);
   }
   // 让 GTK 记住同样的几何，否则下次布局会改回去
+  geometry.min_width = geometry.max_width = rect->width;
+  geometry.min_height = geometry.max_height = rect->height;
+  gtk_window_set_geometry_hints(
+      window, nullptr, &geometry,
+      static_cast<GdkWindowHints>(GDK_HINT_MIN_SIZE | GDK_HINT_MAX_SIZE));
   gtk_window_move(window, rect->x, rect->y);
   gtk_window_resize(window, rect->width, rect->height);
+}
+
+// 窗口内容左上角的屏幕坐标。gtk_window_get_position 在标题栏去掉后仍按旧的
+// 边框计算；Wayland 没有全局坐标，保留它的 (0,0)。
+static FlValue* nextalk_get_position(GtkWindow* window) {
+  gint x = 0, y = 0;
+  gtk_window_get_position(window, &x, &y);
+#ifdef GDK_WINDOWING_X11
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  if (native != nullptr && GDK_IS_X11_WINDOW(native)) {
+    gdk_window_get_origin(native, &x, &y);
+  }
+#endif
+  FlValue* position = fl_value_new_map();
+  fl_value_set_string_take(position, "x", fl_value_new_int(x));
+  fl_value_set_string_take(position, "y", fl_value_new_int(y));
+  return position;
 }
 
 // 只让指定区域接收鼠标，透明空白处的点击落到下面的窗口。
@@ -174,11 +204,7 @@ static void nextalk_set_input_region(GtkWindow* window, FlValue* args) {
 }
 
 // 胶囊默认不抢焦点；配置表单需要显式允许键盘输入。
-static void nextalk_window_method_call(FlMethodChannel* channel,
-                                      FlMethodCall* call,
-                                      gpointer user_data) {
-  (void)channel;
-  GtkWindow* window = GTK_WINDOW(user_data);
+static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
   g_autoptr(FlMethodResponse) response = nullptr;
   if (g_strcmp0(fl_method_call_get_name(call), "setConfigurationMode") == 0) {
     FlValue* args = fl_method_call_get_args(call);
@@ -186,6 +212,9 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
       const gboolean enabled = fl_value_get_bool(args);
       nextalk_cancel_attention(window);
       nextalk_set_input_region(window, nullptr);
+      // 胶囊的固定大小不能留给设置窗口；插件的 setMinimumSize 清不掉它
+      gtk_window_set_geometry_hints(window, nullptr, nullptr,
+                                    static_cast<GdkWindowHints>(0));
       gtk_window_set_decorated(window, enabled);
       gtk_window_set_type_hint(window, enabled ? GDK_WINDOW_TYPE_HINT_NORMAL
                                                : GDK_WINDOW_TYPE_HINT_UTILITY);
@@ -208,6 +237,11 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
     }
   } else if (g_strcmp0(fl_method_call_get_name(call), "showCapsule") == 0) {
     nextalk_prepare_capsule(window);
+    // 位置、大小和映射在同一轮主循环里提交，窗口一出现就在圆点的位置。
+    cairo_rectangle_int_t rect = {0, 0, 0, 0};
+    if (nextalk_lookup_rect(fl_method_call_get_args(call), &rect)) {
+      nextalk_set_bounds(window, &rect);
+    }
     // 不使用 gtk_window_present，也不通过会调用 present 的插件 restore 路径。
     gtk_window_deiconify(window);
     gtk_widget_show(GTK_WIDGET(window));
@@ -221,6 +255,9 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
       response = FL_METHOD_RESPONSE(fl_method_error_response_new(
           "bad_args", "setBounds needs x, y, width, height", nullptr));
     }
+  } else if (g_strcmp0(fl_method_call_get_name(call), "getPosition") == 0) {
+    g_autoptr(FlValue) position = nextalk_get_position(window);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(position));
   } else if (g_strcmp0(fl_method_call_get_name(call), "setInputRegion") == 0) {
     nextalk_set_input_region(window, fl_method_call_get_args(call));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
@@ -251,6 +288,39 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }
   fl_method_call_respond(call, response, nullptr);
+}
+
+struct NextalkWindowCall {
+  GtkWindow* window;
+  FlMethodCall* call;
+};
+
+static gboolean nextalk_run_window_call(gpointer data) {
+  NextalkWindowCall* pending = static_cast<NextalkWindowCall*>(data);
+  nextalk_handle_window_call(pending->window, pending->call);
+  return G_SOURCE_REMOVE;
+}
+
+static void nextalk_free_window_call(gpointer data) {
+  NextalkWindowCall* pending = static_cast<NextalkWindowCall*>(data);
+  g_object_unref(pending->window);
+  g_object_unref(pending->call);
+  g_free(pending);
+}
+
+// 不能在这里直接处理。引擎成批取出任务再逐个执行，方法调用只是其中一个；
+// gtk_widget_show 会同步分配大小，Flutter 3.32 的 FlView 此时无限等待新画面，
+// 而光栅线程可能正等着同一批里排在后面的任务，两边互相等待，应用冻结。
+// 放到主循环的下一轮，不在任何一批任务之内；同优先级按先后执行，顺序不变。
+static void nextalk_window_method_call(FlMethodChannel* channel,
+                                      FlMethodCall* call,
+                                      gpointer user_data) {
+  (void)channel;
+  NextalkWindowCall* pending = g_new0(NextalkWindowCall, 1);
+  pending->window = GTK_WINDOW(g_object_ref(user_data));
+  pending->call = FL_METHOD_CALL(g_object_ref(call));
+  g_idle_add_full(G_PRIORITY_HIGH, nextalk_run_window_call, pending,
+                  nextalk_free_window_call);
 }
 
 // Implements GApplication::activate.

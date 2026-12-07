@@ -48,6 +48,11 @@ class ErrorActionWidget extends StatelessWidget {
   /// 自定义图标颜色 (保留用于未来扩展)
   final Color? iconColor;
 
+  /// 与卡片其他文字同为常规字重：每种字重和斜体的中文回退字体都要单独加载，
+  /// 第一次用到会卡住界面线程，预画只覆盖了常规字重
+  static const _labelStyle =
+      TextStyle(fontSize: 12, fontWeight: FontWeight.w400);
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -72,7 +77,6 @@ class ErrorActionWidget extends StatelessWidget {
             style: TextStyle(
               color: CapsuleColors.textWhite.withOpacity(0.7),
               fontSize: 12,
-              fontStyle: FontStyle.italic,
             ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -104,7 +108,7 @@ class ErrorActionWidget extends StatelessWidget {
                         ),
                         child: Text(
                           action.label,
-                          style: const TextStyle(fontSize: 12),
+                          style: _labelStyle,
                         ),
                       )
                     : TextButton(
@@ -120,7 +124,7 @@ class ErrorActionWidget extends StatelessWidget {
                         ),
                         child: Text(
                           action.label,
-                          style: const TextStyle(fontSize: 12),
+                          style: _labelStyle,
                         ),
                       ),
               );

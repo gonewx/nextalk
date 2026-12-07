@@ -65,6 +65,15 @@ void main() {
   /// 模拟窗口 map 时先出现在 pre-map 伪坐标并发出 configure-event（实测 (58,0)）
   late Offset? mapPseudoPosition;
 
+  /// 标题栏去掉后仍残留的高度：插件读到的位置偏小这么多 (实测 37)
+  late double staleTitleBar;
+
+  /// 窗口映射过之后，隐藏期间插件的移动不生效，只有大小生效 (实测)
+  late bool dropHiddenMoves;
+
+  /// 每次映射那一刻的几何
+  late List<Rect> mappedAt;
+
   /// map 时发出的 configure-event 回调（由测试接到 backend.onWindowMove）
   void Function()? onMapConfigureEvent;
 
@@ -84,6 +93,9 @@ void main() {
     intercept = null;
     resizeInducedShift = null;
     mapPseudoPosition = null;
+    staleTitleBar = 0;
+    dropHiddenMoves = false;
+    mappedAt = [];
 
     Future<dynamic> handleWindowCall(MethodCall call) async {
       calls.add(call.method);
@@ -92,7 +104,7 @@ void main() {
         case 'getBounds':
           return <String, dynamic>{
             'x': bounds.left,
-            'y': bounds.top,
+            'y': bounds.top - staleTitleBar,
             'width': bounds.width,
             'height': bounds.height,
           };
@@ -107,6 +119,10 @@ void main() {
           if (isResize && resizeInducedShift != null) {
             left = resizeInducedShift!.dx;
             top = resizeInducedShift!.dy;
+          }
+          if (dropHiddenMoves && !nativeVisible) {
+            left = bounds.left;
+            top = bounds.top;
           }
           bounds = Rect.fromLTWH(left, top, width, height);
           return null;
@@ -150,11 +166,21 @@ void main() {
           (call) async {
         if (call.method == 'showCapsule') {
           calls.add('showCapsule');
+          final args = (call.arguments as Map?)?.cast<String, int>();
+          if (args != null) {
+            bounds = Rect.fromLTWH(args['x']! + .0, args['y']! + .0,
+                args['width']! + .0, args['height']! + .0);
+          }
+          mappedAt.add(bounds);
           return handleWindowCall(const MethodCall('show'));
         }
         if (call.method == 'setBounds') {
           calls.add('atomicBounds');
           return handleWindowCall(call);
+        }
+        if (call.method == 'getPosition') {
+          calls.add('getPosition');
+          return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
         }
         if (call.method == 'setInputRegion') {
           if (intercept != null) await intercept!(call);
@@ -441,7 +467,7 @@ void main() {
       await backend.show();
       await settleSuppression();
 
-      // 只统计这段窗口内的 getBounds —— savePosition 是此刻唯一的调用方
+      // 只统计这段窗口内的 getPosition —— savePosition 是此刻唯一的调用方
       calls.clear();
 
       simulateUserDrag(backend, const Offset(3100, 1100));
@@ -449,7 +475,7 @@ void main() {
       simulateUserDrag(backend, const Offset(3297, 1036));
       await settleDebounce();
 
-      final saveReads = calls.where((c) => c == 'getBounds').length;
+      final saveReads = calls.where((c) => c == 'getPosition').length;
       expect(saveReads, 1, reason: '一次拖动的连续 move 事件必须合并为一次写入');
 
       expect(await readStored(), (3297.0, 1036.0));
@@ -816,6 +842,89 @@ void main() {
       await Future.wait([first, backend.expandCard()]);
       await backend.expandCard();
       expect(boundsCalls, hasLength(1));
+    });
+
+    test('向上展开后再次显示，映射那一刻就在圆点的位置', () async {
+      await showDot(bottom);
+      dropHiddenMoves = true;
+      for (final wait in [0, 500, 0]) {
+        await backend.expandCard();
+        await backend.hide();
+        await Future<void>.delayed(Duration(milliseconds: wait));
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [bottom & dotSize], reason: '隐藏 $wait ms 后');
+      }
+    });
+
+    test('拖动圆点后再次显示，映射那一刻就在新位置', () async {
+      await showDot(middle);
+      dropHiddenMoves = true;
+      final to = middle + const Offset(120, 60);
+      simulateUserDrag(backend, to);
+      await backend.hide();
+      mappedAt.clear();
+      await backend.show();
+      expect(mappedAt, [to & dotSize]);
+    });
+
+    test('打开过设置后插件读到的位置偏小：展开不跳，保存的位置不漂移', () async {
+      await showDot(bottom);
+      staleTitleBar = 37;
+      var at = bottom;
+      for (var i = 0; i < 3; i++) {
+        await backend.expandCard();
+        expect(bounds, (at - const Offset(0, 160)) & cardSize);
+        await settleSuppression();
+        at -= const Offset(10, 0);
+        simulateUserDrag(backend, at - const Offset(0, 160));
+        await backend.hide();
+        await settleCollapse();
+        expect(await readStored(), (at.dx, at.dy));
+        await backend.show();
+        expect(bounds, at & dotSize);
+        await settleSuppression();
+        await backend.hide();
+        expect(await readStored(), (at.dx, at.dy));
+        await backend.show();
+        await settleSuppression();
+      }
+    });
+
+    test('隐藏超过等待上限才完成，期间的显示请求不丢', () async {
+      await showDot(bottom);
+      await backend.expandCard();
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'hide') await gate.future;
+      };
+      final hiding = backend.hide();
+      await backend.show().timeout(const Duration(seconds: 2));
+      intercept = null;
+      gate.complete();
+      await hiding;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(nativeVisible, isTrue);
+      expect(backend.isVisible, isTrue);
+      expect(backend.contentVisible.value, isTrue);
+      expect(bounds, bottom & dotSize);
+    });
+
+    test('隐藏超时后又取消显示，窗口保持隐藏', () async {
+      await showDot(bottom);
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'hide') await gate.future;
+      };
+      final hiding = backend.hide();
+      await backend.show();
+      final cancelling = backend.hide();
+      intercept = null;
+      gate.complete();
+      await Future.wait([hiding, cancelling]);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(nativeVisible, isFalse);
+      expect(backend.isVisible, isFalse);
     });
 
     test('放大由一个原生请求同时改变位置和大小', () async {
@@ -1221,9 +1330,16 @@ void main() {
       const dot = Rect.fromLTWH(152, 12, 96, 96);
       await service.setInputRegion(dot);
       await service.hide();
+      var resizable = true;
+      intercept = (call) async {
+        if (call.method == 'setResizable') {
+          resizable = (call.arguments as Map)['isResizable'] as bool;
+        }
+      };
       await service.setConfigurationMode(true);
       expect(regions.last, isNull);
       await service.setConfigurationMode(false);
+      expect(resizable, isTrue, reason: '不可缩放的窗口要分两步才能放大');
       await service.setInputRegion(dot);
       expect(regions.last, isNotNull);
     });

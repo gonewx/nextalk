@@ -259,7 +259,8 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
     return Matrix4.identity()
       ..setEntry(3, 2, 1 / 900)
       ..rotateX(widget.expandUpward ? -angle : angle)
-      ..scaleByDouble(lerpDouble(.5, 1, t)!, lerpDouble(.4, 1, t)!, 1, 1);
+      ..multiply(Matrix4.diagonal3Values(
+          lerpDouble(.5, 1, t)!, lerpDouble(.4, 1, t)!, 1));
   }
 }
 

@@ -81,6 +81,12 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('nextalk/window'),
         (call) async {
       if (call.method == 'setBounds') return handleWindowCall(call);
+      if (call.method == 'showCapsule' && call.arguments != null) {
+        return handleWindowCall(MethodCall('setBounds', call.arguments));
+      }
+      if (call.method == 'getPosition') {
+        return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
+      }
       if (call.method == 'setInputRegion') {
         final a = (call.arguments as Map?)?.cast<String, int>();
         regions.add(a == null

@@ -114,7 +114,6 @@ class WindowService with WindowListener {
     await windowManager.setPreventClose(enabled);
     await windowManager.setAlwaysOnTop(!enabled);
     await windowManager.setSkipTaskbar(!enabled);
-    await windowManager.setResizable(enabled);
     if (!enabled) await windowManager.setMinimumSize(Size.zero);
     await windowManager.setTitle(enabled ? 'Nextalk — 设置' : 'Nextalk');
     await const MethodChannel('nextalk/window')
