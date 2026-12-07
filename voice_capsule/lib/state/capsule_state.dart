@@ -42,7 +42,7 @@ enum CapsuleState {
   /// 视觉: 绿色勾 + "已复制到剪贴板，请粘贴"
   copiedToClipboard,
 
-  /// 润色/翻译中 - 显示原文 (翻译阶段为润色结果) 和模型逐步生成的结果
+  /// 润色/翻译中 - 显示原话、润色结果和模型逐步生成的结果
   /// 视觉: 脉冲指示器 + 暗色原文 + 下一行正常文字的 partial
   polishing,
 }
@@ -103,6 +103,7 @@ class CapsuleStateData {
     this.recognizedText = '',
     this.fcitxError,
     this.preservedText,
+    this.polished = '',
     this.polishPartial = '',
     this.polishStage,
   });
@@ -118,7 +119,10 @@ class CapsuleStateData {
   /// Story 3-7: 提交失败时保护的文本
   final String? preservedText;
 
-  /// 润色中：模型已生成的部分结果 (recognizedText 为原文，翻译阶段为润色结果)
+  /// 润色中：已完成的润色结果 (翻译阶段才有值，recognizedText 始终是原话)
+  final String polished;
+
+  /// 润色中：模型已生成的部分结果 (润色阶段为润色文本，翻译阶段为译文)
   final String polishPartial;
 
   /// 润色中：当前阶段，非润色状态为 null
@@ -197,12 +201,14 @@ class CapsuleStateData {
   /// 润色/翻译中状态
   factory CapsuleStateData.polishing({
     required String original,
+    String polished = '',
     String partial = '',
     PolishStage stage = PolishStage.polishing,
   }) =>
       CapsuleStateData(
         state: CapsuleState.polishing,
         recognizedText: original,
+        polished: polished,
         polishPartial: partial,
         polishStage: stage,
       );
@@ -234,6 +240,7 @@ class CapsuleStateData {
     String? recognizedText,
     FcitxError? fcitxError,
     String? preservedText,
+    String? polished,
     String? polishPartial,
     PolishStage? polishStage,
   }) {
@@ -244,6 +251,7 @@ class CapsuleStateData {
       recognizedText: recognizedText ?? this.recognizedText,
       fcitxError: fcitxError ?? this.fcitxError,
       preservedText: preservedText ?? this.preservedText,
+      polished: polished ?? this.polished,
       polishPartial: polishPartial ?? this.polishPartial,
       polishStage: polishStage ?? this.polishStage,
     );
@@ -259,6 +267,7 @@ class CapsuleStateData {
         other.recognizedText == recognizedText &&
         other.fcitxError == fcitxError &&
         other.preservedText == preservedText &&
+        other.polished == polished &&
         other.polishPartial == polishPartial &&
         other.polishStage == polishStage;
   }
@@ -271,6 +280,7 @@ class CapsuleStateData {
       recognizedText.hashCode ^
       fcitxError.hashCode ^
       preservedText.hashCode ^
+      polished.hashCode ^
       polishPartial.hashCode ^
       polishStage.hashCode;
 

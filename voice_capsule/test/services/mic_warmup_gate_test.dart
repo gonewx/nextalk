@@ -1,6 +1,8 @@
 import 'dart:ffi';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
+import 'package:voice_capsule/services/voice_level.dart';
 import '../audio_inference_pipeline_test.dart'
     show MockAudioCapture, MockASREngine, MockModelManager;
 
@@ -108,5 +110,66 @@ void main() {
     expect(pipeline.isMicReady, false);
     await pipeline.stop();
     await pipeline.micReady.timeout(const Duration(milliseconds: 100));
+  });
+
+  group('音量', () {
+    setUp(() => VoiceLevel.instance.reset());
+    tearDown(() => VoiceLevel.instance.reset());
+
+    test('预热期间不更新音量，就绪后更新，停止后归零', () async {
+      final seen = <({double level, bool ready})>[];
+      late AudioInferencePipeline pipeline;
+      void listener() => seen.add((
+            level: VoiceLevel.instance.value.value,
+            ready: pipeline.isMicReady,
+          ));
+      final capture = ScriptedCapture(coldStart);
+      pipeline = build(capture, RecordingEngine());
+      addTearDown(pipeline.dispose);
+      VoiceLevel.instance.value.addListener(listener);
+      addTearDown(() => VoiceLevel.instance.value.removeListener(listener));
+      await pipeline.start();
+      expect(pipeline.isMicReady, false);
+      expect(VoiceLevel.instance.value.value, 0);
+      await pipeline.micReady.timeout(const Duration(seconds: 3));
+      // 脚本用完后的安静块 (交流 0.005) 在就绪后产生非零音量
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(VoiceLevel.instance.value.value, greaterThan(0));
+      expect(seen, isNotEmpty);
+      expect(seen.every((e) => e.ready || e.level == 0), true,
+          reason: '就绪前不应出现非零音量');
+      await pipeline.stop();
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('取消后音量归零', () async {
+      final pipeline = build(ScriptedCapture(const []), RecordingEngine());
+      addTearDown(pipeline.dispose);
+      await pipeline.start();
+      await pipeline.micReady.timeout(const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(VoiceLevel.instance.value.value, greaterThan(0));
+      await pipeline.cancel();
+      expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('监听器抛异常不会中断采集循环', () async {
+      // ChangeNotifier 把监听器异常上报给 FlutterError，这里接住以免判测试失败
+      final reported = <FlutterErrorDetails>[];
+      final oldHandler = FlutterError.onError;
+      FlutterError.onError = reported.add;
+      addTearDown(() => FlutterError.onError = oldHandler);
+      final capture = ScriptedCapture(const []);
+      final pipeline = build(capture, RecordingEngine());
+      addTearDown(pipeline.dispose);
+      void bad() => throw StateError('listener boom');
+      VoiceLevel.instance.value.addListener(bad);
+      addTearDown(() => VoiceLevel.instance.value.removeListener(bad));
+      await pipeline.start();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(capture.index, greaterThan(2));
+      expect(reported, isNotEmpty);
+      await pipeline.stop();
+    });
   });
 }

@@ -381,7 +381,7 @@ void main() {
     expect(controller.state, HotkeyState.idle);
   });
 
-  test('partials update capsule; translate stage shows polished text',
+  test('partials update capsule; translate stage keeps original and polished',
       () async {
     await setUpController();
     polisher.gate = Completer<PolishOutcome>();
@@ -391,9 +391,11 @@ void main() {
     polisher.lastOnPartial!(PolishStage.polishing, '润色');
     expect(emitted.last.recognizedText, '原文');
     expect(emitted.last.polishPartial, '润色');
+    expect(emitted.last.polished, '');
     expect(emitted.last.polishStage, PolishStage.polishing);
     polisher.lastOnPartial!(PolishStage.translating, 'Pol');
-    expect(emitted.last.recognizedText, '润色');
+    expect(emitted.last.recognizedText, '原文');
+    expect(emitted.last.polished, '润色');
     expect(emitted.last.polishPartial, 'Pol');
     expect(emitted.last.polishStage, PolishStage.translating);
     polisher.gate!

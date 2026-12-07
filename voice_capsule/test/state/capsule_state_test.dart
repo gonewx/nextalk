@@ -210,6 +210,23 @@ void main() {
       expect(CapsuleStateData.processing().polishStage, isNull);
     });
 
+    test('polished 保存已完成的润色结果并参与 copyWith 与相等判断', () {
+      final state = CapsuleStateData.polishing(
+          original: 'a',
+          polished: 'p',
+          partial: 't',
+          stage: PolishStage.translating);
+      expect(state.recognizedText, 'a');
+      expect(state.polished, 'p');
+      expect(state.polishPartial, 't');
+      expect(CapsuleStateData.polishing(original: 'a').polished, '');
+      expect(state.copyWith(polished: 'q').polished, 'q');
+      expect(state.copyWith(polished: 'q').recognizedText, 'a');
+      expect(state, state.copyWith());
+      expect(state.hashCode, state.copyWith().hashCode);
+      expect(state == state.copyWith(polished: 'q'), isFalse);
+    });
+
     test('partial and stage take part in equality', () {
       expect(CapsuleStateData.polishing(original: 'a', partial: 'b'),
           CapsuleStateData.polishing(original: 'a', partial: 'b'));

@@ -6,6 +6,7 @@ import 'asr/asr_engine.dart';
 import 'audio_capture.dart';
 import 'model_manager.dart';
 import 'settings_service.dart';
+import 'voice_level.dart';
 
 /// 流水线状态枚举
 enum PipelineState {
@@ -515,6 +516,7 @@ class AudioInferencePipeline {
 
     // 重置状态
     _markMicReady();
+    _resetVoiceLevel();
     _stopRequested = false;
     _lastEmittedText = '';
     _loopCompleter = null;
@@ -566,6 +568,7 @@ class AudioInferencePipeline {
       return _cloudCancelled || _isDisposed ? '' : result.text;
     } finally {
       _markMicReady();
+      _resetVoiceLevel();
       await _audioCapture.stop();
       _asrEngine.reset();
       _stopRequested = false;
@@ -634,6 +637,7 @@ class AudioInferencePipeline {
     }
 
     _markMicReady();
+    _resetVoiceLevel();
     _stopRequested = false;
     _lastEmittedText = '';
     _loopCompleter = null;
@@ -647,6 +651,7 @@ class AudioInferencePipeline {
     // M1 修复: 标记已释放，防止后续访问 StreamController
     _isDisposed = true;
     _markMicReady();
+    _resetVoiceLevel();
     if (isCloud) await cancel();
 
     // 1. 如果正在运行或正在停止，先确保停止
@@ -790,6 +795,9 @@ class AudioInferencePipeline {
         return;
       }
 
+      // 就绪后才更新音量 (含使门控就绪的这一块)；放在解码之前，慢解码不会拖延它
+      if (_micReadyCompleter.isCompleted) _updateVoiceLevel(buffer, samplesRead);
+
       // 同一指针传给 ASREngine (零拷贝)
       _asrEngine.acceptWaveform(AudioConfig.sampleRate, buffer, samplesRead);
 
@@ -879,6 +887,20 @@ class AudioInferencePipeline {
     return stable;
   }
 
+  /// 更新音量；界面监听器的异常不能打断采集循环
+  void _updateVoiceLevel(Pointer<Float> buffer, int count) {
+    try {
+      VoiceLevel.instance.addChunk(buffer, count);
+    } catch (_) {}
+  }
+
+  /// 录音结束时音量归零，同样不让监听器异常外泄
+  void _resetVoiceLevel() {
+    try {
+      VoiceLevel.instance.reset();
+    } catch (_) {}
+  }
+
   void _markMicReady() {
     if (!_micReadyCompleter.isCompleted) _micReadyCompleter.complete();
   }
@@ -887,6 +909,7 @@ class AudioInferencePipeline {
   /// 当 PortAudio 检测到设备不可用时调用
   /// 发送带有 isDeviceLost=true 的 EndpointEvent，保存当前识别的文本
   Future<void> _handleDeviceLost() async {
+    _resetVoiceLevel();
     if (_isDisposed || _endpointController.isClosed) return;
 
     // 1. 尝试获取当前已识别的文本
@@ -972,6 +995,7 @@ class AudioInferencePipeline {
       if (_vadConfig.autoStopOnEndpoint) {
         _vadTriggeredStop = true; // 标记 VAD 触发，防止 stop() 重复发送事件
         _stopRequested = true;
+        _resetVoiceLevel();
       } else if (_vadConfig.autoReset) {
         // 流已由上面的 finalizeUtterance() 重建，无需再 reset()。
         // (autoReset 必然走非 PTT 累积分支，所以收尾一定已发生。)
@@ -987,6 +1011,7 @@ class AudioInferencePipeline {
       }
       // 即使出错也尝试停止，避免用户无感知
       _stopRequested = true;
+      _resetVoiceLevel();
     }
   }
 

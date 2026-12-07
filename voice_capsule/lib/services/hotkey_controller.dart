@@ -685,11 +685,10 @@ class HotkeyController {
             onPartial: (stage, partial) {
           if (token.isCancelled || submission != _submissionId) return;
           if (stage == PolishStage.polishing) polished = partial;
-          // 翻译阶段上行显示润色结果，下行显示译文
+          // 翻译阶段：原话不变，润色结果单独携带，partial 是译文
           _updateState(CapsuleStateData.polishing(
-            original: stage == PolishStage.translating && polished.isNotEmpty
-                ? polished
-                : original,
+            original: original,
+            polished: stage == PolishStage.translating ? polished : '',
             partial: partial,
             stage: stage,
           ));
