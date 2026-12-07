@@ -113,7 +113,8 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 #### State C: Processing (Submitting)
 
-- **Dot**: a darker red, without waves; it does not follow the voice and only breathes calmly. Recording has stopped and recognition is being finished.
+- **Dot**: a darker red (colors in 2.1), without waves; it does not follow the voice and only breathes calmly with a 2-second period, changing size by ±3.5%. Recording has stopped and recognition is being finished.
+- **Transition from recording**: the color darkens while the waves and the level movement fade smoothly to 0, without a jump (see 5.2); the glow on the card weakens at the same time.
 - **Content**: if there is text, the card and the recognized text stay and "Esc to cancel" still works; with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
 
 #### State D: Polishing and Translating
@@ -130,7 +131,7 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 #### State E: Error
 
-- **Dot**: **yellow** (`#FFA502`, warning) or **gray** (`#636E72`, no device).
+- **Dot**: **yellow** (`#FFA502`, warning) or **gray** (`#636E72`, no device). No waves; still once the transition has settled (about 1 second).
 - **Content**: the error message, at most three lines. Click it to copy; a "Copy" label is shown on the right, and "Copied to Clipboard" replaces the message for 1.5 seconds.
 - **Action buttons**: inside the card, below the text and right-aligned (Refresh/Retry/Close).
 
@@ -148,7 +149,7 @@ Error types and their indicators:
 
 #### State F: Copied to Clipboard
 
-- **Dot**: green (`#2ECC71`).
+- **Dot**: green (`#2ECC71`). No waves; still once the transition has settled (about 1 second).
 - **Content**: the recognized text, with "Copied to clipboard, please paste" in small green text below.
 
 #### Window Expansion
@@ -162,7 +163,7 @@ Error types and their indicators:
 #### Fallback and Reduced Motion
 
 - If the shader fails to load, a flat dot is used instead (see 5.1); everything else is unchanged.
-- When the system asks for reduced motion, flips, bounces, waves and surface movement are dropped and only fades remain.
+- When the system asks for reduced motion, flips, bounces, waves, surface movement and breathing are dropped and only fades remain.
 - Nothing is drawn while the window is hidden.
 
 ### 3.2 Init Wizard
@@ -209,8 +210,8 @@ Triggered when no ASR model detected locally on first run, or when switching to 
 
 - **Icon**: Green checkmark (64px).
 - **Title**: "🎉 初始化完成！".
-- **Hint**: "按下 Right Alt 键开始语音输入".
-- **Button**: "开始使用" (Start Using).
+- **Hint**: "下载完成。返回列表后选择此模型即可使用。" (Download complete. Select this model from the list to use it.), with small text below about binding the command `nextalk-toggle` if the hotkey does not work.
+- **Button**: "返回模型选择" (Back to models).
 
 ### 3.3 System Tray
 
@@ -218,26 +219,17 @@ Triggered when no ASR model detected locally on first run, or when switching to 
   - Normal: Default icon.
   - Warning: Yellow-tinted icon (connection issues).
   - Error: Red-tinted icon (severe errors).
+- **Left click**: Opens the settings window.
 - **Menu Items**:
-  - **Nextalk** (disabled, title only)
+  - **模型选择** (Model selection) - Opens the model list in the settings window
+  - **设置** (Settings) - Opens the general settings in the settings window
+  - **检查更新…** (Check for updates…) - Opens settings and checks; shows "Update available" and the version when there is one, and "Updated; restart Nextalk" after an upgrade
   - ---
-  - **显示 / 隐藏** (Show / Hide)
+  - **复制上一次原文** (Copy last original) - Disabled when there is no original text to copy
   - **重新连接 Fcitx5** (Reconnect Fcitx5)
+  - **关于 Nextalk** (About Nextalk) → Submenu: version (disabled), repository address (opens in the browser)
   - ---
-  - **模型设置** (Model Settings) → Submenu:
-    - **Zipformer** → Submenu:
-      - ● int8 模型 (更快)
-      - 标准模型 (更准)
-    - **SenseVoice**
-  - ---
-  - **语言** (Language) → Submenu:
-    - ● 简体中文
-    - English
-  - **设置** (Settings) - Opens config directory
-  - ---
-  - **退出** (Quit)
-
-Note: Current selection indicated by "● " prefix (workaround for system_tray Linux checkbox bug).
+  - **退出** (Exit)
 
 ### 3.4 Fatal Error Dialog
 
@@ -256,7 +248,7 @@ For unrecoverable application errors.
 
 ### 4.1 Wake & Speak
 
-1. User presses configured hotkey (default: `Right Alt`).
+1. User presses the hotkey (`Super+Z` by default in Portal mode, see 9.1).
 2. The dot **instantly appears** (no fade, emphasizes speed) at last remembered position.
 3. Once the microphone is ready, the dot turns from gray to red with one clear wave, meaning the user can speak. Recording does not wait for the animation.
 4. User speaks → the dot opens into a card and the text appears in real time.
@@ -292,10 +284,10 @@ Only when neither Fcitx5 nor the GNOME extension (IBus Panel → Main.inputMetho
 
 ### 4.6 Engine Switch
 
-1. User selects different engine from tray menu.
-2. If model not available, Init Wizard shows with target engine.
-3. After model ready, engine switches and tray menu updates.
-4. System notification confirms switch success/failure.
+1. User opens "Model selection" from the tray menu.
+2. If the model is not ready, it is downloaded in the same window first, or the cloud service is configured; neither switches the engine automatically.
+3. User selects a ready model and the engine switches.
+4. The window shows whether the switch succeeded or failed.
 
 ## 5. Animation Specifications
 
@@ -322,15 +314,17 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 | Body Radius | `0.66 + 0.06 × level`, surface displacement `0.05 + 0.17 × level` |
 | Ray Marching | At most `80` steps, ends early on a hit |
 | Level | RMS of −50 dB is 0, −10 dB is 1; rises fast (`16` per second), falls slowly (`6` per second) |
+| Processing | Scale is `1 + 0.035 × sin(πt)`, period `2s`; the level target is 0 |
+| Phase Change | Colors, wave strength and breathing amplitude approach their targets at `7` per second; when recording turns into processing, an unfinished ready wave plays out at 4× speed |
 | When Quiet | While recording, polishing and translating, level drifts as `0.08 + 0.05 × sin(2t)`; it is 0 in the other phases |
-| Warming Up → Ready | Scale `0.74` → `1`, plus a bounce of `0.16 × e^(−7t) × sin(9t)` |
+| Warming Up → Ready | Scale `0.74` → `1`, plus a bounce of `0.16 × e^(−7t) × sin(min(9t, π))`, a single bounce |
 | Brightening at Small Sizes | None at a canvas of `120` px and above, strongest at `80` px and below |
 
 ### 5.3 Waves
 
 | Wave | Period | Radius | Strength |
 | :--- | :--- | :--- | :--- |
-| Outward, 2 staggered layers | about `2.4s` | `0.72` → `1.24` | `0.28 + 0.75 × level`; times `0.45` while polishing and translating, none in the other phases |
+| Outward, 2 staggered layers | about `2.4s` | `0.72` → `1.24` | `(0.28 + 0.75 × level) × direction factor`; the direction factor is `0.3`–`1`, brightest at the upper left and dimmest at the lower right; times `0.45` while polishing and translating, none in the other phases |
 | Inward arcs while warming up, 2 staggered layers | about `1.05s` | `1.24` → `0.62` | `0.75` |
 | Ready wave, once | `0.6s` | `0.62` → `1.22` | `0.95`, fading to 0 |
 
@@ -429,7 +423,7 @@ When submission fails (socket error, device lost during recording):
 
 ### 8.2 Language Switch
 
-- Via tray menu: 语言 (Language) → 简体中文 / English
+- Via the settings window: 简体中文 / English
 - Immediate effect, no restart required.
 - Persisted to settings file.
 
@@ -446,8 +440,13 @@ When submission fails (socket error, device lost during recording):
 
 ### 9.1 Default Hotkey
 
-- **Key**: `Right Alt` (single key, no modifiers)
-- **Behavior**: Toggle recording on/off
+| Mode | When It Applies | Normal | Polish | Translate |
+| :--- | :--- | :--- | :--- | :--- |
+| Portal | The desktop supports XDG GlobalShortcuts and the user grants permission | `Super+Z` (`LOGO+z`) | `Super+Shift+Z` (`LOGO+SHIFT+z`) | Unbound by default |
+| System shortcut | The Portal is unavailable, registration fails or the user cancels | No default; the user binds the command `nextalk-toggle`, `Super+Z` recommended | Bind `nextalk-toggle polish` | Bind `nextalk-toggle translate` |
+
+- The Portal keys are suggestions to the desktop; the user can change them in the desktop's shortcut settings.
+- **Behavior**: Toggle recording on/off. The key that stops the recording decides whether the text is committed as is, polished or translated.
 
 ### 9.2 Configuration File
 
@@ -455,9 +454,11 @@ Location: `~/.config/nextalk/settings.yaml`
 
 ```yaml
 hotkey:
-  key: altRight
-  modifiers: []  # or: [ctrl, shift]
+  key: space
+  modifiers: [alt]  # or: [ctrl, shift]
 ```
+
+The app still reads this section and falls back to `Alt+Space` without it, but only prints it at startup; it registers no hotkey. The actual keys are those in 9.1. 9.3 and 9.4 list the names this section accepts.
 
 ### 9.3 Supported Keys
 
@@ -480,14 +481,16 @@ hotkey:
 - **Keys**: `nextalk_window_x`, `nextalk_window_y`
 - **Storage**: `SharedPreferences`
 
-### 10.2 Validation Bounds
+### 10.2 Validation
 
-| Property | Value | Purpose |
-| :--- | :--- | :--- |
-| Min X | `-200` | Allow partial off-screen left |
-| Max X | `4000` | Support multi-monitor setups |
-| Min Y | `-50` | Allow partial off-screen top |
-| Max Y | `2500` | Support multi-monitor setups |
+| Case | Handling |
+| :--- | :--- |
+| The window's visible area across all work areas is at least `0.5` in total (`minVisibleAreaRatio`), counting overlaps once | Valid, restored as is |
+| Not enough visible area | Moved into the nearest work area: the one with the largest overlap, or the closest center if none overlaps. If less than half is still visible, the default position is used. The saved value is kept |
+| No work area is known | Valid if both X and Y are between `-16384` and `16384`, otherwise the default position is used. The saved value is kept |
+| `(0, 0)` or a non-finite value | Invalid: never saved; if read, it is cleared and the default position is used |
+
+The default position is the bottom center of the primary display's work area, `80` px above its lower edge.
 
 ### 10.3 Save Triggers
 
