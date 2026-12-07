@@ -33,6 +33,10 @@ class CancelKeyService {
   @visibleForTesting
   static bool gnomeEnabled = true;
 
+  /// 测试专用：GNOME 路径连接的总线
+  @visibleForTesting
+  static DBusClient Function() connectGnome = DBusClient.session;
+
   /// GNOME 扩展报告 Esc 被按下时的回调 (由 main.dart 注入)
   void Function()? onCancelRequested;
 
@@ -99,6 +103,10 @@ class CancelKeyService {
       if (file.existsSync()) file.deleteSync();
     } catch (e) {
       _log('删除录音标记失败: $e');
+      // 本进程还活着，留着 PID 插件会一直吞掉 Esc；没有 PID 的标记无效
+      try {
+        File(markerPath).writeAsStringSync('');
+      } catch (_) {}
     }
   }
 
@@ -123,6 +131,10 @@ class _GnomeCancelKeyGrab {
   StreamSubscription<DBusSignal>? _signalSub;
   DateTime? _failedAt;
 
+  /// 已经请求抢占，还没有请求归还。不管抢占有没有回复都算：
+  /// 扩展可能在超时之后才处理它
+  bool _grabSent = false;
+
   /// 串行化 grab/ungrab，避免快速开始/取消时乱序到达扩展
   Future<void> _chain = Future<void>.value();
 
@@ -132,14 +144,16 @@ class _GnomeCancelKeyGrab {
 
   Future<void> _setGrab(bool grab) async {
     final failedAt = _failedAt;
-    if (failedAt != null &&
-        DateTime.now().difference(failedAt) < _retryCooldown) {
-      return;
-    }
+    final coolingDown = failedAt != null &&
+        DateTime.now().difference(failedAt) < _retryCooldown;
+    // 冷却只用来省掉抢占，抢占过就一定要归还
+    if (grab ? coolingDown : !_grabSent) return;
 
     try {
       final object = _ensureObject();
       if (grab) _ensureSignal(object);
+      _grabSent = grab;
+      // 同一个连接上先后发出的请求按顺序到达，不用等抢占的回复
       await object
           .callMethod(
             GnomeInjectConstants.interfaceName,
@@ -157,7 +171,7 @@ class _GnomeCancelKeyGrab {
 
   DBusRemoteObject _ensureObject() {
     return _object ??= DBusRemoteObject(
-      _client ??= DBusClient.session(),
+      _client ??= CancelKeyService.connectGnome(),
       name: GnomeInjectConstants.busName,
       path: DBusObjectPath(GnomeInjectConstants.objectPath),
     );

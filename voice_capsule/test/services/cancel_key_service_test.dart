@@ -1,7 +1,31 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dbus/dbus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/cancel_key_service.dart';
+import 'package:voice_capsule/services/gnome_inject_client.dart';
+
+/// 假的 GNOME Shell，在进程内的私有总线上：按到达顺序处理，可以很慢
+class _Shell extends DBusObject {
+  _Shell() : super(DBusObjectPath(GnomeInjectConstants.objectPath));
+
+  final received = <bool>[];
+  bool grabbed = false;
+  bool supported = true;
+  Completer<void>? gate;
+
+  @override
+  Future<DBusMethodResponse> handleMethodCall(DBusMethodCall call) async {
+    final grab = call.values.single.asBoolean();
+    received.add(grab);
+    if (!supported) return DBusMethodErrorResponse.unknownMethod();
+    // 卡住期间到达的请求都排着队，放行后按顺序生效
+    await gate?.future;
+    grabbed = grab;
+    return DBusMethodSuccessResponse([const DBusBoolean(true)]);
+  }
+}
 
 /// CancelKeyService 标记文件契约测试。
 ///
@@ -49,5 +73,98 @@ void main() {
     File(markerPath).writeAsStringSync('999999\n');
     CancelKeyService.instance.cleanupStale();
     expect(File(markerPath).existsSync(), isFalse);
+  });
+
+  test('标记删不掉时清空内容，插件不再吞 Esc', () async {
+    CancelKeyService.instance.arm();
+    await Process.run('chmod', ['555', tmpDir.path]);
+    addTearDown(() => Process.run('chmod', ['755', tmpDir.path]));
+    CancelKeyService.instance.disarm();
+    final marker = File(markerPath);
+    expect(marker.existsSync(), isTrue, reason: '目录只读，文件删不掉');
+    expect(marker.readAsStringSync(), isEmpty);
+  });
+
+  group('GNOME 扩展', () {
+    final service = CancelKeyService.instance;
+    late DBusServer server;
+    late DBusClient shellClient;
+    late _Shell shell;
+
+    setUp(() async {
+      server = DBusServer();
+      final address = await server.listenAddress(DBusAddress.unix(dir: tmpDir));
+      shellClient = DBusClient(address);
+      shell = _Shell();
+      await shellClient.registerObject(shell);
+      await shellClient.requestName(GnomeInjectConstants.busName);
+      CancelKeyService.connectGnome = () => DBusClient(address);
+      CancelKeyService.gnomeEnabled = true;
+    });
+
+    tearDown(() async {
+      if (shell.gate?.isCompleted == false) shell.gate!.complete();
+      await service.dispose();
+      CancelKeyService.connectGnome = DBusClient.session;
+      await shellClient.close();
+      await server.close();
+    });
+
+    Future<void> wait(int ms) =>
+        Future<void>.delayed(Duration(milliseconds: ms));
+
+    test('正常：抢占一次，归还一次', () async {
+      service.arm();
+      await wait(200);
+      expect(shell.grabbed, isTrue);
+      service.disarm();
+      await wait(100);
+      expect(shell.received, [true, false]);
+      expect(shell.grabbed, isFalse);
+    });
+
+    for (final held in [50, 700]) {
+      test('抢占超过 500ms 才处理，录音 $held ms 后结束：仍然归还', () async {
+        shell.gate = Completer();
+        service.arm();
+        await wait(held);
+        service.disarm();
+        await wait(700);
+        shell.gate!.complete();
+        await wait(200);
+        expect(shell.received, [true, false], reason: '先抢占后归还');
+        expect(shell.grabbed, isFalse, reason: 'Esc 不能一直被吞掉');
+
+        // 归还得到回复就结束冷却；归还也超时则冷却期内不抢占，两种都不能残留
+        service.arm();
+        await wait(100);
+        expect(shell.grabbed, held == 50);
+        service.disarm();
+        await wait(100);
+        expect(shell.grabbed, isFalse);
+      });
+    }
+
+    test('抢占报错：也归还一次，冷却期内不再尝试', () async {
+      shell.supported = false;
+      for (var i = 0; i < 3; i++) {
+        service.arm();
+        await wait(100);
+        service.disarm();
+        await wait(100);
+      }
+      expect(shell.received, [true, false]);
+    });
+
+    test('退出时抢占还没处理：归还已经发出', () async {
+      shell.gate = Completer();
+      service.arm();
+      await wait(50);
+      await service.dispose();
+      shell.gate!.complete();
+      await wait(100);
+      expect(shell.received, [true, false]);
+      expect(shell.grabbed, isFalse);
+    });
   });
 }
