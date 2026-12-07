@@ -163,6 +163,9 @@ class FlutterWindowBackend with WindowListener {
 
   bool get isVisible => _isVisible;
 
+  /// 最近一次要求的是显示；隐藏完成时为真，说明期间又要求了显示
+  bool get showRequested => _shouldShow;
+
   /// 当前用于位置计算的窗口尺寸
   @visibleForTesting
   Size get windowSize => _windowSize;
@@ -318,7 +321,12 @@ class FlutterWindowBackend with WindowListener {
   Future<void> _settleHidden(Completer<void> settled) async {
     try {
       if (!_isVisible) {
-        await Future.wait([collapseCard(), if (onHidden != null) onHidden!()]);
+        await Future.wait([
+          collapseCard(),
+          // 一直不完成时不能让之后每次按键都多等
+          if (onHidden != null)
+            onHidden!().timeout(geometryTimeout, onTimeout: () {}),
+        ]);
       }
     } catch (_) {/* 清理失败不影响下次显示 */}
     final latest = identical(_hiding, settled.future);

@@ -22,6 +22,10 @@ enum OrbPhase {
   recording(Color.from(alpha: 1, red: 1, green: .22, blue: .30),
       Color.from(alpha: 1, red: 1, green: .62, blue: .40)),
 
+  /// 录音已停止，正在收尾识别：暗红，没有光波，不随声音变化，只平缓呼吸
+  processing(Color.from(alpha: 1, red: .56, green: .07, blue: .13),
+      Color.from(alpha: 1, red: .74, green: .30, blue: .26)),
+
   /// 润色中：蓝紫
   polishing(Color.from(alpha: 1, red: .36, green: .36, blue: 1),
       Color.from(alpha: 1, red: .72, green: .62, blue: 1)),
@@ -42,6 +46,9 @@ enum OrbPhase {
 
   /// 高光一侧的亮色
   final Color light;
+
+  /// 卡片会停在屏幕上等用户，过渡完就静止，不再逐帧绘制
+  bool get resting => this == success || this == warning || this == disabled;
 }
 
 /// 胶囊状态对应的圆点阶段，空闲时没有圆点
@@ -49,7 +56,8 @@ OrbPhase? orbPhaseFor(CapsuleStateData data) {
   return switch (data.state) {
     CapsuleState.idle => null,
     CapsuleState.warmingUp => OrbPhase.preparing,
-    CapsuleState.listening || CapsuleState.processing => OrbPhase.recording,
+    CapsuleState.listening => OrbPhase.recording,
+    CapsuleState.processing => OrbPhase.processing,
     CapsuleState.polishing => data.polishStage == PolishStage.translating
         ? OrbPhase.translating
         : OrbPhase.polishing,
@@ -218,7 +226,7 @@ class _VoiceOrbState extends State<VoiceOrb>
       builder: (context, color, _) => BreathingDot(
         color: color ?? target,
         size: widget.size * 0.4 * (preparing ? OrbMotion.preparingScale : 1),
-        animate: !_reduced,
+        animate: !_reduced && !widget.phase.resting,
       ),
     );
   }
@@ -231,6 +239,8 @@ class OrbMotion extends ChangeNotifier {
     colors.setAll(0, _targetColors);
     _ready = _readyTarget;
     _wave = _waveTarget;
+    _breath = _breathTarget;
+    _flow = _flowTarget;
     if (_phase == OrbPhase.recording && !reduced) _burstAge = 0;
   }
 
@@ -245,6 +255,10 @@ class OrbMotion extends ChangeNotifier {
   double _burstAge = _burstSeconds;
   late double _ready;
   late double _wave;
+  late double _breath;
+
+  /// 动画时间的流速，停留的阶段减到 0
+  late double _flow;
 
   /// 动画时间 (秒)
   double time = 0;
@@ -257,15 +271,27 @@ class OrbMotion extends ChangeNotifier {
   final Float64List _targetColors = Float64List(6);
 
   double get _readyTarget => _phase == OrbPhase.preparing ? 0 : 1;
-  double get _waveTarget => _phase == OrbPhase.recording ? 1 : 0.45;
+  double get _waveTarget => switch (_phase) {
+        OrbPhase.recording => 1,
+        // 向外的光波表示可以说话，处理中不能有；停留的阶段也不能留下静止的光圈
+        OrbPhase.processing ||
+        OrbPhase.success ||
+        OrbPhase.warning ||
+        OrbPhase.disabled =>
+          0,
+        _ => 0.45,
+      };
+  double get _breathTarget => _phase == OrbPhase.processing ? 1 : 0;
+  double get _flowTarget => _phase.resting ? 0 : 1;
 
   /// 就绪光波进度 0-1，1 表示没有光波
   double get burst => _burstAge / _burstSeconds;
 
-  /// 圆点缩放：准备中较小，就绪时弹大一下
+  /// 圆点缩放：准备中较小，就绪时弹大一下，处理中以 2 秒为周期呼吸
   double get scale =>
       preparingScale +
       (1 - preparingScale) * _ready +
+      0.035 * _breath * math.sin(time * math.pi) +
       0.16 * math.exp(-_burstAge * 7) * math.sin(math.min(_burstAge * 9, math.pi));
 
   /// 向外光波强度
@@ -274,8 +300,16 @@ class OrbMotion extends ChangeNotifier {
   /// 向内弧线强度
   double get arcs => _reduced ? 0 : 1 - _ready;
 
-  /// 画面不会再变化，可以停止逐帧绘制；只有减少动画时才会出现
-  bool get settled => _reduced && listEquals(colors, _targetColors);
+  /// 画面不会再变化，可以停止逐帧绘制；减少动画或停留的阶段才会出现
+  bool get settled =>
+      listEquals(colors, _targetColors) &&
+      (_reduced ||
+          _phase.resting &&
+              _flow == 0 &&
+              _breath == 0 &&
+              _wave == 0 &&
+              _ready == 1 &&
+              level == 0);
 
   set phase(OrbPhase value) {
     if (value == _phase) return;
@@ -285,8 +319,8 @@ class OrbMotion extends ChangeNotifier {
       _stopMotion();
     } else if (value == OrbPhase.recording) {
       _burstAge = 0;
-    } else if (value != OrbPhase.polishing && value != OrbPhase.translating) {
-      // 就绪光波表示可以说话，准备、完成和出错时不能留着
+    } else if (value == OrbPhase.preparing || value.resting) {
+      // 就绪光波表示可以说话，准备、完成和出错时不能留着；处理中由 step 快速放完
       _burstAge = _burstSeconds;
     }
     notifyListeners();
@@ -304,6 +338,8 @@ class OrbMotion extends ChangeNotifier {
     _burstAge = _burstSeconds;
     _ready = _readyTarget;
     _wave = _waveTarget;
+    _breath = _breathTarget;
+    _flow = _flowTarget;
     level = 0;
   }
 
@@ -323,22 +359,35 @@ class OrbMotion extends ChangeNotifier {
     final dt = math.min(_maxStep, seconds);
     final k = math.min(1.0, dt * 7);
     for (var i = 0; i < colors.length; i++) {
-      final diff = _targetColors[i] - colors[i];
-      colors[i] = diff.abs() < 0.002 ? _targetColors[i] : colors[i] + diff * k;
+      colors[i] = _approach(colors[i], _targetColors[i], k);
     }
     if (!_reduced) {
-      time += dt;
-      _burstAge = math.min(_burstSeconds, _burstAge + dt);
-      _wave += (_waveTarget - _wave) * k;
-      _ready += (_readyTarget - _ready) * math.min(1.0, dt * 14);
+      _flow = _approach(_flow, _flowTarget, k);
+      time += dt * _flow;
+      _burstAge = math.min(_burstSeconds,
+          _burstAge + dt * (_phase == OrbPhase.processing ? 4 : 1));
+      _wave = _approach(_wave, _waveTarget, k);
+      _breath = _approach(_breath, _breathTarget, k);
+      _ready = _approach(_ready, _readyTarget, math.min(1.0, dt * 14));
       final target = _levelTarget(voice);
-      level += (target - level) * math.min(1.0, dt * (target > level ? 16 : 6));
+      level = _approach(
+          level, target, math.min(1.0, dt * (target > level ? 16 : 6)));
     }
     notifyListeners();
   }
 
+  /// 按比例 [k] 靠近目标，足够近时直接到达，否则永远不会停止绘制
+  static double _approach(double value, double target, double k) {
+    final diff = target - value;
+    return diff.abs() < 0.002 ? target : value + diff * k;
+  }
+
   double _levelTarget(double voice) {
-    if (_phase == OrbPhase.preparing) return 0;
+    if (_phase == OrbPhase.preparing ||
+        _phase == OrbPhase.processing ||
+        _phase.resting) {
+      return 0;
+    }
     // 安静时也有轻微起伏
     final idle = 0.08 + 0.05 * math.sin(time * 2);
     return _phase == OrbPhase.recording ? math.max(idle, voice) : idle;

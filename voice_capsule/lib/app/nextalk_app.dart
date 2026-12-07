@@ -27,7 +27,7 @@ import '../ui/voice_orb.dart';
 /// Story 3-9: 启动时音频设备错误提示 (AC16, AC17)
 ///
 /// 订阅状态流并更新 UI，窗口随内容在圆点和卡片之间切换。
-/// 根据模型状态路由到初始化向导或正常胶囊 UI。
+/// 模型或麦克风不可用时，启动后打开设置窗口。
 class NextalkApp extends StatefulWidget {
   const NextalkApp({
     super.key,
@@ -199,11 +199,18 @@ class _NextalkAppState extends State<NextalkApp> {
   void _onVisibilityChanged() {
     if (WindowService.instance.contentVisible.value) {
       _rebuild();
-      // 新状态先于 show() 发出，但要到微任务才送达；等它到了再判断，
-      // 否则上一次的文字会触发放大
+      // 隐藏期间收到的状态可能已有内容。此刻 show() 还没把映射排进几何队列，
+      // 等到微任务再要求放大，否则放大会排在映射前面而落空
       scheduleMicrotask(_requestCard);
     } else {
-      setState(_resetCard);
+      setState(() {
+        // 有的路径先 show() 再发新状态，不能闪出上一次的内容；
+        // 隐藏期间又按了键时，_data 已经是新状态，要留着
+        if (!WindowService.instance.showRequested) {
+          _data = CapsuleStateData.idle();
+        }
+        _resetCard();
+      });
     }
   }
 
@@ -325,8 +332,9 @@ class _NextalkAppState extends State<NextalkApp> {
     }
   }
 
-  /// 隐藏窗口没有正常 vsync，不能直接等待 endOfFrame。
-  /// Warm-up frame 不依赖窗口映射，先完成布局再显示，避免死锁和旧内容闪现。
+  /// 在隐藏的窗口里先完成布局再显示，避免旧内容闪现。
+  /// 只等 endOfFrame 会死锁：它请求的是普通帧，窗口隐藏时框架不出。
+  /// 这里用 warm-up frame，[_drawHiddenFrame] 用强制帧，两者都不受此限制。
   Future<void> _prepareHiddenFrame() async {
     final binding = WidgetsBinding.instance;
     final frame = binding.endOfFrame;

@@ -44,7 +44,7 @@ The dot color shows the current step. It is defined by `OrbPhase` in `lib/ui/voi
 | :--- | :--- | :--- | :--- |
 | Preparing (gray) | `.46, .50, .55` | `.74, .78, .83` | None |
 | Recording (red) | `1, .22, .30` | `1, .62, .40` | `rgba(255, 71, 87, .26)` |
-| Processing (dark red) | Darker than the recording red | | |
+| Processing (dark red) | `.56, .07, .13` | `.74, .30, .26` | `rgba(255, 71, 87, .1)` |
 | Polishing (blue-violet) | `.36, .36, 1` | `.72, .62, 1` | `rgba(110, 110, 255, .28)` |
 | Translating (cyan) | `0, .62, .72` | `.45, 1, .80` | `rgba(0, 190, 200, .24)` |
 | Success / warning / no device | Success / Warning / Disabled | `#97E6B8` / `#FFD281` / `#B1B7B9` | Base color at .2 opacity |
@@ -315,14 +315,14 @@ Only replaces the 3D dot when the shader is unavailable.
 
 ### 5.2 3D Dot (Voice Orb)
 
-Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its values every frame. A radius of 1 equals `1/3.4` of the canvas side.
+Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its values every frame; on success, warning and no device it stops drawing once the transition has settled (about 1 second) and resumes in any other phase. A radius of 1 equals `1/3.4` of the canvas side.
 
 | Property | Value |
 | :--- | :--- |
 | Body Radius | `0.66 + 0.06 × level`, surface displacement `0.05 + 0.17 × level` |
 | Ray Marching | At most `80` steps, ends early on a hit |
 | Level | RMS of −50 dB is 0, −10 dB is 1; rises fast (`16` per second), falls slowly (`6` per second) |
-| When Quiet | Level drifts as `0.08 + 0.05 × sin(2t)` |
+| When Quiet | While recording, polishing and translating, level drifts as `0.08 + 0.05 × sin(2t)`; it is 0 in the other phases |
 | Warming Up → Ready | Scale `0.74` → `1`, plus a bounce of `0.16 × e^(−7t) × sin(9t)` |
 | Brightening at Small Sizes | None at a canvas of `120` px and above, strongest at `80` px and below |
 
@@ -330,7 +330,7 @@ Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its 
 
 | Wave | Period | Radius | Strength |
 | :--- | :--- | :--- | :--- |
-| Outward, 2 staggered layers | about `2.4s` | `0.72` → `1.24` | `0.28 + 0.75 × level`; none while processing, times `0.45` in the other phases |
+| Outward, 2 staggered layers | about `2.4s` | `0.72` → `1.24` | `0.28 + 0.75 × level`; times `0.45` while polishing and translating, none in the other phases |
 | Inward arcs while warming up, 2 staggered layers | about `1.05s` | `1.24` → `0.62` | `0.75` |
 | Ready wave, once | `0.6s` | `0.62` → `1.22` | `0.95`, fading to 0 |
 

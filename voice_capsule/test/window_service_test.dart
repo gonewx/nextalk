@@ -14,16 +14,6 @@ void main() {
       expect(WindowConstants.windowHeight, 120.0); // 基础高度
     });
 
-    test('should have correct capsule dimensions', () {
-      expect(WindowConstants.capsuleWidth, 380.0);
-      expect(WindowConstants.capsuleMinWidth, 280.0);
-      expect(WindowConstants.capsuleHeight, 60.0);
-    });
-
-    test('should have correct capsule radius', () {
-      expect(WindowConstants.capsuleRadius, 40.0);
-    });
-
     test('should have correct SharedPreferences keys with prefix', () {
       // 确保键名使用 nextalk_ 前缀避免冲突
       expect(WindowConstants.positionXKey, startsWith('nextalk_'));

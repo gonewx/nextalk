@@ -36,6 +36,7 @@ void main() {
   late int resizes;
   late List<Rect?> regions;
   late Completer<void>? stuckBounds;
+  late Completer<void>? stuckHide;
 
   Future<void> start(WidgetTester tester, Offset at,
       {int prewarmFrames = 12}) async {
@@ -48,6 +49,7 @@ void main() {
     resizes = 0;
     regions = [];
     stuckBounds = null;
+    stuckHide = null;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = dotSize;
     addTearDown(tester.view.reset);
@@ -62,6 +64,7 @@ void main() {
           'height': bounds.height
         };
       }
+      if (call.method == 'hide') await stuckHide?.future;
       if (call.method == 'setBounds') {
         await stuckBounds?.future;
         final args = (call.arguments as Map).cast<String, dynamic>();
@@ -272,6 +275,116 @@ void main() {
     expect(resizes, 2);
     await finish(tester);
   });
+
+  testWidgets('先显示后发状态：看不到上一次的卡片和圆点', (tester) async {
+    for (final old in ['上一次', '']) {
+      await start(tester, bottom);
+      await press(tester);
+      await send(tester, CapsuleStateData.listening(text: old));
+      await send(tester, CapsuleStateData.processing(text: old));
+      final before = resizes;
+      await service.hide();
+      await run(tester, 100);
+
+      // 与 HotkeyController._submitTextToFcitx 上屏失败时相同：show() 返回后才有新状态
+      final showing = service.show();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(card, findsNothing);
+        expect(find.byType(VoiceOrb), findsNothing);
+      }
+      await showing;
+      expect(resizes, before, reason: '旧文字不能触发展开');
+
+      await send(
+          tester,
+          CapsuleStateData.error(CapsuleErrorType.socketError,
+              preservedText: '没有上屏的文字'));
+      expect(card, findsOneWidget);
+      expect(find.text('重试提交'), findsOneWidget);
+      expect(resizes, before + 1);
+      await finish(tester);
+    }
+  });
+
+  testWidgets('隐藏时先发状态再显示：内容不丢，窗口照样放大', (tester) async {
+    await start(tester, middle);
+    await press(tester);
+    await service.hide();
+    await run(tester, 100);
+    await send(tester, CapsuleStateData.copiedToClipboard(text: '新的文字'));
+    final showing = service.show();
+    await run(tester, 400);
+    await showing;
+    expect(find.text('新的文字'), findsOneWidget);
+    expect(resizes, 1);
+    expect(bounds.size, cardSize);
+    await finish(tester);
+  });
+
+  testWidgets('隐藏还没完成就再次按键：新状态不被清掉', (tester) async {
+    await start(tester, middle);
+    await press(tester);
+    await send(tester, CapsuleStateData.listening(text: '上一次'));
+    stuckHide = Completer();
+    final hiding = service.hide();
+    await tester.pump();
+    states.add(CapsuleStateData.warmingUp());
+    final showing = service.show();
+    await tester.pump(const Duration(milliseconds: 16));
+    stuckHide!.complete();
+    await run(tester, 200);
+    await Future.wait([hiding, showing]);
+    await tester.pump();
+    expect(card, findsNothing);
+    expect(tester.widget<VoiceOrb>(find.byType(VoiceOrb)).phase,
+        OrbPhase.preparing);
+    await finish(tester);
+  });
+
+  testWidgets('隐藏超过等待上限，补显示时保留期间的新内容', (tester) async {
+    await start(tester, middle);
+    await press(tester);
+    stuckHide = Completer();
+    final hiding = service.hide();
+    await tester.pump();
+    states.add(CapsuleStateData.warmingUp());
+    final showing = service.show();
+    await run(tester, 600);
+    await showing;
+    await send(tester, CapsuleStateData.error(CapsuleErrorType.audioDeviceBusy));
+    stuckHide!.complete();
+    await run(tester, 600);
+    await hiding;
+    expect(card, findsOneWidget);
+    expect(find.text('刷新检测'), findsOneWidget);
+    await finish(tester);
+  });
+
+  for (final (name, data) in [
+    (
+      '错误',
+      CapsuleStateData.error(CapsuleErrorType.socketError, preservedText: '文字')
+    ),
+    ('未检测到麦克风', CapsuleStateData.error(CapsuleErrorType.audioNoDevice)),
+    ('已复制', CapsuleStateData.copiedToClipboard(text: '文字')),
+  ]) {
+    testWidgets('停留的卡片不再请求帧，重试后恢复 ($name)', (tester) async {
+      await start(tester, middle);
+      await press(tester);
+      await send(tester, CapsuleStateData.listening(text: '文字'));
+      await send(tester, data);
+      await run(tester, 1600);
+      expect(card, findsOneWidget);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      await send(tester, CapsuleStateData.warmingUp());
+      await run(tester, 400);
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      await finish(tester);
+    });
+  }
 
   testWidgets('窗口可见时重试：回到圆点，位置不变，不再缩放窗口', (tester) async {
     await start(tester, bottom);

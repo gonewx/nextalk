@@ -5,9 +5,6 @@ import 'package:flutter/material.dart';
 class CapsuleColors {
   CapsuleColors._();
 
-  /// 胶囊主背景 - 深灰微透 [Source: docs/front-end-spec.md#2.1]
-  static const Color background = Color.fromRGBO(25, 25, 25, 0.95);
-
   /// Story 3-7: 深色背景 (用于对话框)
   static const Color backgroundDark = Color(0xFF1A1A1A);
 
@@ -29,9 +26,6 @@ class CapsuleColors {
   /// 外部阴影
   static const Color shadow = Color.fromRGBO(0, 0, 0, 0.3);
 
-  /// 处理中文字 - 降低透明度 [Story 3-3 状态机使用]
-  static const Color textProcessing = Color.fromRGBO(255, 255, 255, 0.8);
-
   /// 警告色 - 错误状态 [Story 3-3 状态机使用]
   static const Color warning = Color(0xFFFFA502);
 
@@ -40,33 +34,4 @@ class CapsuleColors {
 
   /// SCP-002: 成功色 - 剪贴板复制成功
   static const Color success = Color(0xFF2ECC71);
-}
-
-/// 胶囊 UI 文本样式
-class CapsuleTextStyles {
-  CapsuleTextStyles._();
-
-  /// 主文字样式 - 18px Medium [Source: docs/front-end-spec.md#2.2]
-  static const TextStyle primaryText = TextStyle(
-    color: CapsuleColors.textWhite,
-    fontSize: 18.0,
-    fontWeight: FontWeight.w500,
-    height: 1.0,
-  );
-
-  /// 提示文字样式
-  static const TextStyle hintText = TextStyle(
-    color: CapsuleColors.textHint,
-    fontSize: 18.0,
-    fontWeight: FontWeight.w500,
-    height: 1.0,
-  );
-
-  /// 处理中文字样式
-  static const TextStyle processingText = TextStyle(
-    color: CapsuleColors.textProcessing,
-    fontSize: 18.0,
-    fontWeight: FontWeight.w500,
-    height: 1.0,
-  );
 }

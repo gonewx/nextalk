@@ -33,42 +33,6 @@ void main() {
       // 验证常量值
       expect(WindowConstants.windowWidth, 400.0);
       expect(WindowConstants.windowHeight, 120.0); // 基础高度，动态调整由 WindowService 处理
-      expect(WindowConstants.capsuleWidth, 380.0);
-      expect(WindowConstants.capsuleHeight, 60.0);
-      expect(WindowConstants.capsuleRadius, 40.0);
-    });
-
-    testWidgets('should render capsule-shaped container',
-        (WidgetTester tester) async {
-      // 构建胶囊形状容器
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            backgroundColor: Colors.transparent,
-            body: Center(
-              child: Container(
-                width: WindowConstants.capsuleWidth,
-                height: WindowConstants.capsuleHeight,
-                decoration: BoxDecoration(
-                  color: const Color.fromRGBO(0, 0, 0, 0.7),
-                  borderRadius:
-                      BorderRadius.circular(WindowConstants.capsuleRadius),
-                ),
-                child: const Center(
-                  child: Text('🎤 Nextalk'),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      // 验证容器存在
-      final containerFinder = find.byType(Container);
-      expect(containerFinder, findsWidgets);
-
-      // 验证文字存在
-      expect(find.text('🎤 Nextalk'), findsOneWidget);
     });
   });
 }

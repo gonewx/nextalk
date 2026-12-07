@@ -20,14 +20,6 @@ class WindowConstants {
   static const double initWizardWidth = 540.0;
   static const double initWizardHeight = 540.0;
 
-  /// 胶囊内容区尺寸 (Story 3-2 使用)
-  static const double capsuleWidth = 380.0; // Max
-  static const double capsuleMinWidth = 280.0; // Min
-  static const double capsuleHeight = 60.0;
-
-  /// 圆角半径 (Story 3-2 使用)
-  static const double capsuleRadius = 40.0;
-
   /// SharedPreferences 键名 (使用 nextalk_ 前缀避免与其他 Flutter 应用冲突)
   static const String positionXKey = 'nextalk_window_x';
   static const String positionYKey = 'nextalk_window_y';

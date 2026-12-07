@@ -834,6 +834,7 @@ class _ErrorMessageState extends State<_ErrorMessage> {
 Color _glowFor(OrbPhase phase) => switch (phase) {
       OrbPhase.preparing => const Color.fromRGBO(255, 71, 87, 0),
       OrbPhase.recording => const Color.fromRGBO(255, 71, 87, .26),
+      OrbPhase.processing => const Color.fromRGBO(255, 71, 87, .1),
       OrbPhase.polishing => const Color.fromRGBO(110, 110, 255, .28),
       OrbPhase.translating => const Color.fromRGBO(0, 190, 200, .24),
       _ => phase.base.withValues(alpha: .2),

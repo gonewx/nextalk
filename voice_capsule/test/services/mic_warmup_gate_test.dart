@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
 import 'package:voice_capsule/services/voice_level.dart';
@@ -67,6 +68,19 @@ class LostCapture extends ScriptedCapture {
       return -1;
     }
     return super.readAsync(buffer, samples);
+  }
+}
+
+/// 收尾时记下当时的音量
+class FinalizingEngine extends RecordingEngine {
+  double? levelAtFinalize;
+  int chunksAtFinalize = 0;
+
+  @override
+  ASRResult finalizeUtterance() {
+    levelAtFinalize = VoiceLevel.instance.value.value;
+    chunksAtFinalize = chunkMaxAbs.length;
+    return super.finalizeUtterance();
   }
 }
 
@@ -183,6 +197,21 @@ void main() {
           reason: '就绪前不应出现非零音量');
       await pipeline.stop();
       expect(VoiceLevel.instance.value.value, 0);
+    });
+
+    test('停止时尾音照常送入引擎，收尾识别之前音量已归零', () async {
+      final engine = FinalizingEngine();
+      final pipeline = build(ScriptedCapture(const []), engine);
+      addTearDown(pipeline.dispose);
+      await pipeline.start();
+      await pipeline.micReady.timeout(const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(VoiceLevel.instance.value.value, greaterThan(0));
+      final before = engine.chunkMaxAbs.length;
+      await pipeline.stop();
+      expect(engine.levelAtFinalize, 0);
+      expect(engine.chunksAtFinalize - before, greaterThanOrEqualTo(3),
+          reason: '至少 300ms 尾音');
     });
 
     test('取消后音量归零', () async {

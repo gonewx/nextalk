@@ -52,6 +52,9 @@ class WindowService with WindowListener {
   /// 窗口是否可见
   bool get isVisible => _backend?.isVisible ?? false;
 
+  /// 最近一次要求的是显示；隐藏完成时为真，说明期间又要求了显示
+  bool get showRequested => _backend?.showRequested ?? false;
+
   /// 是否已初始化
   bool get isInitialized => _isInitialized;
 

@@ -1132,6 +1132,51 @@ void main() {
       expect(nativeVisible, isTrue);
     });
 
+    test('界面一直没清完旧内容：超过上限后再按键不用再等', () async {
+      await showDot(middle);
+      final stuck = Completer<void>();
+      backend.onHidden = () => stuck.future;
+      await backend.hide();
+      await Future<void>.delayed(FlutterWindowBackend.geometryTimeout +
+          const Duration(milliseconds: 50));
+      final watch = Stopwatch()..start();
+      await backend.show();
+      expect(watch.elapsedMilliseconds, lessThan(300));
+      expect(nativeVisible, isTrue);
+
+      // 上一次迟到的完成不算数：新一次隐藏仍等自己的清理
+      final cleared = Completer<void>();
+      backend.onHidden = () => cleared.future;
+      await backend.hide();
+      stuck.complete();
+      calls.clear();
+      final showing = backend.show();
+      await settleCollapse();
+      expect(calls, isNot(contains('showCapsule')));
+      cleared.complete();
+      await showing;
+      expect(nativeVisible, isTrue);
+      expect(backend.isVisible, isTrue);
+    });
+
+    test('隐藏超时，界面也一直没清完：显示请求仍会补上', () async {
+      await showDot(middle);
+      backend.onHidden = () => Completer<void>().future;
+      final gate = Completer<void>();
+      intercept = (call) async {
+        if (call.method == 'hide') await gate.future;
+      };
+      final hiding = backend.hide();
+      await backend.show();
+      intercept = null;
+      gate.complete();
+      await hiding;
+      await Future<void>.delayed(FlutterWindowBackend.geometryTimeout +
+          const Duration(milliseconds: 150));
+      expect(nativeVisible, isTrue);
+      expect(backend.isVisible, isTrue);
+    });
+
     test('点击区域：相同时不重复发送，展开前恢复整窗', () async {
       await showDot(middle);
       const dot = Rect.fromLTWH(152, 12, 96, 96);

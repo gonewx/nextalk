@@ -482,6 +482,8 @@ class AudioInferencePipeline {
     // 必须等在飞读取结束，避免收尾与采集循环共用同一缓冲区。
     await _loopCompleter?.future;
     if (!_vadTriggeredStop) await _drainTailAudio();
+    // 收尾识别可能要几秒，圆点不能停在最后的音量
+    _resetVoiceLevel();
 
     // 结束本次发话并取最终结果。
     // 由引擎自行处理尾帧: 流式模型末尾不足一个 chunk 的音频进不了解码循环，
@@ -516,7 +518,6 @@ class AudioInferencePipeline {
 
     // 重置状态
     _markMicReady();
-    _resetVoiceLevel();
     _stopRequested = false;
     _lastEmittedText = '';
     _loopCompleter = null;
@@ -563,6 +564,8 @@ class AudioInferencePipeline {
       await _loopCompleter?.future;
       if (!_cloudCancelled) await _drainTailAudio();
       await _audioCapture.stop();
+      // 上传可能要几秒，圆点不能停在最后的音量
+      _resetVoiceLevel();
       if (_cloudCancelled || _isDisposed) return '';
       final result = await _asrEngine.finalizeUtterance();
       return _cloudCancelled || _isDisposed ? '' : result.text;

@@ -99,6 +99,19 @@ class _Pixels {
     return n;
   }
 
+  /// 圆点本体的平均颜色，不受高光位置影响
+  List<double> get solidColor {
+    final sum = [0.0, 0.0, 0.0];
+    for (var i = 0; i < bytes.length; i += 4) {
+      if (bytes[i + 3] != 255) continue;
+      for (var c = 0; c < 3; c++) {
+        sum[c] += bytes[i + c];
+      }
+    }
+    final n = solidArea;
+    return [for (final s in sum) s / n];
+  }
+
   int get maxBorderAlpha {
     var max = 0;
     for (var i = 0; i < width; i++) {
@@ -168,7 +181,7 @@ void main() {
     test('录音与润色各阶段', () {
       expect(orbPhaseFor(CapsuleStateData.warmingUp()), OrbPhase.preparing);
       expect(orbPhaseFor(CapsuleStateData.listening()), OrbPhase.recording);
-      expect(orbPhaseFor(CapsuleStateData.processing()), OrbPhase.recording);
+      expect(orbPhaseFor(CapsuleStateData.processing()), OrbPhase.processing);
       expect(orbPhaseFor(CapsuleStateData.polishing(original: 'a')),
           OrbPhase.polishing);
       expect(
@@ -257,6 +270,150 @@ void main() {
         await _run(tester, 60);
         expect(_motion(tester).burst, 1, reason: '$phase');
       }
+    });
+  });
+
+  group('停止录音后的处理中', () {
+    testWidgets('平滑变暗，光波消失，音量归零，大小与准备中不同，只平缓呼吸', (tester) async {
+      await loadShader(tester);
+      VoiceLevel.instance.value.value = 1;
+      await tester.pumpWidget(_host(OrbPhase.recording));
+      await _run(tester, 900);
+      final motion = _motion(tester);
+      final red = (await _capture(tester)).solidColor;
+      expect(motion.level, greaterThan(0.9));
+
+      // 音量故意留在 1：处理中不看麦克风
+      await tester.pumpWidget(_host(OrbPhase.processing));
+      var last = (motion.level, motion.waves, motion.scale, motion.colors[0]);
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final now = (motion.level, motion.waves, motion.scale, motion.colors[0]);
+        expect((now.$1 - last.$1).abs(), lessThan(0.15));
+        expect((now.$2 - last.$2).abs(), lessThan(0.15));
+        expect((now.$3 - last.$3).abs(), lessThan(0.02));
+        expect((now.$4 - last.$4).abs(), lessThan(0.15));
+        last = now;
+      }
+      expect(motion.level, 0);
+      expect(motion.waves, 0);
+      expect(motion.arcs, 0);
+      expect(motion.burst, 1);
+
+      final scales = <double>[];
+      for (var i = 0; i < 150; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        scales.add(motion.scale);
+      }
+      final low = scales.reduce(math.min), high = scales.reduce(math.max);
+      expect(high - low, inInclusiveRange(0.04, 0.12), reason: '呼吸看得出但平缓');
+      expect(low, greaterThan(OrbMotion.preparingScale + 0.15));
+
+      final dark = (await _capture(tester)).solidColor;
+      expect(dark[0], lessThan(red[0] * 0.8));
+      expect(dark[0], greaterThan(dark[2] * 1.5), reason: '仍是红色，不是灰色');
+    });
+
+    testWidgets('就绪光波还没放完就停止：很快放完，没有跳变', (tester) async {
+      await loadShader(tester);
+      await tester.pumpWidget(_host(OrbPhase.recording));
+      await _run(tester, 120);
+      final motion = _motion(tester);
+      expect(motion.burst, inExclusiveRange(0, 1));
+      var last = motion.scale;
+      await tester.pumpWidget(_host(OrbPhase.processing));
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect((motion.scale - last).abs(), lessThan(0.06));
+        last = motion.scale;
+      }
+      expect(motion.burst, 1);
+    });
+
+    testWidgets('减少动画时只变颜色', (tester) async {
+      await loadShader(tester);
+      VoiceLevel.instance.value.value = 1;
+      await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: true));
+      await _run(tester, 1500);
+      final red = (await _capture(tester)).solidColor;
+      await tester.pumpWidget(_host(OrbPhase.processing, reduceMotion: true));
+      await _run(tester, 1500);
+      final motion = _motion(tester);
+      expect((motion.scale, motion.level, motion.waves), (1, 0, 0));
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(
+          (await _capture(tester)).solidColor[0], lessThan(red[0] * 0.7));
+    });
+
+    for (final reduced in [false, true]) {
+      testWidgets('平面圆点也变暗 (减少动画: $reduced)', (tester) async {
+        await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: reduced));
+        await tester
+            .pumpWidget(_host(OrbPhase.processing, reduceMotion: reduced));
+        await _run(tester, 400);
+        final dot = tester.widget<BreathingDot>(find.byType(BreathingDot));
+        expect(dot.color, OrbPhase.processing.base);
+        expect(dot.color.computeLuminance(),
+            lessThan(CapsuleColors.accentRed.computeLuminance() / 2));
+        expect(dot.animate, !reduced);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+  });
+
+  group('停留的阶段', () {
+    for (final shader in [true, false]) {
+      for (final phase in [
+        OrbPhase.success,
+        OrbPhase.warning,
+        OrbPhase.disabled,
+      ]) {
+        testWidgets('${phase.name} 过渡完就停止绘制，换阶段后恢复 (着色器: $shader)',
+            (tester) async {
+          if (shader) await loadShader(tester);
+          VoiceLevel.instance.value.value = 1;
+          await tester.pumpWidget(_host(OrbPhase.recording));
+          await _run(tester, 900);
+
+          await tester.pumpWidget(_host(phase));
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.binding.transientCallbackCount, greaterThan(0),
+              reason: '颜色要过渡，不能直接跳变');
+          await _run(tester, 1500);
+          expect(tester.binding.transientCallbackCount, 0);
+          expect(tester.binding.hasScheduledFrame, isFalse);
+          expect(AnimationTickerService.instance.isRunning, isFalse);
+          if (shader) {
+            final motion = _motion(tester);
+            expect(motion.waves, 0, reason: '不能留下静止的光圈');
+            expect(motion.scale, 1);
+            expect(motion.colors[0], closeTo(phase.base.r, 1e-9));
+          }
+
+          for (final next in [OrbPhase.preparing, OrbPhase.recording]) {
+            await tester.pumpWidget(_host(next));
+            await _run(tester, 1500);
+            expect(tester.binding.transientCallbackCount, greaterThan(0));
+            if (shader) {
+              final time = _motion(tester).time;
+              await _run(tester, 200);
+              expect(_motion(tester).time, closeTo(time + 0.2, 0.01));
+            } else {
+              expect(AnimationTickerService.instance.isRunning, isTrue);
+            }
+          }
+          await tester.pumpWidget(const SizedBox());
+        });
+      }
+    }
+
+    testWidgets('减少动画关掉后，停留的圆点仍然不绘制', (tester) async {
+      await loadShader(tester);
+      await tester.pumpWidget(_host(OrbPhase.warning, reduceMotion: true));
+      await _run(tester, 100);
+      await tester.pumpWidget(_host(OrbPhase.warning));
+      await _run(tester, 100);
+      expect(tester.binding.transientCallbackCount, 0);
     });
   });
 
