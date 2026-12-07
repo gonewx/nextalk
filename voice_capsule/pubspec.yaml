@@ -72,6 +72,10 @@ flutter:
   assets:
     - assets/icons/
 
+  # 液态金属圆点
+  shaders:
+    - shaders/voice_orb.frag
+
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
 

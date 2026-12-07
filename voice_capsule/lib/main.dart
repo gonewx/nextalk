@@ -31,6 +31,7 @@ import 'services/tray_service.dart';
 import 'services/update_service.dart';
 import 'services/window_service.dart';
 import 'state/capsule_state.dart';
+import 'ui/voice_orb.dart';
 import 'utils/diagnostic_logger.dart';
 import 'cli/audio_command.dart';
 
@@ -461,6 +462,9 @@ Future<void> main(List<String> args) async {
     // Story 3-7: 初始化诊断日志系统
     await DiagnosticLogger.instance.initialize();
     DiagnosticLogger.instance.info('main', '应用启动 (SCP-002 极简架构)');
+
+    // 预加载圆点着色器，不等待；加载完成前或失败时显示平面圆点
+    unawaited(VoiceOrb.preload());
 
     // Story 3-7: 设置 Flutter 错误处理
     FlutterError.onError = (FlutterErrorDetails details) {
