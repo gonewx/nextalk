@@ -205,10 +205,10 @@ class WindowService with WindowListener {
     await _backend!.setText(text);
   }
 
-  /// 保存当前位置
+  /// 保存用户拖动后还没写入的位置
   Future<void> savePosition() async {
     if (!_isInitialized || _backend == null) return;
-    await _backend!.savePosition();
+    await _backend!.flushPendingSave();
   }
 
   /// 开始拖拽窗口

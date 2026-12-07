@@ -55,9 +55,6 @@ class _CardWindow {
 
   /// 卡片窗口相对圆点窗口的位移，保存位置时扣除
   final Offset shift;
-
-  /// 放大后用户移动过窗口；没有移动过就没有新位置要存
-  bool moved = false;
 }
 
 /// Flutter 原生窗口后端
@@ -96,7 +93,8 @@ class FlutterWindowBackend with WindowListener {
   /// 移动事件不是用户意图，必须抑制保存，否则向导/展开态之后胶囊会永久停在错位处。
   ///
   /// 与 [savePositionDebounce] 同量级：WM 的平移在一两帧内完成，400ms 足够覆盖；
-  /// 代价是紧接程序化变更后 400ms 内完成的极快拖动不被记住（之后的拖动照常生效）。
+  /// 代价是用窗口管理器的快捷方式 (如 Super+拖动) 在这 400ms 内完成的移动不被记住。
+  /// 在圆点或卡片上拖动不受影响，见 [startDragging]。
   static const Duration geometrySettleWindow = Duration(milliseconds: 400);
 
   static const MethodChannel _channel = MethodChannel('nextalk/window');
@@ -113,7 +111,11 @@ class FlutterWindowBackend with WindowListener {
   /// 向导态 540×540 若按胶囊尺寸算底部对齐会溢出工作区，按钮点不到。
   Size _windowSize = WindowConstants.defaultWindowSize;
 
+  /// 还在等防抖的用户移动；不为 null 才有新位置要存
   Timer? _saveDebounceTimer;
+
+  /// 用户正在拖圆点或卡片，这时的移动即使在静置窗口内也要存
+  bool _dragging = false;
 
   /// 保存串行化链：避免防抖回调与 `hide()` 的保存交叠后用旧读值覆盖新坐标
   Future<void> _saveChain = Future<void>.value();
@@ -155,8 +157,9 @@ class FlutterWindowBackend with WindowListener {
   /// 静置窗口内也以它为准
   Offset? _placedPosition;
 
-  /// 下次映射设置窗口时一起提交的位置和最小尺寸；位置为 null 时交给窗口管理器
-  ({Offset? position, Size minimum})? _configurationPlacement;
+  /// 下次映射设置窗口时一起提交的几何；位置为 null 时交给窗口管理器。
+  /// 不放进 [_windowSize]：迟到的收起会把它改回圆点的大小
+  ({Offset? position, Size size, Size minimum})? _configurationPlacement;
 
   /// 窗口有没有全局坐标。原生 Wayland 没有：不能定位，放大时左上角不动
   bool _hasGlobalPosition = true;
@@ -196,7 +199,13 @@ class FlutterWindowBackend with WindowListener {
       if (call.method != 'displaysChanged') return;
       _displaysChanged = true;
       // 正显示时等隐藏后再算
-      if (!_isVisible) await _refreshPlacement();
+      if (!_isVisible) return _refreshPlacement();
+      if (configurationMode || _dragging) return;
+      // 窗口管理器会把窗口移到还有的显示器上，通知前后都可能到，不是用户拖动。
+      // 原来的位置可能已经不在屏幕上，展开卡片时要读窗口现在的位置
+      _cancelPendingSave();
+      _suppressSaveUntil = DateTime.now().add(geometrySettleWindow);
+      _placedPosition = null;
     });
 
     // 注册窗口事件监听
@@ -322,12 +331,11 @@ class FlutterWindowBackend with WindowListener {
   Map<String, int>? _configurationArguments() {
     if (_isVisible) return null;
     final placement = _configurationPlacement;
+    if (placement == null) return null;
     return {
-      ..._boundsArguments(placement?.position, _windowSize),
-      if (placement != null) ...{
-        'minWidth': placement.minimum.width.round(),
-        'minHeight': placement.minimum.height.round(),
-      },
+      ..._boundsArguments(placement.position, placement.size),
+      'minWidth': placement.minimum.width.round(),
+      'minHeight': placement.minimum.height.round(),
     };
   }
 
@@ -532,15 +540,13 @@ class FlutterWindowBackend with WindowListener {
     return (pos.dx, pos.dy);
   }
 
-  /// 保存当前窗口位置
+  /// 保存用户拖动后的窗口位置
   ///
   /// 串行化：多个来源（防抖回调 / `hide()` / 退出 flush）并发调用时按序执行，
   /// 避免后发起者用更早的读值覆盖更新的坐标。内部吞掉异常，永不抛出。
-  ///
-  /// [force] 仅供 [flushPendingSave] 在"确有一次用户拖动等待落盘"时使用：
-  /// 那是真实用户意图，即使正处在程序化抑制尾巴里也必须写入。
-  Future<void> savePosition({bool force = false}) {
-    final next = _saveChain.then((_) => _persistCurrentPosition(force: force));
+  Future<void> _savePosition() {
+    _cancelPendingSave();
+    final next = _saveChain.then((_) => _persistCurrentPosition());
     // 兜底：_persistCurrentPosition() 目前已把所有 await 包在 try 里、抛不出来，
     // 但一旦将来在 try 之外多写一行，未捕获的错误会永久毒化这条链，
     // 之后所有保存都被静默跳过 —— 位置记忆整条失效且无任何报错
@@ -548,18 +554,11 @@ class FlutterWindowBackend with WindowListener {
     return next;
   }
 
-  Future<void> _persistCurrentPosition({bool force = false}) async {
+  Future<void> _persistCurrentPosition() async {
     if (!_isInitialized || _prefs == null) return;
     // 窗口不可见时读到的坐标不可信，跳过以免覆盖上一次有效坐标
     if (!_isVisible || configurationMode) return;
-    // ⚠️ 抑制守卫必须在**写入路径**上，不能只放在 _schedulePositionSave()：
-    // hide() → flushPendingSave() → savePosition() 完全绕过防抖，
-    // 于是"程序化 setSize() 后在静置窗内 hide()"会把 WM 平移后的伪坐标
-    // 当成用户位置写进 prefs（向导/展开态之后胶囊永久错位）。
-    if (!force && _isSaveSuppressed) return;
-    // 卡片窗口的位置是程序算的，用户没有移动过就没有新位置
     final card = _card;
-    if (card != null && !card.moved) return;
 
     try {
       var position = await _readPosition();
@@ -571,6 +570,8 @@ class FlutterWindowBackend with WindowListener {
       if (!WindowConstants.shouldPersistPosition(position.dx, position.dy)) {
         return;
       }
+      // 移动事件不一定真的移动了；仍在程序放的位置就不是拖动的结果
+      if (position == _placedPosition) return;
       _placedPosition = position;
       await _prefs!.setDouble(WindowConstants.positionXKey, position.dx);
       await _prefs!.setDouble(WindowConstants.positionYKey, position.dy);
@@ -583,26 +584,33 @@ class FlutterWindowBackend with WindowListener {
   /// 读取失败也保留可用窗口。
   Future<void> prepareConfigurationSize() async {
     if (!_isInitialized || !configurationMode) return;
-    var workArea = SettingsWindowGeometry.fallbackWorkArea;
+    Rect? area;
     try {
-      workArea = workAreaOf(await _primaryDisplay()).size;
-    } catch (_) {/* 使用保守工作区 */}
+      area = await _configurationWorkArea();
+    } catch (_) {/* 使用保守工作区，位置交给窗口管理器 */}
+    final workArea = area?.size ?? SettingsWindowGeometry.fallbackWorkArea;
     final width = _prefs?.getDouble(SettingsWindowGeometry.widthKey);
     final height = _prefs?.getDouble(SettingsWindowGeometry.heightKey);
     final size = SettingsWindowGeometry.initial(workArea,
         preferred:
             width != null && height != null ? Size(width, height) : null);
-    Offset? position;
-    try {
-      await _primaryDisplay();
-      position = await calcWindowPosition(size, Alignment.center);
-    } catch (_) {/* 位置交给窗口管理器 */}
     _configurationPlacement = (
-      position: position,
+      position:
+          area == null ? null : Alignment.center.inscribe(size, area).topLeft,
+      size: size,
       minimum: SettingsWindowGeometry.minimum(workArea),
     );
-    // 排在未完成的收起后面，否则会被圆点的大小覆盖
-    await _serialize(() async => _windowSize = size);
+    // 等未完成的收起，否则它会在映射之后把设置窗口改成圆点的大小
+    await _geometryChain;
+  }
+
+  /// 鼠标所在屏的工作区；原生 Wayland 不知道鼠标在哪里，用主屏
+  Future<Rect?> _configurationWorkArea() async {
+    if (!_hasGlobalPosition) return workAreaOf(await _primaryDisplay());
+    final areas = await _currentWorkAreas();
+    if (areas == null) return null;
+    return WindowConstants.workAreaNearest(
+        await screenRetriever.getCursorScreenPoint(), areas);
   }
 
   Future<void> _saveConfigurationSize() async {
@@ -620,6 +628,13 @@ class FlutterWindowBackend with WindowListener {
       }
       final size = await windowManager.getSize();
       if (!SettingsWindowGeometry.valid(size)) return;
+      // 没有调整过：可能是为了放进小屏缩小的，不能盖掉用户在大屏调的尺寸
+      final opened = _configurationPlacement?.size;
+      if (opened != null &&
+          size.width.round() == opened.width.round() &&
+          size.height.round() == opened.height.round()) {
+        return;
+      }
       await _prefs!.setDouble(SettingsWindowGeometry.widthKey, size.width);
       await _prefs!.setDouble(SettingsWindowGeometry.heightKey, size.height);
     } catch (_) {/* 尺寸记忆失败不阻止关闭 */}
@@ -685,22 +700,28 @@ class FlutterWindowBackend with WindowListener {
     await _setDefaultPosition();
   }
 
+  /// 用户开始拖圆点或卡片。窗口管理器不说什么时候松开，防抖到时就算结束
   Future<void> startDragging() async {
     if (!_isInitialized) return;
+    _dragging = true;
     await windowManager.startDragging();
   }
 
   /// 立即落盘并取消挂起的防抖
   ///
   /// 退出路径必须真正等到写入完成：拖动后 400ms 内退出应用时，这是唯一的落盘机会。
-  Future<void> flushPendingSave() async {
-    // 有挂起的防抖 ⇒ 确实存在一次等待落盘的用户拖动，这是真实用户意图，
-    // 即使正处在程序化抑制尾巴里也要写入（"进入抑制前先保住用户拖动"的顺序靠它成立）。
-    // 没有挂起 ⇒ 无新东西可存，此时若正被抑制，当前坐标只是 WM 平移后的伪值，不能写。
-    final hadPendingDrag = _saveDebounceTimer?.isActive ?? false;
+  /// 没有挂起就没有用户拖动：当前坐标可能是窗口管理器平移的，或者显示器拔掉后
+  /// 临时钳制的，不能写，只等已经开始的写入。
+  Future<void> flushPendingSave() {
+    if (_saveDebounceTimer != null) return _savePosition();
+    _dragging = false;
+    return _saveChain;
+  }
+
+  void _cancelPendingSave() {
     _saveDebounceTimer?.cancel();
     _saveDebounceTimer = null;
-    await savePosition(force: hadPendingDrag);
+    _dragging = false;
   }
 
   /// 显示器变化后重新算圆点的位置，下次按键映射时直接用，不用先查询显示器
@@ -879,8 +900,7 @@ class FlutterWindowBackend with WindowListener {
         // 先把用户拖动的结果落盘，再进入抑制窗口，避免用户位置被随后的平移吞掉
         await flushPendingSave();
       } else {
-        _saveDebounceTimer?.cancel();
-        _saveDebounceTimer = null;
+        _cancelPendingSave();
       }
     }
     _programmaticDepth++;
@@ -926,13 +946,12 @@ class FlutterWindowBackend with WindowListener {
   /// 防抖保存位置：一次拖动的连续 move 事件只落盘一次
   void _schedulePositionSave() {
     // 程序化几何变更引发的移动不是用户意图，直接丢弃
-    if (configurationMode || _isSaveSuppressed) return;
-    _card?.moved = true;
+    if (configurationMode || !_isVisible) return;
+    if (_isSaveSuppressed && !_dragging) return;
 
     _saveDebounceTimer?.cancel();
     _saveDebounceTimer = Timer(savePositionDebounce, () {
-      _saveDebounceTimer = null;
-      savePosition().then((_) {
+      _savePosition().then((_) {
         if (!_onMovedController.isClosed) {
           _onMovedController.add(null);
         }

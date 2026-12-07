@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/services/fcitx_client.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
 import 'package:voice_capsule/services/voice_level.dart';
+import 'package:voice_capsule/services/window_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/ui/error_action_widget.dart';
 import 'package:voice_capsule/ui/settings/polish_settings_section.dart';
@@ -491,10 +493,19 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
           (call) async {
         if (call.method == 'startDragging') drags++;
-        return null;
+        return call.method.startsWith('is') ? false : null;
       });
       addTearDown(() => tester.binding.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, null));
+      // 经窗口服务拖动，后端才知道这次移动来自用户
+      SharedPreferences.setMockInitialValues({});
+      const window = MethodChannel('nextalk/window');
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(window, (call) async => null);
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(window, null));
+      // 没有替身的显示器查询要真正的异步才会返回
+      await tester.runAsync(WindowService.instance.initialize);
       await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天开会')));
       await tester.dragFrom(
           tester.getCenter(find.text('明天开会')), const Offset(40, 0));
@@ -510,6 +521,7 @@ void main() {
       expect(drags, 4);
       // 等双击判定的计时器结束
       await _run(tester, 400);
+      await tester.runAsync(WindowService.instance.dispose);
     });
   });
 

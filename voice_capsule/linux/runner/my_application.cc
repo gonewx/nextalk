@@ -423,11 +423,56 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
                   nextalk_free_window_call);
 }
 
+// 最近一次通知 Dart 时每块屏的工作区
+static gchar* notified_work_areas = nullptr;
+
+static gchar* nextalk_work_areas() {
+  GString* areas = g_string_new(nullptr);
+  GdkDisplay* display = gdk_display_get_default();
+  for (int i = 0; i < gdk_display_get_n_monitors(display); i++) {
+    GdkRectangle area;
+    gdk_monitor_get_workarea(gdk_display_get_monitor(display, i), &area);
+    g_string_append_printf(areas, "%d,%d %dx%d;", area.x, area.y, area.width,
+                           area.height);
+  }
+  return g_string_free(areas, FALSE);
+}
+
 // 显示器增减或改变布局：Dart 趁窗口隐藏重新算圆点的位置
 static void nextalk_monitors_changed(FlMethodChannel* channel) {
+  g_free(notified_work_areas);
+  notified_work_areas = nextalk_work_areas();
   fl_method_channel_invoke_method(channel, "displaysChanged", nullptr, nullptr,
                                   nullptr, nullptr);
 }
+
+#ifdef GDK_WINDOWING_X11
+static guint work_area_check = 0;
+
+static gboolean nextalk_check_work_areas(gpointer channel) {
+  work_area_check = 0;
+  g_autofree gchar* areas = nextalk_work_areas();
+  if (g_strcmp0(areas, notified_work_areas) != 0) {
+    nextalk_monitors_changed(FL_METHOD_CHANNEL(channel));
+  }
+  return G_SOURCE_REMOVE;
+}
+
+// 工作区由窗口管理器写在根窗口的属性里，比 monitors-changed 晚 (实测 2 毫秒起，
+// Dock 搬家慢时更久)。只按 monitors-changed 算，圆点下次会先出现在旧工作区的位置
+static GdkFilterReturn nextalk_root_event(GdkXEvent* xevent, GdkEvent* event,
+                                          gpointer channel) {
+  const XEvent* native = static_cast<XEvent*>(xevent);
+  if (native->type != PropertyNotify) return GDK_FILTER_CONTINUE;
+  const char* name = gdk_x11_get_xatom_name(native->xproperty.atom);
+  if (work_area_check == 0 && (g_strcmp0(name, "_NET_WORKAREA") == 0 ||
+                               g_str_has_prefix(name, "_GTK_WORKAREAS"))) {
+    // 一次更新会改好几个属性，合并成一次
+    work_area_check = g_idle_add(nextalk_check_work_areas, channel);
+  }
+  return GDK_FILTER_CONTINUE;
+}
+#endif
 
 // 启动阶段写进 Dart 用的同一个诊断日志。Dart 开始运行之前卡住时，只有这里有记录
 static void nextalk_log_startup(const char* stage) {
@@ -509,6 +554,15 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect_object(screen, "monitors-changed",
                           G_CALLBACK(nextalk_monitors_changed), window_channel,
                           G_CONNECT_SWAPPED);
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_SCREEN(screen)) {
+    GdkWindow* root = gdk_screen_get_root_window(screen);
+    gdk_window_set_events(root, static_cast<GdkEventMask>(
+        gdk_window_get_events(root) | GDK_PROPERTY_CHANGE_MASK));
+    gdk_window_add_filter(root, nextalk_root_event,
+                          g_object_ref(window_channel));
+  }
+#endif
 
   // 实现视图以启动 Flutter，但不要映射顶层窗口，避免首帧胶囊闪现。
   gtk_widget_realize(GTK_WIDGET(window));

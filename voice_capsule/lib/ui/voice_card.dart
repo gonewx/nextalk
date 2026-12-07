@@ -5,11 +5,11 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../constants/capsule_colors.dart';
 import '../services/language_service.dart';
 import '../services/polish/polish_service.dart';
+import '../services/window_service.dart';
 import '../state/capsule_state.dart';
 import 'voice_orb.dart';
 
@@ -756,7 +756,7 @@ class _DragArea extends StatelessWidget {
         behavior: HitTestBehavior.translucent,
         // 只有拖动一种手势时，按下还没移动就算开始拖动
         onTap: () {},
-        onPanStart: (_) => windowManager.startDragging(),
+        onPanStart: (_) => WindowService.instance.startDragging(),
         child: child,
       );
 }

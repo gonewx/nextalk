@@ -212,6 +212,16 @@ class WindowConstants {
     return best;
   }
 
+  /// 离 [point] 最近的工作区，包含它时距离为 0；顶栏和 Dock 不在工作区里
+  static Rect workAreaNearest(Offset point, List<Rect> workAreas) {
+    double distance(Rect area) => (Offset(
+                point.dx.clamp(area.left, area.right),
+                point.dy.clamp(area.top, area.bottom)) -
+            point)
+        .distance;
+    return workAreas.reduce((a, b) => distance(b) < distance(a) ? b : a);
+  }
+
   /// 圆点窗口放大成卡片窗口后的位置
   ///
   /// 默认向下展开；下方放不下时向上，窗口下沿不动。结果钳进圆点所在的工作区，

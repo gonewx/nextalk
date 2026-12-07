@@ -83,6 +83,7 @@ void main() {
 
   /// 显示器的工作区，第一个不是主屏
   late List<Rect> workAreas;
+  late Offset cursor;
 
   /// 原生 Wayland 没有全局坐标
   late bool globalPosition;
@@ -112,6 +113,7 @@ void main() {
     capsuleMaps = [];
     configurationMaps = [];
     workAreas = [secondaryWorkArea, primaryWorkArea];
+    cursor = const Offset(3000, 700);
     globalPosition = true;
 
     Rect apply(Map<String, int> args) => Rect.fromLTWH(
@@ -237,7 +239,7 @@ void main() {
             ],
           };
         case 'getCursorScreenPoint':
-          return <String, dynamic>{'dx': 3000.0, 'dy': 700.0};
+          return <String, dynamic>{'dx': cursor.dx, 'dy': cursor.dy};
         default:
           return null;
       }
@@ -376,6 +378,75 @@ void main() {
     await backend.hide();
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getDouble(SettingsWindowGeometry.widthKey), 1000);
+  });
+
+  test('设置窗口的大小和位置用同一块屏：主屏大，鼠标在小屏', () async {
+    const small = Rect.fromLTWH(0, 32, 1024, 568);
+    const large = Rect.fromLTWH(1024, 0, 3840, 2160);
+    for (final (at, area) in [
+      (const Offset(500, 300), small),
+      // 小屏的顶栏不在工作区里，也算小屏
+      (const Offset(500, 10), small),
+      (const Offset(3000, 700), large),
+    ]) {
+      final backend = await createBackend({
+        SettingsWindowGeometry.widthKey: 1600.0,
+        SettingsWindowGeometry.heightKey: 1200.0,
+      });
+      workAreas = [small, large];
+      cursor = at;
+      backend.configurationMode = true;
+      final queries = <String>[];
+      intercept = (call) async {
+        queries.add(call.method);
+      };
+      await backend.prepareConfigurationSize();
+      expect(queries, ['getAllDisplays', 'getCursorScreenPoint']);
+      intercept = null;
+      await backend.show();
+      expect(area.expandToInclude(bounds), area, reason: '鼠标在 $at');
+      expect(bounds.center.dx, area.center.dx);
+      expect(configurationMaps.single!['minHeight'],
+          SettingsWindowGeometry.minimum(area.size).height);
+      // 为了放进小屏缩小的尺寸不是用户调的，回到大屏还用原来的
+      await backend.hide();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble(SettingsWindowGeometry.widthKey), 1600);
+      expect(prefs.getDouble(SettingsWindowGeometry.heightKey), 1200);
+      await backend.dispose();
+    }
+  });
+
+  test('原生 Wayland 不知道鼠标在哪里，设置窗口的大小按主屏算', () async {
+    SharedPreferences.setMockInitialValues({});
+    installStubs();
+    globalPosition = false;
+    workAreas = [const Rect.fromLTWH(0, 0, 1024, 600), primaryWorkArea];
+    cursor = Offset.zero;
+    backend = activeBackend = FlutterWindowBackend();
+    await backend.initialize();
+    backend.configurationMode = true;
+    await backend.prepareConfigurationSize();
+    await backend.show();
+    expect(bounds.size, SettingsWindowGeometry.initial(primaryWorkArea.size));
+    expect(configurationMaps.single!.keys, isNot(contains('x')));
+  });
+
+  test('收起超时之后才返回：设置窗口仍用自己的大小', () async {
+    await createBackend({});
+    await backend.show();
+    await backend.expandCard();
+    final gate = Completer<void>();
+    intercept = (call) async {
+      if (call.method == 'setBounds') await gate.future;
+    };
+    await backend.hide();
+    backend.configurationMode = true;
+    await backend.prepareConfigurationSize();
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await backend.show();
+    expect(bounds.size, SettingsWindowGeometry.initial(primaryWorkArea.size));
   });
 
   test('查不到显示器时设置窗口仍能打开，位置交给窗口管理器', () async {
@@ -542,7 +613,7 @@ void main() {
       await backend.show();
       await settleSuppression();
 
-      // 只统计这段窗口内的 getPosition —— savePosition 是此刻唯一的调用方
+      // 只统计这段窗口内的 getPosition —— 保存位置是此刻唯一的调用方
       calls.clear();
 
       simulateUserDrag(backend, const Offset(3100, 1100));
@@ -568,6 +639,57 @@ void main() {
       expect(await readStored(), (3400.0, 1150.0));
     });
 
+    for (final card in [false, true]) {
+      test('${card ? '放大成卡片' : '显示圆点'}后马上拖动，又马上隐藏：位置记住', () async {
+        await createBackend({});
+        await backend.show();
+        if (card) await backend.expandCard();
+        final from = bounds.topLeft;
+        await backend.startDragging();
+        simulateUserDrag(backend, from + const Offset(-300, -200));
+        await backend.hide();
+        expect(await readStored(), (
+          expectedDefaultPosition.dx - 300,
+          expectedDefaultPosition.dy - 200
+        ));
+      });
+    }
+
+    test('拖动结束后，程序改变大小引起的移动仍然不存', () async {
+      await createBackend({});
+      await backend.show();
+      await backend.startDragging();
+      simulateUserDrag(backend, const Offset(3000, 600));
+      await settleDebounce();
+      expect(await readStored(), (3000.0, 600.0));
+      resizeInducedShift = const Offset(2980, 400);
+      await backend.expandCard();
+      backend.onWindowMove();
+      await settleDebounce();
+      await backend.hide();
+      expect(await readStored(), (3000.0, 600.0));
+    });
+
+    test('按住圆点却没有移动，之后放大引起的移动不存', () async {
+      await createBackend({});
+      await backend.show();
+      await settleSuppression();
+      await backend.startDragging();
+      resizeInducedShift = const Offset(2980, 400);
+      await backend.expandCard();
+      backend.onWindowMove();
+      await backend.hide();
+      expect(await readStored(), (null, null));
+    });
+
+    test('没有拖动过：显示再久再隐藏也不写入位置', () async {
+      await createBackend({});
+      await backend.show();
+      await settleSuppression();
+      await backend.hide();
+      expect(await readStored(), (null, null));
+    });
+
     test('hide() 返回后 prefs 已含隐藏前的最新坐标', () async {
       await createBackend({});
       await backend.show();
@@ -583,7 +705,7 @@ void main() {
   });
 
   group('保存守卫 (真实接线)', () {
-    test('隐藏态调用 savePosition() 不改动 prefs', () async {
+    test('隐藏态调用 flushPendingSave() 不改动 prefs', () async {
       await createBackend({});
       await backend.show();
       await settleSuppression();
@@ -598,7 +720,7 @@ void main() {
         WindowConstants.windowWidth,
         WindowConstants.windowHeight,
       );
-      await backend.savePosition();
+      await backend.flushPendingSave();
 
       expect(await readStored(), saved);
       expect(saved, (3600.0, 1300.0));
@@ -717,13 +839,13 @@ void main() {
       );
 
       // 关键：不等静置窗结束就 hide() —— 这条路径完全绕过防抖，
-      // 直达 flushPendingSave() → savePosition() → 写入
+      // 直达 flushPendingSave()
       await backend.hide();
 
       expect(
         await readStored(),
         (4600.0, 1300.0),
-        reason: '抑制守卫必须在写入路径上，否则 hide() 会把 WM 平移坐标当用户位置',
+        reason: '没有用户拖动，hide() 不能把 WM 平移坐标当用户位置',
       );
     });
 
@@ -980,13 +1102,54 @@ void main() {
         mappedAt.clear();
         await backend.show();
         expect(mappedAt, [clamped & dotSize]);
-        expect(await readStored(), (onSecondary.dx, onSecondary.dy));
+        // 显示得比抑制窗口久，隐藏时也不能把钳制后的位置存下来
+        await settleSuppression();
         await backend.hide();
+        expect(await readStored(), (onSecondary.dx, onSecondary.dy));
         await settleCollapse();
         await change([secondaryWorkArea, primaryWorkArea]);
         mappedAt.clear();
         await backend.show();
         expect(mappedAt, [onSecondary & dotSize]);
+      });
+
+      for (final movedFirst in [true, false]) {
+        test('显示时拔掉显示器，窗口管理器${movedFirst ? '先' : '后'}移动窗口：不当成用户拖动', () async {
+          await showDot(onSecondary);
+          const relocated = Offset(2700, 800);
+          if (movedFirst) simulateUserDrag(backend, relocated);
+          await change([primaryWorkArea]);
+          if (!movedFirst) simulateUserDrag(backend, relocated);
+          // 卡片从窗口现在的位置展开，不用已经没有的位置
+          await backend.expandCard();
+          expect(bounds.topLeft, relocated);
+          await settleSuppression();
+          await settleDebounce();
+          await backend.hide();
+          expect(await readStored(), (onSecondary.dx, onSecondary.dy));
+          await settleCollapse();
+          await change([secondaryWorkArea, primaryWorkArea]);
+          mappedAt.clear();
+          await backend.show();
+          expect(mappedAt, [onSecondary & dotSize]);
+        });
+      }
+
+      test('拔掉显示器后用户拖动过：记住新位置，接回后不回原位', () async {
+        await showDot(onSecondary);
+        await backend.hide();
+        await settleCollapse();
+        await change([primaryWorkArea]);
+        await backend.show();
+        await settleSuppression();
+        const to = Offset(3500, 600);
+        simulateUserDrag(backend, to);
+        await backend.hide();
+        expect(await readStored(), (to.dx, to.dy));
+        await change([secondaryWorkArea, primaryWorkArea]);
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [to & dotSize]);
       });
 
       test('显示卡片期间拔掉显示器：下次映射也在还有的显示器上', () async {
