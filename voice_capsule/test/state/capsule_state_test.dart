@@ -27,7 +27,7 @@ void main() {
   group('CapsuleErrorType Enum Tests', () {
     test('contains all expected error types including refined types', () {
       // Story 3-7: 细化错误类型
-      expect(CapsuleErrorType.values.length, 11);
+      expect(CapsuleErrorType.values.length, 12);
       // 音频相关 (细化)
       expect(CapsuleErrorType.values, contains(CapsuleErrorType.audioNoDevice));
       expect(

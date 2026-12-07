@@ -88,6 +88,9 @@ enum CapsuleErrorType {
 
   // === 其他 ===
 
+  /// 文字已经交出，但可能不完整。只是提示，没有任何操作
+  textIncomplete,
+
   /// 未知错误
   unknown,
 }
@@ -134,6 +137,7 @@ class CapsuleStateData {
       state == CapsuleState.error &&
       switch (errorType) {
         CapsuleErrorType.audioPermissionDenied ||
+        CapsuleErrorType.textIncomplete ||
         CapsuleErrorType.unknown ||
         null =>
           false,
@@ -191,6 +195,8 @@ class CapsuleStateData {
       case CapsuleErrorType.socketError:
         return lang.tr('error_fcitx_general');
       // 其他
+      case CapsuleErrorType.textIncomplete:
+        return lang.tr('notice_mic_stalled');
       case CapsuleErrorType.unknown:
       case null:
         return lang.tr('error_unknown');

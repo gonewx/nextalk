@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import 'package:voice_capsule/app/nextalk_app.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/constants/settings_window_geometry.dart';
 import 'package:voice_capsule/constants/window_constants.dart';
+import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/asr/deepseek_asr_client.dart';
 import 'package:voice_capsule/services/asr/deepseek_asr_engine.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
@@ -37,6 +40,40 @@ const translated = 'Meeting at three tomorrow.';
 class _ReadyModelManager extends ModelManager {
   @override
   bool isEngineReady(EngineType engineType) => true;
+}
+
+/// 假的云端服务：可以卡住、失败，记下每次上传的声音有多长
+class _Cloud extends DeepSeekAsrClient {
+  Completer<void>? gate;
+  Object? error;
+  final uploaded = <int>[];
+  @override
+  Future<String> transcribe(Uint8List wav, String apiKey,
+      {CancelToken? cancelToken}) async {
+    uploaded.add(wav.length);
+    await Future.any([
+      if (gate != null) gate!.future else Future<void>.value(),
+      if (cancelToken != null) cancelToken.whenCancel,
+    ]);
+    if (cancelToken?.isCancelled ?? false) {
+      throw const DeepSeekException('cancelled');
+    }
+    if (error != null) throw error!;
+    return original;
+  }
+}
+
+class _CloudEngine extends DeepSeekAsrEngine {
+  _CloudEngine(_Cloud cloud) : super(client: cloud);
+  Object? acceptError;
+  @override
+  Future<ASRError> initialize(ASRConfig config) =>
+      super.initialize(const DeepSeekConfig(apiKey: 'test'));
+  @override
+  void acceptWaveform(int sampleRate, Pointer<Float> samples, int n) {
+    if (acceptError != null) throw acceptError!;
+    super.acceptWaveform(sampleRate, samples, n);
+  }
 }
 
 /// 假麦克风和识别引擎：每一步都可以卡住
@@ -88,6 +125,8 @@ class _Pipeline extends AudioInferencePipeline {
   bool get isRunning => real?.isRunning ?? super.isRunning;
   @override
   void abandonStop() => real?.abandonStop();
+  @override
+  bool get isTextIncomplete => real?.isTextIncomplete ?? false;
   @override
   Stream<String> get resultStream => results.stream;
   @override
@@ -2345,14 +2384,19 @@ void main() {
   group('麦克风没有反应', () {
     late StallingCapture mic;
     late ListeningEngine engine;
+    late _Cloud cloud;
+    late _CloudEngine cloudEngine;
 
     /// 用真实的流水线，时限也是真实的
-    void useRealPipeline() {
+    void useRealPipeline({bool online = false}) {
       mic = StallingCapture();
       engine = ListeningEngine()..log = mic.log;
+      cloud = _Cloud();
+      cloudEngine = _CloudEngine(cloud);
+      pipeline.cloud = online;
       final real = AudioInferencePipeline(
           audioCapture: mic,
-          asrEngine: engine,
+          asrEngine: online ? cloudEngine : engine,
           modelManager: _ReadyModelManager(),
           vadConfig: const VadConfig(autoStopOnEndpoint: false));
       pipeline.useReal(real);
@@ -2365,12 +2409,27 @@ void main() {
         if (gate?.isCompleted == false) gate!.complete();
       }
       mic.openGate = mic.readGate = null;
+      mic.readFails = mic.lost = false;
+      if (cloud.gate?.isCompleted == false) cloud.gate!.complete();
       unawaited(pipeline.real!.cancel());
       await run(tester, 500);
       unawaited(pipeline.real!.dispose());
       await run(tester, 500);
       expect(mic.overlapped, isFalse);
       expect(mic.log.where((l) => l.contains('已释放')), isEmpty);
+    }
+
+    const incomplete = '麦克风没有反应，文字可能不完整';
+    const stalledKept = '麦克风没有反应，已保留识别出的文字';
+
+    /// 没有按钮的提示，Esc 已经还给应用
+    void expectNotice(String text) {
+      expectCard(find.text(text));
+      for (final button in ['关闭', '复制文本', '复制']) {
+        expect(find.text(button), findsNothing);
+      }
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expect(controller.state, HotkeyState.idle);
     }
 
     void expectMicrophoneError() {
@@ -2477,13 +2536,267 @@ void main() {
       await run(tester, 300);
       final text = engine.getResult().text;
       expect(text, isNotEmpty);
+      focusing.clear();
       await press(tester);
       await run(tester, 2500);
       expect(fcitx.sent, [text]);
+      expect(fcitx.mappedWhenSent, [false]);
+      expectNotice(incomplete);
+      gate.complete();
+      await run(tester, 5000);
+      expectNotice(incomplete);
+      expect(focusing, isEmpty, reason: '提示不能抢键盘焦点');
+      await run(tester, 3000);
+      expect(fcitx.sent, [text]);
       expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，GNOME 扩展上屏：同样提示', (tester) async {
+      useRealPipeline();
+      fcitx.available = false;
+      gnome.available = true;
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await press(tester);
+      await run(tester, 2500);
+      expect(gnome.sent, hasLength(1));
+      expectNotice(incomplete);
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，只能复制：一个提示说明两件事', (tester) async {
+      useRealPipeline();
+      fcitx.available = false;
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await press(tester);
+      await run(tester, 2500);
+      expect(clipboard, hasLength(1));
+      const notice = '已复制，请粘贴。麦克风没有反应，文字可能不完整';
+      expectNotice(notice);
+      await tester.tap(find.text(notice), warnIfMissed: false);
+      await run(tester, 100);
+      expect(clipboard, hasLength(1), reason: '点提示不能覆盖剪贴板里的文字');
+      await run(tester, 5000);
+      expect(mapped, isTrue);
+      await run(tester, 3500);
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，又按下说话键：开始新录音，不显示提示', (tester) async {
+      useRealPipeline();
+      unawaited(controller.show());
+      await run(tester, 300);
+      final gate = mic.stallReads();
+      unawaited(controller.hide());
+      await run(tester, 300);
+      unawaited(controller.show());
+      await run(tester, 1950);
+      expect(fcitx.sent, hasLength(1));
+      mic.readGate = null;
+      gate.complete();
+      await run(tester, 400);
+      expect(find.text(incomplete), findsNothing);
+      expect(controller.state, HotkeyState.recording);
+      unawaited(controller.hide());
+      await run(tester, 700);
+      expect(fcitx.sent, hasLength(2));
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，上屏又失败：显示上屏错误和文字', (tester) async {
+      useRealPipeline();
+      fcitx.error = FcitxError.sendFailed;
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await press(tester);
+      await run(tester, 3000);
+      expectCard(find.text('重试提交'));
+      expect(find.text(incomplete), findsNothing);
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，提示显示时再按键：马上开始新录音', (tester) async {
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      final gate = mic.stallReads();
+      await press(tester);
+      await run(tester, 2500);
+      expectNotice(incomplete);
+      mic.readGate = null;
+      gate.complete();
+      await press(tester);
+      await run(tester, 200);
+      expect(controller.state, HotkeyState.recording);
+      expect(find.text(incomplete), findsNothing);
+      await run(tester, 8500);
+      expect(controller.state, HotkeyState.recording, reason: '旧提示的计时已取消');
+      await release(tester);
+    });
+
+    for (final (cause, fail) in [
+      ('读取卡住', () => unawaited(mic.stallReads().future)),
+      ('读取一直报错', () => mic.readFails = true),
+    ]) {
+      sessionTest('录音途中$cause：文字留在卡片里，Esc 归还，不自动上屏', (tester) async {
+        useRealPipeline();
+        unawaited(controller.show());
+        await run(tester, 300);
+        fail();
+        await run(tester, 1500);
+        expect(controller.state, HotkeyState.recording);
+        await run(tester, 1000);
+        final text = controller.preservedText!;
+        expect(text, isNotEmpty);
+        expectCard(find.text(stalledKept));
+        expectCard(find.text('"$text"'));
+        expectCard(find.text('复制文本'));
+        expect(CancelKeyService.instance.isArmed, isFalse);
+        expect(controller.state, HotkeyState.idle);
+        expect(tray.currentStatus, TrayStatus.warning);
+        unawaited(controller.hide());
+        await run(tester, 9000);
+        expectCard(find.text(stalledKept));
+        expect(fcitx.sent, isEmpty);
+        await tester.tap(find.text('复制文本'));
+        await run(tester, 100);
+        expect(clipboard, [text]);
+        await release(tester);
+      });
+    }
+
+    sessionTest('录音途中读取卡住，还没有文字：显示麦克风错误', (tester) async {
+      useRealPipeline();
+      mic.stallReads();
+      unawaited(controller.show());
+      await run(tester, 9000);
+      expect(controller.state, HotkeyState.recording);
+      await run(tester, 1500);
+      expectMicrophoneError();
+      unawaited(controller.hide());
+      await run(tester, 100);
+      expectMicrophoneError();
+      await release(tester);
+    });
+
+    // === 云端：声音还没有上传 ===
+
+    for (final (cause, fail, message, button) in [
+      ('读取卡住', () => unawaited(mic.stallReads().future), '麦克风没有反应，已保留识别出的文字', '复制文本'),
+      ('麦克风断开', () => mic.lost = true, '麦克风已断开', '复制文本'),
+      ('采集出错', () => cloudEngine.acceptError = StateError('native'), '识别出错，已保留识别出的文字', '重试提交'),
+    ]) {
+      Future<void> interrupt(WidgetTester tester) async {
+        useRealPipeline(online: true);
+        cloud.gate = Completer();
+        unawaited(controller.show());
+        await run(tester, 400);
+        fail();
+        await run(tester, 2500);
+        expect(cloud.uploaded, hasLength(1));
+        expect(cloud.uploaded.single, greaterThan(3000));
+        expectDot(tester, OrbPhase.processing);
+        expect(controller.state, HotkeyState.submitting);
+        expect(CancelKeyService.instance.isArmed, isTrue);
+        expect(mic.open, isFalse);
+      }
+
+      sessionTest('云端录音途中$cause：上传已录下的声音，文字留在卡片里', (tester) async {
+        await interrupt(tester);
+        unawaited(controller.hide());
+        await run(tester, 100);
+        cloud.gate!.complete();
+        await run(tester, 200);
+        expectCard(find.text(message));
+        expectCard(find.text('"$original"'));
+        expectCard(find.text(button));
+        expect(CancelKeyService.instance.isArmed, isFalse);
+        expect(tray.currentStatus, TrayStatus.warning);
+        await run(tester, 9000);
+        expectCard(find.text(message));
+        expect(fcitx.sent, isEmpty);
+        expect(controller.preservedText, original);
+        await release(tester);
+      });
+
+      sessionTest('云端录音途中$cause，上传时按 Esc：全部丢弃', (tester) async {
+        await interrupt(tester);
+        unawaited(controller.cancel());
+        await run(tester, 300);
+        expectHidden();
+        expect(controller.state, HotkeyState.idle);
+        cloud.gate!.complete();
+        await run(tester, 500);
+        expectHidden();
+        expect(fcitx.sent, isEmpty);
+        await release(tester);
+      });
+
+      sessionTest('云端录音途中$cause，上传失败：和普通的上传失败一样', (tester) async {
+        await interrupt(tester);
+        cloud.error = const DeepSeekException('timeout');
+        cloud.gate!.complete();
+        await run(tester, 200);
+        expectCard(find.text(const DeepSeekException('timeout').message(true)));
+        expect(CancelKeyService.instance.isArmed, isFalse);
+        expect(fcitx.sent, isEmpty);
+        unawaited(controller.hide());
+        await run(tester, 8500);
+        expectHidden();
+        await release(tester);
+      });
+    }
+
+    sessionTest('云端停止时读取卡住：上屏一次并提示', (tester) async {
+      useRealPipeline(online: true);
+      await press(tester);
+      await run(tester, 400);
+      mic.stallReads();
+      await run(tester, 200);
+      await press(tester);
+      await run(tester, 2500);
+      expect(fcitx.sent, [original]);
+      expectNotice(incomplete);
+      await release(tester);
+    });
+
+    sessionTest('云端等第一块声音时松开：照常上传和上屏，不被启动返回取消', (tester) async {
+      useRealPipeline(online: true);
+      cloud.gate = Completer();
+      final gate = mic.stallReads();
+      unawaited(controller.show());
+      await run(tester, 50);
+      expect(pipeline.isRunning, isTrue);
+      unawaited(controller.hide());
+      await run(tester, 10);
+      mic.readGate = null;
       gate.complete();
       await run(tester, 500);
-      expect(fcitx.sent, [text]);
+      expect(cloud.uploaded, hasLength(1));
+      cloud.gate!.complete();
+      await run(tester, 300);
+      expect(fcitx.sent, [original]);
+      expect(pipeline.cancels, 0);
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('云端等第一块声音时按 Esc：不上传，麦克风关掉', (tester) async {
+      useRealPipeline(online: true);
+      mic.stallReads();
+      unawaited(controller.show());
+      await run(tester, 50);
+      unawaited(controller.cancel());
+      await run(tester, 600);
+      expect(cloud.uploaded, isEmpty);
+      expect(mic.open, isFalse);
       expectHidden();
       await release(tester);
     });

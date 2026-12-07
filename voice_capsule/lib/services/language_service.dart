@@ -174,6 +174,9 @@ class LanguageService {
       'error_mic_permission': '麦克风权限不足',
       'error_mic_lost': '麦克风已断开',
       'error_mic_init': '音频设备初始化失败',
+      'error_mic_stalled_text_kept': '麦克风没有反应，已保留识别出的文字',
+      'notice_mic_stalled': '麦克风没有反应，文字可能不完整',
+      'notice_mic_stalled_copied': '已复制，请粘贴。麦克风没有反应，文字可能不完整',
       'error_model_not_found': '未找到语音模型',
       'error_model_incomplete': '模型文件不完整',
       'error_model_corrupted': '模型文件损坏',
@@ -264,6 +267,12 @@ class LanguageService {
       'error_mic_permission': 'Microphone Permission Denied',
       'error_mic_lost': 'Microphone Disconnected',
       'error_mic_init': 'Audio Device Initialization Failed',
+      'error_mic_stalled_text_kept':
+          'Microphone stopped responding. Recognized text was kept',
+      'notice_mic_stalled':
+          'Microphone stopped responding. Text may be incomplete',
+      'notice_mic_stalled_copied':
+          'Copied, please paste. Microphone stopped responding, text may be incomplete',
       'error_model_not_found': 'Voice Model Not Found',
       'error_model_incomplete': 'Model Files Incomplete',
       'error_model_corrupted': 'Model Files Corrupted',

@@ -73,6 +73,12 @@ class EndpointEvent {
   /// 录音途中出错，已经停止；finalText 是出错前识别出的文字
   final bool isFailed;
 
+  /// 录音途中麦克风一直没有反应，已经停止
+  final bool isStalled;
+
+  /// 云端录音中断，声音还没有上传：文字由 [AudioInferencePipeline.stop] 返回
+  final bool isUploadPending;
+
   const EndpointEvent({
     required this.finalText,
     required this.isVadTriggered,
@@ -80,6 +86,8 @@ class EndpointEvent {
     required this.latencyStats,
     this.isDeviceLost = false,
     this.isFailed = false,
+    this.isStalled = false,
+    this.isUploadPending = false,
   });
 
   @override
@@ -138,6 +146,9 @@ class MicrophoneStalledException implements Exception {
   const MicrophoneStalledException();
 }
 
+/// 录音为什么中断
+enum _Interruption { deviceLost, stalled, failed }
+
 /// 正在停止时采集循环出错；[text] 是出错前识别出的文字
 class RecordingFailedException implements Exception {
   const RecordingFailedException(this.text);
@@ -156,8 +167,27 @@ class _Recording {
   /// 正在停止时采集循环抛了异常，由 stop() 抛出
   RecordingFailedException? failure;
 
-  /// 收尾时麦克风没有按时返回
+  /// 采集已经中断，没有尾音可读
+  bool interrupted = false;
+
+  /// 麦克风没有反应，后面的声音没有收到
   bool stalled = false;
+
+  /// 读取连续报错的计时；null 表示上一次读取正常
+  Timer? _failing;
+  bool _failedTooLong = false;
+
+  /// 读取报错，返回是否已经连续 [limit]。短暂的错误会自己恢复
+  bool readFailed(Duration limit) {
+    _failing ??= Timer(limit, () => _failedTooLong = true);
+    return _failedTooLong;
+  }
+
+  void readSucceeded() {
+    _failing?.cancel();
+    _failing = null;
+    _failedTooLong = false;
+  }
 
   /// 设备已经为这次录音打开
   bool opened = false;
@@ -173,6 +203,7 @@ class _Recording {
   bool get isAbandoned => _abandoned.isCompleted;
   Future<void> get whenAbandoned => _abandoned.future;
   void abandon() {
+    readSucceeded();
     if (!isAbandoned) _abandoned.complete();
   }
 }
@@ -511,7 +542,7 @@ class AudioInferencePipeline {
     _micReadyCompleter = Completer<void>();
     _sawWarmupTransient = false;
     _warmupStableChunks = 0;
-    _warmupStartTime = DateTime.now();
+    _textIncomplete = false;
 
     final opened = await _openMicrophone(recording);
     if (recording.isAbandoned) {
@@ -525,7 +556,8 @@ class AudioInferencePipeline {
       return _lastError;
     }
 
-    // 4. 更新状态并启动采集循环
+    // 4. 更新状态并启动采集循环。门控从设备打开之后计时，打开可能要几秒
+    _warmupStartTime = DateTime.now();
     _setState(PipelineState.running);
     recording.loop = _runCaptureLoop(recording); // 不 await，后台运行
 
@@ -599,19 +631,33 @@ class AudioInferencePipeline {
     return result;
   }
 
-  /// 等设备返回，最多 [limit]；到时或这次录音作废时不再等，返回 false
-  Future<bool> _returned(
-      Future<void> call, Duration limit, _Recording recording) {
-    return Future.any([
+  /// 等设备返回，最多 [limit]；到时或 [recording] 作废时不再等，返回 false
+  ///
+  /// 界面线程忙的时间不算：计时器迟到多久就再等多久 (最多 [limit])，至少让已经到达的消息先处理。
+  Future<bool> _returned(Future<void> call, Duration limit,
+      [_Recording? recording]) async {
+    final watch = Stopwatch()..start();
+    final returned = Future.any<bool?>([
       call.then((_) => true, onError: (Object _) => true),
-      recording.whenAbandoned.then((_) => false),
-    ]).timeout(limit, onTimeout: () {
-      _deviceCall?.overdue = true;
-      // ignore: avoid_print
-      print('[Pipeline] ⚠️ 麦克风 ${limit.inMilliseconds}ms 没有反应');
-      return false;
-    });
+      if (recording != null) recording.whenAbandoned.then((_) => false),
+    ]);
+    var result = await returned.timeout(limit, onTimeout: () => null);
+    if (result == null) {
+      var late = watch.elapsed - limit;
+      if (late.isNegative) late = Duration.zero;
+      if (late > limit) late = limit;
+      result = await returned.timeout(late, onTimeout: () => null);
+    }
+    if (result != null) return result;
+    _deviceCall?.overdue = true;
+    // ignore: avoid_print
+    print('[Pipeline] ⚠️ 麦克风 ${limit.inMilliseconds}ms 没有反应');
+    return false;
   }
+
+  /// 最近一次 [stop] 时麦克风没有反应，后面说的话可能不在结果里
+  bool get isTextIncomplete => _textIncomplete;
+  bool _textIncomplete = false;
 
   /// 停止流水线
   ///
@@ -619,7 +665,7 @@ class AudioInferencePipeline {
   ///
   /// 麦克风不再返回时，到时用已经收到的声音；什么都没识别出来则抛
   /// [MicrophoneStalledException]。采集循环在停止途中出错时抛
-  /// [RecordingFailedException]，在这之前出错则已经发出 [EndpointEvent.isFailed]。
+  /// [RecordingFailedException] (云端照常上传)。录音途中的中断已经发出事件，见 [EndpointEvent]。
   Future<String> stop() async {
     if (_state == PipelineState.initializing) {
       _abandonStart();
@@ -689,9 +735,10 @@ class AudioInferencePipeline {
     // 必须等在飞读取结束，避免收尾与采集循环共用同一缓冲区。
     if (!await _returned(recording.loop!, limits.read, recording)) {
       recording.stalled = !recording.isAbandoned;
-    } else if (!_vadTriggeredStop && recording.failure == null) {
+    } else if (!_vadTriggeredStop && !recording.interrupted) {
       await _drainTailAudio(recording);
     }
+    _textIncomplete = recording.stalled;
     recording.abandon();
     // 收尾识别或上传可能要几秒，圆点不能停在最后的音量
     _resetVoiceLevel();
@@ -701,8 +748,9 @@ class AudioInferencePipeline {
   Future<String> _finishLocal(_Recording recording) async {
     await _finishCapture(recording);
     if (_isDisposed) return '';
-    // 引擎已经收过尾
+    // 引擎已经收过尾，文字在异常或事件里
     if (recording.failure != null) throw recording.failure!;
+    if (recording.interrupted && !recording.stalled) return '';
 
     // 结束本次发话并取最终结果。
     // 由引擎自行处理尾帧: 流式模型末尾不足一个 chunk 的音频进不了解码循环，
@@ -771,7 +819,11 @@ class AudioInferencePipeline {
           () => _audioCapture.readAsync(buffer, requested), limits.read);
       if (!await returned(reading)) break;
       final count = await reading;
-      if (recording.isAbandoned || count <= 0) break;
+      if (recording.isAbandoned) break;
+      if (count <= 0) {
+        recording.stalled = true;
+        break;
+      }
       _asrEngine.acceptWaveform(AudioConfig.sampleRate, buffer, count);
       while (_asrEngine.isReady()) {
         _asrEngine.decode();
@@ -793,7 +845,6 @@ class AudioInferencePipeline {
       await _finishCapture(recording);
       _closeMicrophone();
       if (_cloudCancelled || _isDisposed) return '';
-      if (recording.failure != null) throw recording.failure!;
       final result = await _asrEngine.finalizeUtterance();
       if (_cloudCancelled || _isDisposed) return '';
       if (recording.stalled && result.text.isEmpty) {
@@ -935,7 +986,9 @@ class AudioInferencePipeline {
     } catch (e) {
       // ignore: avoid_print
       print('[Pipeline] ❌ 录音出错: ${e.runtimeType}');
-      if (!recording.isAbandoned) await _handleLoopFailure(recording);
+      if (!recording.isAbandoned) {
+        await _interrupt(recording, _Interruption.failed);
+      }
     }
     if (!recording.firstChunk.isCompleted) recording.firstChunk.complete();
     if (recording.isAbandoned) return;
@@ -989,39 +1042,65 @@ class AudioInferencePipeline {
     }
   }
 
-  /// 采集循环抛异常：停止录音，保留已经识别出的文字。
-  /// 只用一条路报告：正在停止时由 stop() 抛出，否则发事件，免得同一段文字出现两次
-  Future<void> _handleLoopFailure(_Recording recording) async {
+  /// 采集中断：结束录音，已经收到的声音和文字都留着，从不抛异常。
+  ///
+  /// 正在停止时，云端把它当作采集结束照常上传；录音途中则发事件，文字只走一条路：
+  /// 本地在事件里，云端还没有上传，由 [stop] 返回。
+  Future<void> _interrupt(_Recording recording, _Interruption cause) async {
     _resetVoiceLevel();
-    final text = await _finalizeKeptText();
+    recording.stopRequested = true;
+    if (cause == _Interruption.stalled) recording.stalled = true;
+    final stopping = _state != PipelineState.running;
+    if (stopping && (isCloud || recording.stalled)) {
+      recording.interrupted = true;
+      return;
+    }
+    final text = isCloud ? '' : await _finalizeKeptText();
     if (recording.isAbandoned) return;
-    if (_state != PipelineState.running) {
+    recording.interrupted = true;
+    if (_state != PipelineState.running && cause == _Interruption.failed) {
       recording.failure = RecordingFailedException(text);
       return;
     }
-    recording.abandon();
+    if (!_endpointController.isClosed) {
+      _endpointController.add(EndpointEvent(
+        finalText: text,
+        isVadTriggered: false,
+        durationMs: _recordingStartTime != null
+            ? DateTime.now().difference(_recordingStartTime!).inMilliseconds
+            : 0,
+        latencyStats: latencyStats,
+        isDeviceLost: cause == _Interruption.deviceLost,
+        isFailed: cause == _Interruption.failed,
+        isStalled: cause == _Interruption.stalled,
+        isUploadPending: isCloud,
+      ));
+    }
+    if (enableDebugLog) {
+      final what = switch (cause) {
+        _Interruption.deviceLost => '设备丢失',
+        _Interruption.stalled => '麦克风没有反应',
+        _Interruption.failed => '录音出错',
+      };
+      // ignore: avoid_print
+      print('[Pipeline] 🔌 $what，已保存文本: ${text.length} 字');
+    }
+    if (_state != PipelineState.running) return;
     _markMicReady();
     _closeMicrophone();
+    if (isCloud) return;
+    recording.abandon();
     _lastEmittedText = '';
-    _endpointController.add(EndpointEvent(
-      finalText: text,
-      isVadTriggered: false,
-      durationMs: _recordingStartTime != null
-          ? DateTime.now().difference(_recordingStartTime!).inMilliseconds
-          : 0,
-      latencyStats: latencyStats,
-      isFailed: true,
-    ));
-    _setError(PipelineError.recognizerFailed);
+    _setError(switch (cause) {
+      _Interruption.deviceLost => PipelineError.deviceUnavailable,
+      _Interruption.stalled => PipelineError.audioInitFailed,
+      _Interruption.failed => PipelineError.recognizerFailed,
+    });
   }
 
-  /// 录音意外中断时取出已经识别的文字，并让引擎不带残留；从不抛异常
+  /// 本地引擎：录音意外中断时取出已经识别的文字，并让引擎不带残留；从不抛异常
   Future<String> _finalizeKeptText() async {
     try {
-      if (isCloud) {
-        _asrEngine.reset();
-        return '';
-      }
       final result = await _asrEngine.finalizeUtterance();
       if (result.text.isNotEmpty) return result.text;
     } catch (e) {
@@ -1057,29 +1136,34 @@ class AudioInferencePipeline {
     // 异步读取: 阻塞等待碎片发生在后台 isolate，UI 可实时渲染部分结果
     final levelEpoch = _levelEpoch;
     final buffer = _audioCapture.buffer;
-    final samplesRead = await _callDevice(
+    final limit = recording.heard ? limits.read : limits.open;
+    final reading = _callDevice(
         () => _audioCapture.readAsync(buffer, AudioConfig.framesPerBuffer),
-        recording.heard ? limits.read : limits.open);
+        limit);
+    final returned = await _returned(reading, limit);
 
     // 迟到的读取：缓冲区、引擎和状态都已经不属于这次录音
+    if (recording.isAbandoned) return;
+    if (!returned) return _interrupt(recording, _Interruption.stalled);
+    final samplesRead = await reading;
     if (recording.isAbandoned) return;
 
     // 错误检查: read() 返回 -1 表示错误
     if (samplesRead == -1) {
-      final error = _audioCapture.lastReadError;
-      if (error == AudioCaptureError.deviceUnavailable) {
-        // Story 3-7: 设备丢失时发送 EndpointEvent 并保存已识别文本
-        await _handleDeviceLost(recording);
-        if (recording.isAbandoned) return;
-        if (_state == PipelineState.running) _closeMicrophone();
-        _setError(PipelineError.deviceUnavailable);
-        recording.stopRequested = true; // 触发循环退出
+      // Story 3-7: 设备丢失时发送 EndpointEvent 并保存已识别文本
+      if (_audioCapture.lastReadError == AudioCaptureError.deviceUnavailable) {
+        return _interrupt(recording, _Interruption.deviceLost);
+      }
+      // 音频服务重启之后，这个流的读取一直报错。正在停止时由读尾音判断
+      if (recording.readFailed(limits.read) && !recording.stopRequested) {
+        return _interrupt(recording, _Interruption.stalled);
       }
       return;
     }
 
     if (samplesRead > 0) {
       recording.heard = true;
+      recording.readSucceeded();
       // 麦克风预热门控：未稳定的块不送入引擎
       if (!_micReadyCompleter.isCompleted &&
           !_passWarmupGate(buffer, samplesRead)) {
@@ -1200,39 +1284,6 @@ class AudioInferencePipeline {
 
   void _markMicReady() {
     if (!_micReadyCompleter.isCompleted) _micReadyCompleter.complete();
-  }
-
-  /// Story 3-7: 处理设备丢失事件
-  /// 当 PortAudio 检测到设备不可用时调用
-  /// 发送带有 isDeviceLost=true 的 EndpointEvent，保存当前识别的文本
-  Future<void> _handleDeviceLost(_Recording recording) async {
-    _resetVoiceLevel();
-    if (_isDisposed || _endpointController.isClosed) return;
-
-    // 1. 取出已识别的文本。设备丢失同样是一次发话的终结，
-    // 走 finalizeUtterance() 才能连尾字一起保住，并让下一次录音从干净流开始。
-    final preservedText = await _finalizeKeptText();
-    if (recording.isAbandoned || _endpointController.isClosed) return;
-
-    // 2. 计算录音时长
-    final durationMs = _recordingStartTime != null
-        ? DateTime.now().difference(_recordingStartTime!).inMilliseconds
-        : 0;
-
-    // 3. 发送设备丢失事件 (AC13: 保存已识别文本)
-    final event = EndpointEvent(
-      finalText: preservedText,
-      isVadTriggered: false,
-      durationMs: durationMs,
-      latencyStats: latencyStats,
-      isDeviceLost: true,
-    );
-    _endpointController.add(event);
-
-    if (enableDebugLog) {
-      // ignore: avoid_print
-      print('[Pipeline] 🔌 设备丢失，已保存文本: ${preservedText.length} 字');
-    }
   }
 
   /// Story 2-6: 处理 VAD 端点检测

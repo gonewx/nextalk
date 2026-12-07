@@ -106,6 +106,9 @@ class HotkeyController {
   /// 这个会话已经开始上屏，Esc 只为待开始的录音捕获
   int? _committing;
 
+  /// 这个会话的文字已经上屏
+  int? _committed;
+
   /// 说话键还按着 (收到 show，还没收到 hide)
   bool _talkKeyHeld = false;
 
@@ -555,7 +558,7 @@ class HotkeyController {
       await _pipelineStart;
       if (abandoned()) return;
     }
-    final error = await _startPipeline(abandoned);
+    final error = await _startPipeline(session, abandoned);
     if (error == null) return;
 
     if (error != PipelineError.none) {
@@ -579,13 +582,18 @@ class HotkeyController {
   }
 
   /// 启动流水线，抛异常也算启动失败；期间录音已被取消时立即释放麦克风，返回 null
-  Future<PipelineError?> _startPipeline(bool Function() abandoned) async {
+  ///
+  /// 等第一块声音时录音可能已经提交 (会话没有变)，那也返回 null，但不能取消它。
+  Future<PipelineError?> _startPipeline(
+      int session, bool Function() abandoned) async {
     final done = Completer<void>();
     _pipelineStart = done.future;
     try {
       final error = await _pipeline!.start();
       if (!abandoned()) return error;
-      if (error == PipelineError.none) await _pipeline!.cancel();
+      if (error == PipelineError.none && session != _submissionId) {
+        await _pipeline!.cancel();
+      }
       return null;
     } catch (e) {
       // ignore: avoid_print
@@ -652,26 +660,14 @@ class HotkeyController {
 
     // 2. 停止录音，获取最终文本 (AC3)
     // 注意：pipeline.stop() 会等待所有处理中的数据完成
-    String rawText;
-    try {
-      rawText = await _pipeline!.stop();
-    } catch (e) {
-      if (submission != _submissionId) return;
-      if (await _finishIfCancelled()) return;
-      _handleStopError(e);
-      return;
-    }
-    if (submission != _submissionId) return;
+    final rawText = await _stopPipeline(submission);
+    if (rawText == null) return;
+    final incomplete = _pipeline!.isTextIncomplete;
     final finalText = _postProcess(rawText);
     _lastPreviewText = '';
 
     // ignore: avoid_print
     print('[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
-
-    // 用户在收尾期间按了 Esc：丢弃文本 (收尾期间 Esc 仍保持捕获)
-    if (submission != _submissionId) return;
-    if (await _finishIfCancelled()) return;
-    if (submission != _submissionId) return;
 
     // 润色/翻译 (仅由润色键或翻译键结束时)；期间保持 Esc 捕获，任何非成功都上屏原文
     var commitText = finalText;
@@ -701,6 +697,43 @@ class HotkeyController {
     }
 
     await _commit(commitText, submission);
+    if (incomplete) _noticeIncomplete(submission);
+  }
+
+  /// 停止流水线，返回识别结果；已取消、已被取代或出错时处理好，返回 null
+  Future<String?> _stopPipeline(int submission) async {
+    Object? error;
+    var text = '';
+    try {
+      text = await _pipeline!.stop();
+    } catch (e) {
+      error = e;
+    }
+    if (submission != _submissionId) return null;
+    // 用户在收尾期间按了 Esc：丢弃文本 (收尾期间 Esc 仍保持捕获)
+    if (await _finishIfCancelled() || submission != _submissionId) return null;
+    if (error == null) return text;
+    _handleStopError(error);
+    return null;
+  }
+
+  /// 停止时麦克风没有反应，文字已经交出：提示可能不完整，到时自己消失
+  ///
+  /// 等待中的录音和上屏错误比它重要。
+  void _noticeIncomplete(int submission) {
+    if (submission != _submissionId || configurationOpen) return;
+    final copied = _lastState.state == CapsuleState.copiedToClipboard;
+    if (_pendingStart == submission || (!copied && _committed != submission)) {
+      return;
+    }
+    // 先发状态再显示：显示期间按键开始的新录音不会被提示覆盖
+    _updateState(CapsuleStateData.error(CapsuleErrorType.textIncomplete,
+        message: copied
+            ? LanguageService.instance.tr('notice_mic_stalled_copied')
+            : null));
+    _keepErrorOnRelease = _talkKeyHeld;
+    TrayService.instance.updateStatus(TrayStatus.warning);
+    if (!copied) unawaited(_showWindow());
   }
 
   /// 把文本交给可用的后端 (停止录音后和用户重试时共用)
@@ -956,6 +989,7 @@ class HotkeyController {
   }
 
   void _onCommitted() {
+    _committed = _submissionId;
     _lastRecognizedText = null;
     _becomeIdle();
   }
@@ -1082,21 +1116,10 @@ class HotkeyController {
     // ignore: avoid_print
     print('[HotkeyController] 🔔 VAD 端点: isVad=${event.isVadTriggered}, '
         'text=${event.finalText.length} 字, duration=${event.durationMs}ms, '
-        'deviceLost=${event.isDeviceLost}');
+        'deviceLost=${event.isDeviceLost}, stalled=${event.isStalled}');
 
-    // Story 3-7 AC13: 设备断开时保存文本并显示警告
-    if (event.isDeviceLost) {
-      _handleDeviceLost(event.finalText);
-      return;
-    }
-
-    // 录音途中出错，流水线已经停止：和收尾出错一样保留文字
-    if (event.isFailed) {
-      if (_state != HotkeyState.recording) return;
-      _submissionId++;
-      _cloudLimitTimer?.cancel();
-      CancelKeyService.instance.disarm();
-      _handleStopError(RecordingFailedException(event.finalText));
+    if (event.isDeviceLost || event.isStalled || event.isFailed) {
+      _onInterrupted(event);
       return;
     }
 
@@ -1105,27 +1128,61 @@ class HotkeyController {
     // VAD 端点仅用于内部状态跟踪，不改变录音状态
   }
 
-  /// Story 3-7: 处理设备丢失 (AC13)
-  /// 保存已识别文本并显示警告，不自动隐藏窗口
-  void _handleDeviceLost(String rawText) {
-    // 可能正在收尾：文字已经在这里，之后返回的空结果不能清掉卡片
+  /// 录音途中断开、没有反应或出错，流水线已经停止采集。文字留在卡片里，不自动上屏
+  void _onInterrupted(EndpointEvent event) {
+    if (event.isUploadPending) {
+      // 已经在停止时，由停止的一方上传
+      if (_state == HotkeyState.recording) unawaited(_uploadInterrupted(event));
+      return;
+    }
+    // 断开时可能正在收尾：文字已经在这里，之后返回的空结果不能清掉卡片
+    if (_state != HotkeyState.recording && !event.isDeviceLost) return;
     _submissionId++;
+    _cloudLimitTimer?.cancel();
     CancelKeyService.instance.disarm();
-    final preservedText = _postProcess(rawText);
-    _lastRecognizedText = preservedText;
-    _state = HotkeyState.idle; // 允许用户重新触发
+    _keepInterrupted(event, event.finalText);
+  }
 
-    // 更新 UI 显示设备丢失错误
+  /// 云端录音中断：上传已经录下的声音。期间和普通上传一样，Esc 丢弃，失败显示原因
+  Future<void> _uploadInterrupted(EndpointEvent event) async {
+    final submission = _submissionId;
+    _cloudLimitTimer?.cancel();
+    _state = HotkeyState.submitting;
+    _submitCancelled = false;
+    _updateState(CapsuleStateData.processing());
+    try {
+      final text = await _stopPipeline(submission);
+      if (text != null) _keepInterrupted(event, text);
+    } finally {
+      _endSubmission(submission);
+    }
+  }
+
+  /// Story 3-7 AC13: 显示中断的原因和保住的文字，等用户处理
+  void _keepInterrupted(EndpointEvent event, String rawText) {
+    if (event.isFailed) {
+      _handleStopError(RecordingFailedException(rawText));
+      return;
+    }
+    final text = _postProcess(rawText);
+    if (event.isStalled && text.isEmpty) {
+      _handleStopError(const MicrophoneStalledException());
+      return;
+    }
+    _lastPreviewText = '';
+    _lastRecognizedText = text;
+    _state = HotkeyState.idle; // 允许用户重新触发
     _updateState(CapsuleStateData.error(
       CapsuleErrorType.audioDeviceLost,
-      preservedText: preservedText.isNotEmpty ? preservedText : null,
+      message: event.isStalled
+          ? LanguageService.instance.tr('error_mic_stalled_text_kept')
+          : null,
+      preservedText: text.isNotEmpty ? text : null,
     ));
-
-    // 更新托盘图标为警告状态
     TrayService.instance.updateStatus(TrayStatus.warning);
 
     // ignore: avoid_print
-    print('[HotkeyController] 🔌 设备丢失，已保存文本: ${preservedText.length} 字');
+    print('[HotkeyController] 🔌 录音中断，已保存文本: ${text.length} 字');
   }
 
   /// 识别结果处理 (更新 UI 文本)

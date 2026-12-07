@@ -23,6 +23,9 @@ class StallingCapture extends AudioCapture {
   double sound = oldSound;
   Completer<void>? openGate, readGate, pendingGate, stopGate;
   Object? readError;
+
+  /// 读取马上返回错误：音频服务不在了，或麦克风断开
+  bool readFails = false, lost = false;
   AudioCaptureError openError = AudioCaptureError.none;
   bool open = false, reading = false, released = false;
   bool overlapped = false;
@@ -38,6 +41,9 @@ class StallingCapture extends AudioCapture {
   Pointer<Float> get buffer => memory;
   @override
   bool get isCapturing => open;
+  @override
+  AudioCaptureError get lastReadError =>
+      lost ? AudioCaptureError.deviceUnavailable : AudioCaptureError.readFailed;
 
   @override
   Future<AudioCaptureError> start({String? deviceName}) async {
@@ -61,6 +67,7 @@ class StallingCapture extends AudioCapture {
     reading = false;
     log.add('read');
     if (readError != null) throw readError!;
+    if (readFails || lost) return -1;
     if (released) log.add('写已释放的缓冲区');
     buffer.asTypedList(samples).fillRange(0, samples, heard);
     return samples;
@@ -129,12 +136,38 @@ const limits = MicrophoneLimits(
   overdue: Duration(milliseconds: 100),
 );
 
-Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
+/// 用例里的时间都是假的：只有 [wait] 和 [soon] 会让它前进，机器再慢结果也一样
+late WidgetTester time;
 
-/// 一直不返回算失败，而不是让整个测试卡住
-Future<T> soon<T>(Future<T> future, [int ms = 1500]) =>
-    future.timeout(Duration(milliseconds: ms),
-        onTimeout: () => throw TestFailure('$ms ms 内没有返回'));
+Future<void> wait(int ms) async {
+  for (var i = 0; i < ms; i += 10) {
+    await time.pump(const Duration(milliseconds: 10));
+  }
+}
+
+/// 最多等 [ms]；一直不返回算失败，而不是让整个测试卡住
+Future<T> soon<T>(Future<T> future, [int ms = 1500]) async {
+  var done = false;
+  unawaited(
+      future.then<void>((_) => done = true, onError: (Object _) => done = true));
+  await time.pump();
+  for (var i = 0; i < ms && !done; i += 10) {
+    await time.pump(const Duration(milliseconds: 10));
+  }
+  if (!done) throw TestFailure('$ms ms 内没有返回');
+  return future;
+}
+
+Future<Object> failure(Future<Object?> future) async {
+  try {
+    await soon(future);
+  } on TestFailure {
+    rethrow;
+  } catch (e) {
+    return e;
+  }
+  throw TestFailure('应该抛出异常');
+}
 
 void main() {
   late StallingCapture capture;
@@ -160,7 +193,7 @@ void main() {
     pipeline.endpointStream.listen(events.add);
   }
 
-  tearDown(() async {
+  Future<void> release() async {
     for (final gate in [
       capture.openGate,
       capture.readGate,
@@ -170,6 +203,7 @@ void main() {
       if (gate?.isCompleted == false) gate!.complete();
     }
     capture.readError = engine.acceptError = engine.resetError = null;
+    capture.readFails = capture.lost = false;
     await wait(20);
     await soon(pipeline.dispose());
     await wait(20);
@@ -177,11 +211,38 @@ void main() {
     expect(capture.log.where((l) => l.contains('已释放')), isEmpty);
     calloc.free(capture.memory);
     VoiceLevel.instance.reset();
-  });
+  }
+
+  /// 流水线和它的计时器都在假时钟里创建、在假时钟里收拾
+  void micTest(String name, ASREngineType type, Future<void> Function() body) {
+    testWidgets(name, (tester) async {
+      time = tester;
+      create(type);
+      try {
+        await body();
+      } finally {
+        await release();
+      }
+    });
+  }
 
   for (final type in [ASREngineType.zipformer, ASREngineType.deepseek]) {
     group(type.name, () {
-      setUp(() => create(type));
+      void test(String name, Future<void> Function() body) =>
+          micTest(name, type, body);
+
+      final cloud = type == ASREngineType.deepseek;
+
+      /// 录音中断后留下的文字：本地在事件里；云端还没有上传，由 stop 返回
+      Future<String> interruptedText() async {
+        final event = events.single;
+        expect(event.isUploadPending, cloud);
+        final text = await soon(pipeline.stop(), 300);
+        await wait(20);
+        expect(events, hasLength(1));
+        expect(cloud ? event.finalText : text, '', reason: '文字只能出现一次');
+        return cloud ? text : event.finalText;
+      }
 
       /// 开始录音，读到几块之后卡住
       Future<Completer<void>> recordThenStall() async {
@@ -372,12 +433,9 @@ void main() {
             engine.acceptError = StateError('native');
           }
           await wait(250);
-          final event = events.single;
-          expect(event.isFailed, isTrue);
-          expect(event.finalText.length,
-              type == ASREngineType.deepseek ? 0 : greaterThanOrEqualTo(before));
+          expect(events.single.isFailed, isTrue);
           expect(capture.open, isFalse, reason: '不再录音，麦克风要关掉');
-          await soon(pipeline.stop(), 300);
+          expect((await interruptedText()).length, greaterThanOrEqualTo(before));
 
           capture.readError = engine.acceptError = null;
           capture.sound = newSound;
@@ -388,20 +446,143 @@ void main() {
         });
       }
 
-      test('正在停止时采集循环抛异常：stop 抛出错误并带着文字，不再发事件', () async {
+      test('正在停止时采集循环抛异常：本地抛出错误并带着文字，云端照常上传', () async {
         final gate = await recordThenStall();
         final heard = engine.heard.length;
         final stopping = pipeline.stop();
         capture.readError = StateError('native');
         gate.complete();
-        await expectLater(
-            soon(stopping),
-            throwsA(isA<RecordingFailedException>().having((e) => e.text, '文字',
-                type == ASREngineType.deepseek ? '' : '字' * heard)));
+        if (cloud) {
+          expect(await soon(stopping), '字' * heard);
+        } else {
+          expect(await failure(stopping),
+              isA<RecordingFailedException>().having((e) => e.text, '文字', '字' * heard));
+        }
         await wait(20);
         expect(events, isEmpty);
         expect(pipeline.state, PipelineState.idle);
       });
+
+      // === 录音途中麦克风没有声音了 ===
+
+      test('录音途中读取卡住：到时结束录音，文字还在，迟到的声音不进来', () async {
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(250);
+        final gate = capture.stallReads();
+        await wait(400);
+        expect(events, isEmpty, reason: '还没到时限');
+        await wait(300);
+        expect(events.single.isStalled, isTrue);
+        expect(capture.open, isFalse);
+        expect(VoiceLevel.instance.value.value, 0);
+        final heard = engine.total;
+        expect(await interruptedText(), '字' * heard);
+
+        expect(await soon(pipeline.start(), 300), PipelineError.audioInitFailed);
+        capture
+          ..sound = newSound
+          ..readGate = null;
+        gate.complete();
+        await wait(50);
+        expect(engine.total, heard);
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(150);
+        expect(engine.heard, everyElement(newSound));
+      });
+
+      test('第一块声音可以等得和打开设备一样久；一直没有就结束', () async {
+        capture.stallReads();
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(700);
+        expect(events, isEmpty);
+        await wait(300);
+        expect(events.single.isStalled, isTrue);
+        expect(pipeline.isMicReady, isTrue);
+        if (cloud) {
+          expect(await failure(pipeline.stop()), isA<MicrophoneStalledException>());
+        } else {
+          expect(await interruptedText(), '');
+        }
+      });
+
+      test('读取短暂卡住又恢复：继续录音', () async {
+        final gate = await recordThenStall();
+        await wait(200);
+        capture.readGate = null;
+        gate.complete();
+        await wait(1000);
+        expect(events, isEmpty);
+        expect(pipeline.isRunning, isTrue);
+        expect(await soon(pipeline.stop()), isNotEmpty);
+        expect(pipeline.isTextIncomplete, isFalse);
+      });
+
+      test('读取一直报错 (音频服务重启)：到时结束录音，文字还在', () async {
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(250);
+        final heard = engine.total;
+        capture.readFails = true;
+        await wait(400);
+        expect(events, isEmpty);
+        await wait(400);
+        expect(events.single.isStalled, isTrue);
+        expect(capture.open, isFalse);
+        expect(await interruptedText(), '字' * heard);
+      });
+
+      test('读取报错几次又恢复，反复多次：继续录音', () async {
+        expect(await soon(pipeline.start()), PipelineError.none);
+        for (var i = 0; i < 4; i++) {
+          capture.readFails = true;
+          await wait(300);
+          capture.readFails = false;
+          await wait(200);
+        }
+        expect(events, isEmpty);
+        expect(await soon(pipeline.stop()), isNotEmpty);
+        expect(pipeline.isTextIncomplete, isFalse);
+      });
+
+      test('读取正在报错时停止：交出文字，并说明可能不完整', () async {
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(250);
+        capture.readFails = true;
+        await wait(150);
+        expect(await soon(pipeline.stop()), isNotEmpty);
+        expect(pipeline.isTextIncomplete, isTrue);
+        capture.readFails = false;
+        expect(await soon(pipeline.start()), PipelineError.none);
+        await wait(150);
+        expect(await soon(pipeline.stop()), isNotEmpty);
+        expect(pipeline.isTextIncomplete, isFalse);
+      });
+
+      for (final stopping in [false, true]) {
+        test('${stopping ? '停止' : '录音'}途中麦克风断开：文字还在', () async {
+          final gate = await recordThenStall();
+          final heard = engine.total;
+          final stop = stopping ? pipeline.stop() : null;
+          capture.lost = true;
+          gate.complete();
+          if (stop != null && cloud) {
+            expect(await soon(stop), '字' * heard);
+            expect(events, isEmpty);
+          } else {
+            await wait(50);
+            expect(events.single.isDeviceLost, isTrue);
+            if (stop != null) {
+              expect(await soon(stop), '');
+              expect(events.single.finalText, '字' * heard);
+            } else {
+              expect(capture.open, isFalse);
+              expect(await interruptedText(), '字' * heard);
+            }
+          }
+          capture.lost = false;
+          capture.readGate = null;
+          expect(await soon(pipeline.start()), PipelineError.none);
+        });
+      }
 
       // === D：收尾时读取卡住 ===
 
@@ -409,6 +590,7 @@ void main() {
         final gate = await recordThenStall();
         final heard = engine.heard.length;
         expect(await soon(pipeline.stop(), 900), '字' * heard);
+        expect(pipeline.isTextIncomplete, isTrue);
         expect(pipeline.state, PipelineState.idle);
         expect(capture.open, isFalse);
         final total = engine.total;
@@ -448,8 +630,7 @@ void main() {
       test('一块声音都没有收到就停止：报告麦克风没有反应', () async {
         capture.stallReads();
         expect(await soon(pipeline.start()), PipelineError.none);
-        await expectLater(soon(pipeline.stop()),
-            throwsA(isA<MicrophoneStalledException>()));
+        expect(await failure(pipeline.stop()), isA<MicrophoneStalledException>());
         expect(pipeline.state, PipelineState.idle);
       });
 
@@ -464,8 +645,7 @@ void main() {
     });
   }
 
-  test('云端停止时读取卡住：取消马上返回', () async {
-    create(ASREngineType.deepseek);
+  micTest('云端停止时读取卡住：取消马上返回', ASREngineType.deepseek, () async {
     await pipeline.start();
     await wait(150);
     capture.stallReads();
@@ -476,22 +656,40 @@ void main() {
     expect(await soon(stopping, 50), '');
   });
 
-  test('界面线程忙过了时限，但读取早已返回：尾音不丢', () async {
+  /// 界面线程真的忙住，只能用真实时间；不比较耗时，只看结果
+  test('界面线程忙过了时限，但读取早已返回：不算卡住，尾音不丢', () async {
     create(ASREngineType.zipformer);
-    await pipeline.start();
-    await wait(150);
+    Future<void> real(int ms) =>
+        Future<void>.delayed(Duration(milliseconds: ms));
     capture.native = true;
-    await wait(150);
-    final heard = engine.heard.length;
-    final stopping = pipeline.stop();
-    sleep(limits.read + const Duration(milliseconds: 200));
-    // 正在读的一块和至少 300ms 尾音
-    expect((await soon(stopping, 3000)).length, greaterThanOrEqualTo(heard + 4));
+    await pipeline.start();
+    for (final stopping in [false, true]) {
+      // 读取开始之后马上忙住。更早到期的计时器会让所有到期的计时器排在读取结果前面
+      while (!capture.reading) {
+        await real(5);
+      }
+      final heard = engine.total;
+      final text = stopping ? pipeline.stop() : null;
+      Timer(const Duration(milliseconds: 1), () {});
+      sleep(limits.read + const Duration(milliseconds: 200));
+      if (text != null) {
+        // 正在读的一块和至少 300ms 尾音
+        expect((await text).length, greaterThanOrEqualTo(heard + 4));
+      } else {
+        while (engine.total < heard + 2 && events.isEmpty) {
+          await real(20);
+        }
+      }
+      expect(events.where((e) => e.isVadTriggered == false && !stopping),
+          isEmpty);
+    }
+    await pipeline.dispose();
+    calloc.free(capture.memory);
   });
 
   for (final returnsAfter in [0, 100, 290, 310, 450]) {
-    test('取消还没完成就释放，读取 ${returnsAfter}ms 后返回：引擎收尾之后才释放', () async {
-      create(ASREngineType.zipformer);
+    micTest('取消还没完成就释放，读取 ${returnsAfter}ms 后返回：引擎收尾之后才释放',
+        ASREngineType.zipformer, () async {
       await pipeline.start();
       final gate = capture.stallReads();
       await wait(150);
@@ -508,11 +706,33 @@ void main() {
     });
   }
 
+  /// 门控用系统时钟计时。只等得更久，不比较耗时
+  test('打开设备很慢：门控从打开之后计时，削顶的第一块不进引擎', () async {
+    create(ASREngineType.zipformer);
+    capture
+      ..openGate = Completer()
+      ..sound = 1.0;
+    final slow = AudioInferencePipeline(
+        audioCapture: capture,
+        asrEngine: engine,
+        modelManager: MockModelManager());
+    final starting = slow.start();
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    capture.openGate!.complete();
+    expect(await starting, PipelineError.none);
+    expect(capture.reads, greaterThan(0));
+    expect(engine.total, 0);
+    expect(slow.isMicReady, isFalse);
+    await slow.dispose();
+    await pipeline.dispose();
+    calloc.free(capture.memory);
+  });
+
   // === E：云端清空引擎抛异常 ===
 
   for (final step in ['停止', '取消', '上传中取消']) {
-    test('云端$step时清空引擎抛异常：回到空闲，下一次正常', () async {
-      create(ASREngineType.deepseek);
+    micTest('云端$step时清空引擎抛异常：回到空闲，下一次正常', ASREngineType.deepseek,
+        () async {
       await pipeline.start();
       await wait(150);
       engine.resetError = StateError('native');

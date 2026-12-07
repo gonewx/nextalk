@@ -398,7 +398,13 @@ class _VoiceCardState extends State<_VoiceCard> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(child: _ErrorMessage(message: widget.data.displayMessage)),
+        DragToMoveArea(
+          child: _ErrorMessage(
+            message: widget.data.displayMessage,
+            // 剪贴板里可能是刚复制的文字，点提示不能覆盖它
+            copyable: widget.data.errorType != CapsuleErrorType.textIncomplete,
+          ),
+        ),
         if (actions != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
@@ -736,11 +742,12 @@ class _LatestLines extends StatelessWidget {
   }
 }
 
-/// 错误信息，点击复制
+/// 错误信息，[copyable] 时点击复制
 class _ErrorMessage extends StatefulWidget {
-  const _ErrorMessage({required this.message});
+  const _ErrorMessage({required this.message, required this.copyable});
 
   final String message;
+  final bool copyable;
 
   @override
   State<_ErrorMessage> createState() => _ErrorMessageState();
@@ -782,6 +789,15 @@ class _ErrorMessageState extends State<_ErrorMessage> {
   @override
   Widget build(BuildContext context) {
     final lang = LanguageService.instance;
+    if (!widget.copyable) {
+      return Text(
+        widget.message,
+        maxLines: _maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: _textStyle(_fontSize, CapsuleColors.textWhite),
+        strutStyle: _strut(_fontSize),
+      );
+    }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
