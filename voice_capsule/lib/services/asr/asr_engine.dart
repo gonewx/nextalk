@@ -227,7 +227,7 @@ class ASRResult {
 
   @override
   String toString() =>
-      'ASRResult(text: "$text", lang: $lang, emotion: $emotion)';
+      'ASRResult(text: ${text.length} 字, lang: $lang, emotion: $emotion)';
 
   @override
   bool operator ==(Object other) {

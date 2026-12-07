@@ -834,7 +834,7 @@ void main() {
       );
 
       final str = event.toString();
-      expect(str, contains('测试'));
+      expect(str, allOf(contains('2 字'), isNot(contains('测试'))));
       expect(str, contains('vad: false'));
       expect(str, contains('duration: 1000ms'));
     });

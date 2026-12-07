@@ -175,6 +175,7 @@ class LanguageService {
       'error_mic_lost': '麦克风已断开',
       'error_mic_init': '音频设备初始化失败',
       'error_mic_stalled_text_kept': '麦克风没有反应，已保留识别出的文字',
+      'toggle_commits_hint': '再按一次快捷键，文字就会上屏',
       'notice_mic_stalled': '麦克风没有反应，文字可能不完整',
       'notice_mic_stalled_copied': '已复制，请粘贴。麦克风没有反应，文字可能不完整',
       'error_model_not_found': '未找到语音模型',
@@ -269,6 +270,7 @@ class LanguageService {
       'error_mic_init': 'Audio Device Initialization Failed',
       'error_mic_stalled_text_kept':
           'Microphone stopped responding. Recognized text was kept',
+      'toggle_commits_hint': 'Press the hotkey again to insert the text',
       'notice_mic_stalled':
           'Microphone stopped responding. Text may be incomplete',
       'notice_mic_stalled_copied':

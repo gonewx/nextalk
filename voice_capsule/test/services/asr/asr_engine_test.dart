@@ -242,7 +242,8 @@ void main() {
       final str = result.toString();
 
       expect(str, contains('ASRResult'));
-      expect(str, contains('测试'));
+      expect(str, isNot(contains('测试')));
+      expect(str, contains('2 字'));
       expect(str, contains('zh'));
       expect(str, contains('HAPPY'));
     });

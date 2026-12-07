@@ -30,6 +30,7 @@ class ErrorActionWidget extends StatelessWidget {
     required this.message,
     required this.actions,
     this.preservedText, // 需保护的文本 (AC15)
+    this.hint,
     this.iconColor,
   });
 
@@ -44,6 +45,9 @@ class ErrorActionWidget extends StatelessWidget {
 
   /// 需保护的用户文本 (AC15: 提交失败时保护文本)
   final String? preservedText;
+
+  /// 说明不用按钮怎么处理保护的文本
+  final String? hint;
 
   /// 自定义图标颜色 (保留用于未来扩展)
   final Color? iconColor;
@@ -78,6 +82,15 @@ class ErrorActionWidget extends StatelessWidget {
               color: CapsuleColors.textWhite.withOpacity(0.7),
               fontSize: 12,
             ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+        if (hint != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            hint!,
+            style: _labelStyle.copyWith(color: CapsuleColors.textHint),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),

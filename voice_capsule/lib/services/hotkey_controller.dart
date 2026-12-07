@@ -109,6 +109,13 @@ class HotkeyController {
   /// 这个会话的文字已经上屏
   int? _committed;
 
+  /// 当前录音由按住说话开始，松开就是停止；否则用切换键停止
+  bool _heldToTalk = false;
+
+  /// 中断后正在上传的会话，以及期间按下的切换键 (只记第一次)
+  int? _uploading;
+  SubmitMode? _stopMode;
+
   /// 说话键还按着 (收到 show，还没收到 hide)
   bool _talkKeyHeld = false;
 
@@ -210,7 +217,7 @@ class HotkeyController {
     print('[HotkeyController] show() 调用，当前状态: $_state');
 
     if (_state == HotkeyState.idle) {
-      await _startRecording();
+      await _startRecording(heldToTalk: true);
     } else if (_state == HotkeyState.submitting) {
       // 由 _endSubmission 开始。只记下来，不在这里等，避免和提交互相等待
       _pendingStart = _submissionId;
@@ -474,6 +481,14 @@ class HotkeyController {
       switch (_state) {
         case HotkeyState.idle:
           _talkKeyHeld = false;
+          if (_lastState.toggleCommits) {
+            try {
+              await _submitKept(mode);
+            } finally {
+              if (identical(_keyOperation, operation)) _endPolish();
+            }
+            break;
+          }
           await _startRecording();
           // 只有用润色键/翻译键开始录音时才预启动润色模型
           final polisher = _polisher;
@@ -488,15 +503,12 @@ class HotkeyController {
           try {
             await _stopAndSubmit(mode: mode);
           } finally {
-            // 润色会话的取消令牌保留到上屏结束
-            if (identical(_keyOperation, operation)) {
-              _polishCancel = null;
-              _notifyPolishFallback();
-            }
+            if (identical(_keyOperation, operation)) _endPolish();
           }
           break;
         case HotkeyState.submitting:
-          // 正在提交中，忽略按键
+          // 正在提交中，忽略按键；中断后的上传还没有人按过停止，记下来
+          if (_uploading == _submissionId && !_heldToTalk) _stopMode ??= mode;
           break;
       }
     } finally {
@@ -508,7 +520,7 @@ class HotkeyController {
   ///
   /// AC1: 窗口瞬间出现
   /// AC2: 自动开始录音
-  Future<void> _startRecording() async {
+  Future<void> _startRecording({bool heldToTalk = false}) async {
     await _cancelOperation;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
@@ -520,6 +532,7 @@ class HotkeyController {
       return;
     }
     final session = ++_submissionId;
+    _heldToTalk = heldToTalk;
     _cloudLimitTimer?.cancel();
     _state = HotkeyState.recording;
     _submitCancelled = false;
@@ -644,7 +657,7 @@ class HotkeyController {
     final pending = _pendingStart == submission;
     _pendingStart = null;
     if (!pending || _lastState.state == CapsuleState.error) return;
-    unawaited(_startRecording().catchError((Object e) {
+    unawaited(_startRecording(heldToTalk: true).catchError((Object e) {
       // ignore: avoid_print
       print('[HotkeyController] ❌ 等待后开始录音失败: ${e.runtimeType}');
     }));
@@ -669,6 +682,28 @@ class HotkeyController {
     // ignore: avoid_print
     print('[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
 
+    await _deliver(finalText, mode, submission, incomplete: incomplete);
+  }
+
+  /// 上屏中断时保住的文字：这次按键是那段录音的停止键
+  Future<void> _submitKept(SubmitMode mode) async {
+    final text = _lastRecognizedText ?? '';
+    final submission = ++_submissionId;
+    _state = HotkeyState.submitting;
+    _submitCancelled = false;
+    _updateState(CapsuleStateData.processing(text: text));
+    // 润色期间要能用 Esc 取消
+    if (mode != SubmitMode.plain) CancelKeyService.instance.arm();
+    try {
+      await _deliver(text, mode, submission, incomplete: true);
+    } finally {
+      _endSubmission(submission);
+    }
+  }
+
+  /// 按 [mode] 处理识别结果并上屏；[incomplete] 时随后提示可能不完整
+  Future<void> _deliver(String finalText, SubmitMode mode, int submission,
+      {required bool incomplete}) async {
     // 润色/翻译 (仅由润色键或翻译键结束时)；期间保持 Esc 捕获，任何非成功都上屏原文
     var commitText = finalText;
     final polisher = _polisher;
@@ -831,6 +866,12 @@ class HotkeyController {
     return outcome.text;
   }
 
+  /// 提交结束：润色的取消令牌保留到这时
+  void _endPolish() {
+    _polishCancel = null;
+    _notifyPolishFallback();
+  }
+
   /// 上屏结束后通知润色回退 (如 main.dart 在 model_missing 时提示并下载模型)
   void _notifyPolishFallback() {
     final outcome = _pendingPolishFallback;
@@ -907,7 +948,10 @@ class HotkeyController {
       // 这个类型的卡片有复制、重试提交和放弃
       _updateState(CapsuleStateData.error(CapsuleErrorType.socketError,
           message: lang.tr('error_recognition_text_kept'),
-          preservedText: text));
+          preservedText: text,
+          toggleCommits: !_heldToTalk &&
+              (error is RecordingFailedException ||
+                  error is MicrophoneStalledException)));
     } else if (error is MicrophoneStalledException) {
       _updateState(CapsuleStateData.error(CapsuleErrorType.audioInitFailed));
     } else {
@@ -1150,11 +1194,22 @@ class HotkeyController {
     _state = HotkeyState.submitting;
     _submitCancelled = false;
     _updateState(CapsuleStateData.processing());
+    _uploading = submission;
+    _stopMode = null;
     try {
-      final text = await _stopPipeline(submission);
-      if (text != null) _keepInterrupted(event, text);
+      final rawText = await _stopPipeline(submission);
+      if (rawText == null) return;
+      _uploading = null;
+      final mode = _stopMode;
+      final text = mode == null ? '' : _postProcess(rawText);
+      if (mode == null || text.isEmpty) {
+        _keepInterrupted(event, rawText);
+      } else {
+        await _deliver(text, mode, submission, incomplete: true);
+      }
     } finally {
       _endSubmission(submission);
+      if (submission == _submissionId) _endPolish();
     }
   }
 
@@ -1178,6 +1233,7 @@ class HotkeyController {
           ? LanguageService.instance.tr('error_mic_stalled_text_kept')
           : null,
       preservedText: text.isNotEmpty ? text : null,
+      toggleCommits: text.isNotEmpty && !_heldToTalk,
     ));
     TrayService.instance.updateStatus(TrayStatus.warning);
 

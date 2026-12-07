@@ -9,6 +9,7 @@ import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/audio_capture.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/voice_level.dart';
+import 'package:voice_capsule/state/capsule_state.dart';
 import '../audio_inference_pipeline_test.dart'
     show MockASREngine, MockModelManager;
 
@@ -97,6 +98,7 @@ class ListeningEngine extends MockASREngine {
   final heard = <double>[];
   int total = 0;
   Object? acceptError, resetError;
+  void Function()? onAccept;
   late List<String> log;
 
   @override
@@ -105,6 +107,7 @@ class ListeningEngine extends MockASREngine {
     total++;
     if (acceptError != null) throw acceptError!;
     heard.add(samples[0]);
+    onAccept?.call();
   }
 
   @override
@@ -557,6 +560,17 @@ void main() {
         expect(pipeline.isTextIncomplete, isFalse);
       });
 
+      test('读尾音时抛异常：交出文字，并说明可能不完整', () async {
+        final gate = await recordThenStall();
+        final stopping = pipeline.stop();
+        capture.readGate = null;
+        // 正在读的一块有效，之后的尾音抛异常
+        engine.onAccept = () => capture.readError = StateError('native');
+        gate.complete();
+        expect(await soon(stopping), '字' * engine.total);
+        expect(pipeline.isTextIncomplete, isTrue);
+      });
+
       for (final stopping in [false, true]) {
         test('${stopping ? '停止' : '录音'}途中麦克风断开：文字还在', () async {
           final gate = await recordThenStall();
@@ -726,6 +740,25 @@ void main() {
     await slow.dispose();
     await pipeline.dispose();
     calloc.free(capture.memory);
+  });
+
+  test('事件、结果和界面状态打印出来不带识别的文字', () {
+    const said = '明天下午三点';
+    final printed = [
+      EndpointEvent(
+          finalText: said,
+          isVadTriggered: false,
+          durationMs: 1,
+          latencyStats: LatencyStats.empty()),
+      const RecordingFailedException(said),
+      const ASRResult(text: said),
+      CapsuleStateData.listening(text: said),
+      CapsuleStateData.error(CapsuleErrorType.socketError, preservedText: said),
+    ].map((e) => '$e').toList();
+    for (final line in printed) {
+      expect(line, isNot(contains(said)));
+    }
+    expect(printed.first, contains('${said.length}'));
   });
 
   // === E：云端清空引擎抛异常 ===

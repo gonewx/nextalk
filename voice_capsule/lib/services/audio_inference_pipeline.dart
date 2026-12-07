@@ -92,7 +92,7 @@ class EndpointEvent {
 
   @override
   String toString() =>
-      'EndpointEvent(text: "$finalText", vad: $isVadTriggered, duration: ${durationMs}ms, deviceLost: $isDeviceLost)';
+      'EndpointEvent(text: ${finalText.length} 字, vad: $isVadTriggered, duration: ${durationMs}ms, deviceLost: $isDeviceLost)';
 }
 
 /// VAD 配置 (Story 2-6)
@@ -789,6 +789,7 @@ class AudioInferencePipeline {
     try {
       await _readTailAudio(recording);
     } catch (e) {
+      if (!recording.isAbandoned) recording.stalled = true;
       // ignore: avoid_print
       print('[Pipeline] ⚠️ 读取尾音失败: ${e.runtimeType}');
     }

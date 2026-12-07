@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -25,10 +26,11 @@ Widget _host(
   bool expandUpward = false,
   bool reduceMotion = false,
   double textScale = 1,
+  String? fontFamily,
 }) {
   return MaterialApp(
     debugShowCheckedModeBanner: false,
-    theme: ThemeData.dark(),
+    theme: ThemeData(brightness: Brightness.dark, fontFamily: fontFamily),
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context).copyWith(
         disableAnimations: reduceMotion,
@@ -97,11 +99,12 @@ bool _charVisible(WidgetTester tester, String text, int index, int length) {
 }
 
 Widget _actions(List<String> labels,
-        {String? preserved, void Function(String)? onTap}) =>
+        {String? preserved, String? hint, void Function(String)? onTap}) =>
     ErrorActionWidget(
       errorType: CapsuleErrorType.socketError,
       message: '',
       preservedText: preserved,
+      hint: hint,
       actions: [
         for (final (i, label) in labels.indexed)
           ErrorAction(
@@ -540,6 +543,58 @@ void main() {
         expect(tester.getRect(_card).bottom, lessThanOrEqualTo(280));
       }
     });
+
+    for (final (locale, labels) in [
+      ('zh', ['复制文本', '重试提交', '放弃']),
+      ('en', ['Copy Text', 'Retry Submit', 'Discard']),
+    ]) {
+      testWidgets('录音中断的卡片 ($locale)：说明再按一次会上屏，放得下', (tester) async {
+        _setWindow(tester, _cardWindow);
+        final lang = LanguageService.instance;
+        lang.localeNotifier.value = Locale(locale);
+        final hint = lang.tr('toggle_commits_hint');
+        // 测试字体的英文字母和汉字一样宽，用 SDK 自带的字体测量
+        if (locale == 'en') {
+          await tester.runAsync(() async {
+            final bytes = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache'
+                    '/artifacts/material_fonts/Roboto-Regular.ttf')
+                .readAsBytesSync();
+            await (FontLoader('Measured')
+                  ..addFont(Future.value(ByteData.sublistView(bytes))))
+                .load();
+          });
+        }
+        for (final key in [
+          'error_mic_stalled_text_kept',
+          'error_recognition_text_kept',
+          'error_mic_lost',
+        ]) {
+          for (final scale in [1.0, 2.0]) {
+            for (final upward in [false, true]) {
+              await tester.pumpWidget(_host(
+                  CapsuleStateData.error(CapsuleErrorType.socketError,
+                      message: lang.tr(key)),
+                  actions: _actions(labels, preserved: long, hint: hint),
+                  textScale: scale,
+                  fontFamily: locale == 'en' ? 'Measured' : null,
+                  expandUpward: upward));
+              await _run(tester, 400);
+              expect(tester.takeException(), isNull);
+              final card = tester.getRect(_card);
+              expect(card.top, greaterThanOrEqualTo(8));
+              expect(card.bottom, lessThanOrEqualTo(280));
+              for (final text in [hint, ...labels]) {
+                final rect = tester.getRect(find.text(text));
+                expect(card.expandToInclude(rect), card, reason: '$key $text');
+              }
+              final paragraph =
+                  tester.renderObject<RenderParagraph>(find.text(hint));
+              expect(paragraph.didExceedMaxLines, isFalse, reason: '说明要看得全');
+            }
+          }
+        }
+      });
+    }
 
     testWidgets('展开后圆点高度基本不变', (tester) async {
       _setWindow(tester, _cardWindow);

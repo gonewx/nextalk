@@ -109,6 +109,7 @@ class CapsuleStateData {
     this.polished = '',
     this.polishPartial = '',
     this.polishStage,
+    this.toggleCommits = false,
   });
 
   final CapsuleState state;
@@ -130,6 +131,10 @@ class CapsuleStateData {
 
   /// 润色中：当前阶段，非润色状态为 null
   final PolishStage? polishStage;
+
+  /// 录音中断的卡片：用户可能没看到，还以为在录音，下一次切换键仍然是停止，
+  /// 上屏 [preservedText]。卡片以任何方式结束，这个约定也就结束
+  final bool toggleCommits;
 
   /// 错误卡片上是否有操作按钮
   /// Story 3-7 AC10: 有按钮的错误等用户处理，没有按钮的到时自动消失
@@ -241,6 +246,7 @@ class CapsuleStateData {
     String? message,
     FcitxError? fcitxError,
     String? preservedText,
+    bool toggleCommits = false,
   }) =>
       CapsuleStateData(
         state: CapsuleState.error,
@@ -248,6 +254,7 @@ class CapsuleStateData {
         errorMessage: message,
         fcitxError: fcitxError,
         preservedText: preservedText,
+        toggleCommits: toggleCommits,
       );
 
   /// copyWith 用于状态更新
@@ -261,6 +268,7 @@ class CapsuleStateData {
     String? polished,
     String? polishPartial,
     PolishStage? polishStage,
+    bool? toggleCommits,
   }) {
     return CapsuleStateData(
       state: state ?? this.state,
@@ -272,6 +280,7 @@ class CapsuleStateData {
       polished: polished ?? this.polished,
       polishPartial: polishPartial ?? this.polishPartial,
       polishStage: polishStage ?? this.polishStage,
+      toggleCommits: toggleCommits ?? this.toggleCommits,
     );
   }
 
@@ -287,7 +296,8 @@ class CapsuleStateData {
         other.preservedText == preservedText &&
         other.polished == polished &&
         other.polishPartial == polishPartial &&
-        other.polishStage == polishStage;
+        other.polishStage == polishStage &&
+        other.toggleCommits == toggleCommits;
   }
 
   @override
@@ -300,9 +310,11 @@ class CapsuleStateData {
       preservedText.hashCode ^
       polished.hashCode ^
       polishPartial.hashCode ^
-      polishStage.hashCode;
+      polishStage.hashCode ^
+      toggleCommits.hashCode;
 
   @override
   String toString() =>
-      'CapsuleStateData(state: $state, errorType: $errorType, text: $recognizedText)';
+      'CapsuleStateData(state: $state, errorType: $errorType, '
+      'text: ${recognizedText.length} 字)';
 }

@@ -2754,6 +2754,311 @@ void main() {
       });
     }
 
+    // === 切换键：中断之后第一次按键仍然是停止 ===
+
+    const commitHint = '再按一次快捷键，文字就会上屏';
+
+    void interruptWith(String cause) {
+      switch (cause) {
+        case '读取卡住':
+          mic.stallReads();
+        case '麦克风断开':
+          mic.lost = true;
+        default:
+          engine.acceptError = cloudEngine.acceptError = StateError('native');
+      }
+    }
+
+    /// 设备恢复；卡住的读取也返回
+    void recover() {
+      if (mic.readGate?.isCompleted == false) mic.readGate!.complete();
+      mic.readGate = null;
+      mic.lost = false;
+      engine.acceptError = cloudEngine.acceptError = null;
+    }
+
+    /// 上屏一次并提示；之后再按一次开始录音，录到的是新的一段
+    Future<void> expectCommitted(WidgetTester tester, [String? text]) async {
+      expect(fcitx.sent, [text ?? isNotEmpty]);
+      expect(fcitx.mappedWhenSent, [false]);
+      expectNotice(incomplete);
+      expect(find.text(commitHint), findsNothing);
+      recover();
+      await press(tester);
+      await run(tester, 200);
+      expect(controller.state, HotkeyState.recording);
+      expect(fcitx.sent, hasLength(1));
+      await press(tester);
+      await run(tester, 700);
+      expect(fcitx.sent, hasLength(2));
+      expectHidden();
+    }
+
+    for (final online in [false, true]) {
+      final engineName = online ? '云端' : '本地';
+      for (final cause in ['读取卡住', '麦克风断开', '采集出错']) {
+        Future<void> interrupt(WidgetTester tester) async {
+          useRealPipeline(online: online);
+          await press(tester);
+          await run(tester, 300);
+          interruptWith(cause);
+        }
+
+        for (final late in [0, 300, 60000]) {
+          for (final mode in [SubmitMode.plain, SubmitMode.polish]) {
+            sessionTest('$engineName$cause，${late}ms 后按切换键 (${mode.name})：上屏一次',
+                (tester) async {
+              await interrupt(tester);
+              for (var i = 0;
+                  i < 300 && controller.state == HotkeyState.recording ||
+                      controller.state == HotkeyState.submitting;
+                  i++) {
+                await run(tester, 10);
+              }
+              await run(tester, late);
+              final text = controller.preservedText!;
+              if (late > 0) expectCard(find.text(commitHint));
+              final starts = mic.starts;
+              await press(tester, mode);
+              if (mode == SubmitMode.polish) {
+                expect(CancelKeyService.instance.isArmed, isTrue);
+                expect(controller.state, HotkeyState.submitting);
+                polisher.gate!.complete(
+                    const PolishOutcome(text: polished, usedOriginal: false));
+              }
+              await run(tester, 400);
+              expect(mic.starts, starts, reason: '这次按键不能开始录音');
+              expect(controller.lastOriginalText, text);
+              await expectCommitted(
+                  tester, mode == SubmitMode.polish ? polished : text);
+              await release(tester);
+            });
+          }
+        }
+
+        sessionTest('$engineName$cause，按住说话：切换键照旧开始新录音', (tester) async {
+          useRealPipeline(online: online);
+          unawaited(controller.show());
+          await run(tester, 400);
+          interruptWith(cause);
+          await run(tester, 2500);
+          unawaited(controller.hide());
+          await run(tester, 100);
+          expect(controller.preservedText, isNotEmpty);
+          expect(find.text(commitHint), findsNothing);
+          recover();
+          await press(tester);
+          await run(tester, 200);
+          expect(controller.state, HotkeyState.recording);
+          expect(fcitx.sent, isEmpty);
+          await release(tester);
+        });
+      }
+
+      // 卡住在第 2000ms 左右被发现，前后都试
+      for (var at = 1880; at <= 2120; at += 20) {
+        sessionTest('$engineName读取卡住 ${at}ms 时按切换键：文字上屏一次', (tester) async {
+          useRealPipeline(online: online);
+          await press(tester);
+          await run(tester, 300);
+          mic.stallReads();
+          await run(tester, at);
+          await press(tester);
+          await run(tester, 2500);
+          await expectCommitted(tester);
+          await release(tester);
+        });
+      }
+    }
+
+    for (final cause in ['读取卡住', '麦克风断开', '采集出错']) {
+      for (final mode in [SubmitMode.plain, SubmitMode.translate]) {
+        sessionTest('云端$cause，上传时按切换键 (${mode.name})：记住，结果到了上屏',
+            (tester) async {
+          useRealPipeline(online: true);
+          cloud.gate = Completer();
+          await press(tester);
+          await run(tester, 300);
+          interruptWith(cause);
+          await run(tester, 2300);
+          expect(cloud.uploaded, hasLength(1));
+          await press(tester, mode);
+          // 只记住第一次
+          await press(tester, SubmitMode.polish);
+          expectDot(tester, OrbPhase.processing);
+          expect(CancelKeyService.instance.isArmed, isTrue);
+          cloud.gate!.complete();
+          await run(tester, 50);
+          if (mode == SubmitMode.translate) {
+            polisher.gate!.complete(
+                const PolishOutcome(text: translated, usedOriginal: false));
+          }
+          await run(tester, 400);
+          cloud.gate = null;
+          await expectCommitted(
+              tester, mode == SubmitMode.translate ? translated : original);
+          await release(tester);
+        });
+      }
+
+      for (final esc in [true, false]) {
+        sessionTest('云端$cause，上传时按切换键，再${esc ? '按 Esc' : '上传失败'}：不上屏',
+            (tester) async {
+          useRealPipeline(online: true);
+          cloud.gate = Completer();
+          await press(tester);
+          await run(tester, 300);
+          interruptWith(cause);
+          await run(tester, 2300);
+          await press(tester);
+          if (esc) {
+            unawaited(controller.cancel());
+            await run(tester, 300);
+          } else {
+            cloud.error = const DeepSeekException('timeout');
+          }
+          cloud.gate!.complete();
+          await run(tester, 300);
+          if (esc) {
+            expectHidden();
+          } else {
+            expectCard(find.text(const DeepSeekException('timeout').message(true)));
+          }
+          expect(fcitx.sent, isEmpty);
+          // 记住的按键不留给下一次
+          cloud
+            ..gate = Completer()
+            ..error = null;
+          recover();
+          await press(tester);
+          await run(tester, 300);
+          expect(controller.state, HotkeyState.recording);
+          interruptWith('麦克风断开');
+          await run(tester, 100);
+          cloud.gate!.complete();
+          await run(tester, 300);
+          expectCard(find.text(commitHint));
+          expect(fcitx.sent, isEmpty);
+          await release(tester);
+        });
+      }
+    }
+
+    /// 切换键开始的录音卡住，卡片已经显示
+    Future<String> keptCard(WidgetTester tester) async {
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await run(tester, 2300);
+      expectCard(find.text(commitHint));
+      return controller.preservedText!;
+    }
+
+    for (final (how, end) in <(String, Future<void> Function(WidgetTester))>[
+      ('复制', (t) => t.tap(find.text('复制文本'))),
+      ('关闭', (t) => t.tap(find.text('关闭'))),
+      ('Esc', (t) async => unawaited(controller.cancel())),
+    ]) {
+      sessionTest('卡片已经用$how结束：切换键开始新录音', (tester) async {
+        await keptCard(tester);
+        await end(tester);
+        await run(tester, 2500);
+        expectHidden();
+        recover();
+        await press(tester);
+        await run(tester, 200);
+        expect(controller.state, HotkeyState.recording);
+        expect(fcitx.sent, isEmpty);
+        await release(tester);
+      });
+    }
+
+    sessionTest('打开设置再关闭：卡片回来，切换键仍然上屏', (tester) async {
+      final text = await keptCard(tester);
+      tray.onShowSettings!();
+      await run(tester, 1000);
+      await press(tester);
+      expect(fcitx.sent, isEmpty);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      expectCard(find.text(commitHint));
+      await press(tester);
+      await run(tester, 300);
+      await expectCommitted(tester, text);
+      await release(tester);
+    });
+
+    sessionTest('切换键上屏失败：显示上屏错误，再按照旧开始新录音', (tester) async {
+      final text = await keptCard(tester);
+      fcitx.error = FcitxError.sendFailed;
+      await press(tester);
+      await run(tester, 400);
+      expect(fcitx.sent, [text]);
+      expectCard(find.text('重试提交'));
+      expect(find.text(commitHint), findsNothing);
+      expect(controller.preservedText, text);
+      recover();
+      await press(tester);
+      await run(tester, 200);
+      expect(controller.state, HotkeyState.recording);
+      expect(fcitx.sent, [text]);
+      await release(tester);
+    });
+
+    sessionTest('切换键润色时按 Esc：上屏原话', (tester) async {
+      final text = await keptCard(tester);
+      await press(tester, SubmitMode.polish);
+      unawaited(controller.cancel());
+      await run(tester, 400);
+      await expectCommitted(tester, text);
+      await release(tester);
+    });
+
+    sessionTest('切换键上屏时只能复制：复制一次并提示', (tester) async {
+      final text = await keptCard(tester);
+      fcitx.available = false;
+      await press(tester);
+      await run(tester, 400);
+      expect(clipboard, [text]);
+      expectNotice('已复制，请粘贴。麦克风没有反应，文字可能不完整');
+      await release(tester);
+    });
+
+    sessionTest('中断时没有文字：切换键开始新录音', (tester) async {
+      useRealPipeline();
+      mic.stallReads();
+      await press(tester);
+      await run(tester, 10500);
+      expectMicrophoneError();
+      expect(find.text(commitHint), findsNothing);
+      recover();
+      await run(tester, 50);
+      await press(tester);
+      await run(tester, 200);
+      expect(controller.state, HotkeyState.recording);
+      await release(tester);
+    });
+
+    sessionTest('英文卡片也说明，文字放得下', (tester) async {
+      LanguageService.instance.localeNotifier.value = const Locale('en');
+      addTearDown(() =>
+          LanguageService.instance.localeNotifier.value = const Locale('zh'));
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await run(tester, 2300);
+      final hint = find.text('Press the hotkey again to insert the text');
+      expectCard(hint);
+      expect(tester.takeException(), isNull);
+      final area = tester.getRect(card);
+      for (final item in [hint, find.text('Close')]) {
+        expect(area.expandToInclude(tester.getRect(item)), area);
+      }
+      await release(tester);
+    });
+
     sessionTest('云端停止时读取卡住：上屏一次并提示', (tester) async {
       useRealPipeline(online: true);
       await press(tester);

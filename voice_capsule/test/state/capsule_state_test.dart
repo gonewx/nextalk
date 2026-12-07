@@ -347,7 +347,7 @@ void main() {
       final state = CapsuleStateData.listening(text: '你好');
       expect(
         state.toString(),
-        'CapsuleStateData(state: CapsuleState.listening, errorType: null, text: 你好)',
+        'CapsuleStateData(state: CapsuleState.listening, errorType: null, text: 2 字)',
       );
     });
   });

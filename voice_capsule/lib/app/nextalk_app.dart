@@ -505,6 +505,9 @@ class _NextalkAppState extends State<NextalkApp> {
       message: '', // 消息已在卡片中显示
       actions: actions,
       preservedText: state.preservedText,
+      hint: state.toggleCommits
+          ? LanguageService.instance.tr('toggle_commits_hint')
+          : null,
     );
   }
 
