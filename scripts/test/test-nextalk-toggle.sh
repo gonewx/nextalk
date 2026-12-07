@@ -228,6 +228,19 @@ EOF
   fi
 fi
 
+echo "== 短参数 polish / translate =="
+rm -f "$WORK/nextalk.sock"
+for pair in polish:toggle-polish translate:toggle-translate toggle-polish:toggle-polish toggle-translate:toggle-translate; do
+  ARG="${pair%%:*}"
+  WANT="${pair#*:}"
+  OUT="$(bash "$TOGGLE" "$ARG" 2>&1)"
+  if [ "$OUT" = "COLD_START_INVOKED:--$WANT" ]; then
+    ok "$ARG 按 $WANT 执行"
+  else
+    ng "$ARG 未按 $WANT 执行 (输出: $OUT)"
+  fi
+done
+
 echo
 echo "结果: $PASS 通过, $FAIL 失败"
 [ "$FAIL" -eq 0 ]

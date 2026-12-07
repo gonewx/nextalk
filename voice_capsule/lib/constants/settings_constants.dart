@@ -179,8 +179,8 @@ text:
     # "派森": "Python"
 
 # 本地大模型润色/翻译 (llama-server 子进程，首次使用时下载约 1.3 GB 模型)
-# 润色快捷键: Super+Shift+Z (Portal) 或命令 nextalk-toggle toggle-polish
-# 翻译快捷键: 默认不绑定，命令 nextalk-toggle toggle-translate
+# 润色快捷键: Super+Shift+Z (Portal) 或命令 nextalk-toggle polish
+# 翻译快捷键: 默认不绑定，命令 nextalk-toggle translate
 polish:
   # 模型: 2b (默认，约 1.3 GB) | 0.8b (约 530 MB，更快但改口处理较弱)
   model: 2b
@@ -287,8 +287,8 @@ text:
     # "get hub": "GitHub"
 
 # Local LLM polish/translate (llama-server subprocess; downloads a ~1.3 GB model on first use)
-# Polish hotkey: Super+Shift+Z (Portal) or command nextalk-toggle toggle-polish
-# Translate hotkey: unbound by default, command nextalk-toggle toggle-translate
+# Polish hotkey: Super+Shift+Z (Portal) or command nextalk-toggle polish
+# Translate hotkey: unbound by default, command nextalk-toggle translate
 polish:
   # Model: 2b (default, ~1.3 GB) | 0.8b (~530 MB, faster but weaker at self-corrections)
   model: 2b

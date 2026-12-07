@@ -106,7 +106,7 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 **Polish and translate hotkeys:** the polish and translate features (see [Polish & Translate](#polish--translate)) have their own hotkeys.
 
 - **Portal mode:** three shortcuts are registered together: normal `Super+Z`, polish `Super+Shift+Z`, and translate (unbound by default). Change them in your desktop's shortcut settings. After upgrading you may need to confirm the new shortcuts again in the system dialog or in your desktop's shortcut settings.
-- **System mode:** bind `nextalk --toggle-polish` and `nextalk --toggle-translate`, or the lightweight scripts `nextalk-toggle toggle-polish` / `nextalk-toggle toggle-translate` (same approach as `nextalk-toggle`).
+- **System mode:** bind `nextalk --toggle-polish` and `nextalk --toggle-translate`, or the lightweight scripts `nextalk-toggle polish` / `nextalk-toggle translate` (same approach as `nextalk-toggle`).
 
 ### Usage
 

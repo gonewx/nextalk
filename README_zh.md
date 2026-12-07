@@ -110,7 +110,7 @@ gnome-extensions enable nextalk@gonewx.com
 **润色与翻译快捷键：** 润色、翻译功能（见[润色与翻译](#润色与翻译)）有各自的快捷键。
 
 - **Portal 模式：** 一次注册三个快捷键：普通 `Super+Z`、润色 `Super+Shift+Z`、翻译（默认不绑定），可在桌面的快捷键设置里修改。升级后可能需要在系统弹窗或桌面快捷键设置里重新确认新增的快捷键。
-- **系统快捷键模式：** 绑定 `nextalk --toggle-polish` 和 `nextalk --toggle-translate`，或使用轻量脚本 `nextalk-toggle toggle-polish` / `nextalk-toggle toggle-translate`（与 `nextalk-toggle` 用法一致）。
+- **系统快捷键模式：** 绑定 `nextalk --toggle-polish` 和 `nextalk --toggle-translate`，或使用轻量脚本 `nextalk-toggle polish` / `nextalk-toggle translate`（与 `nextalk-toggle` 用法一致）。
 
 ### 使用
 

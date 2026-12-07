@@ -89,8 +89,8 @@ void main() {
     expect(find.textContaining('nextalk --toggle-polish'), findsOneWidget);
     expect(find.textContaining('nextalk --toggle-translate'), findsOneWidget);
     expect(
-        find.textContaining('nextalk-toggle toggle-polish'), findsOneWidget);
-    expect(find.textContaining('nextalk-toggle toggle-translate'),
+        find.textContaining('nextalk-toggle polish'), findsOneWidget);
+    expect(find.textContaining('nextalk-toggle translate'),
         findsOneWidget);
   });
 
