@@ -308,7 +308,7 @@ Only replaces the 3D dot when the shader is unavailable.
 | Property | Value |
 | :--- | :--- |
 | Diameter | `0.4` of the canvas: `60` px, `30` px in the card; times `0.74` while warming up |
-| Scale Range | `1.0` ↔ `1.1`, sine |
+| Scale Range | `1.0` ↔ `1.1`, sine; still on success, warning and no device |
 | Period | `2000ms` |
 | Glow Effect | Box shadow with radius `8 × scale`, opacity `0.6` |
 | Color Change | `250ms`, `Curves.easeOut` |
