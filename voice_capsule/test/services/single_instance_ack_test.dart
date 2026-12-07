@@ -146,5 +146,90 @@ void main() {
           reason: 'EPIPE 被吞掉后实例应继续服务');
       expect(ack, SingleInstance.ackByte);
     });
+
+    /// 一段协议数据
+    List<int> packet(String command) => [
+          ...(ByteData(4)..setUint32(0, command.length, Endian.little))
+              .buffer
+              .asUint8List(),
+          ...command.codeUnits
+        ];
+
+    // 客户端：不发数据就关闭 (my_application.cc 的探测、单实例检测)、发完读回复再关闭
+    // (nextalk-toggle)、发完就关闭 (nextalk --toggle)、命令只发了一半
+    final clients = <String, (Future<void> Function(Socket), bool)>{
+      '连接后关闭': ((s) async {}, false),
+      '读到回复再关闭': (
+        (s) async {
+          s.add(packet('toggle'));
+          expect(await s.first, [SingleInstance.ackByte]);
+        },
+        true
+      ),
+      '发完就关闭': (
+        (s) async {
+          s.add(packet('toggle'));
+          await s.flush();
+        },
+        true
+      ),
+      '命令只发了一半': (
+        (s) async {
+          s.add(packet('toggle').sublist(0, 6));
+          await s.flush();
+        },
+        false
+      ),
+    };
+    clients.forEach((name, client) {
+      test('$name 100 次：描述符不增加', () async {
+        final si = SingleInstance.instance;
+        await si.tryBecomeMainInstance();
+        var received = 0;
+        si.onCommand = (_) => received++;
+        final address =
+            InternetAddress(si.socketPath, type: InternetAddressType.unix);
+        int descriptors() => Directory('/proc/self/fd').listSync().length;
+        Future<void> connect(int times) async {
+          for (var i = 0; i < times; i++) {
+            final socket = await Socket.connect(address, 0);
+            await client.$1(socket);
+            socket.destroy();
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+
+        await connect(1);
+        final before = descriptors();
+        await connect(100);
+        // ignore: avoid_print
+        print('$name：描述符 $before -> ${descriptors()}');
+        expect(descriptors(), lessThan(before + 5));
+        expect(received, client.$2 ? 101 : 0);
+      });
+    });
+
+    test('客户端发完就关闭写端：分段到达的命令都执行，每条都有回复', () async {
+      final si = SingleInstance.instance;
+      await si.tryBecomeMainInstance();
+      final received = <String>[];
+      si.onCommand = received.add;
+      final address =
+          InternetAddress(si.socketPath, type: InternetAddressType.unix);
+      for (var i = 0; i < 20; i++) {
+        received.clear();
+        final socket = await Socket.connect(address, 0);
+        final bytes = [...packet('toggle'), ...packet('cancel')];
+        socket.add(bytes.sublist(0, 7));
+        await socket.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+        socket.add(bytes.sublist(7));
+        // 只关闭写端，主实例先看到结束，回复还没有读
+        await socket.close();
+        final replies = await socket.expand((chunk) => chunk).toList();
+        expect(received, ['toggle', 'cancel']);
+        expect(replies, List.filled(2, SingleInstance.ackByte));
+      }
+    });
   });
 }

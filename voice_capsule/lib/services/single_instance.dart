@@ -148,12 +148,21 @@ class SingleInstance {
       onError: (error) {
         // ignore: avoid_print
         print('[SingleInstance] 客户端错误: $error');
-        _clients.remove(client);
+        _release(client);
       },
-      onDone: () {
-        _clients.remove(client);
-      },
+      onDone: () => _release(client),
     );
+  }
+
+  /// 客户端已经发完：收到的命令都处理过了，等回复写完再释放描述符
+  ///
+  /// 只从列表移除的话，每次连接都会留下一个描述符，用到上限后应用打不开任何文件。
+  Future<void> _release(Socket client) async {
+    if (!_clients.remove(client)) return;
+    try {
+      await client.close();
+    } catch (_) {/* 对方不读回复就断开了，见 _sendAck */}
+    client.destroy();
   }
 
   /// 处理接收缓冲区
@@ -221,12 +230,9 @@ class SingleInstance {
   /// 停止服务
   Future<void> dispose() async {
     // 关闭所有客户端连接
-    for (final client in _clients) {
-      try {
-        await client.close();
-      } catch (_) {}
+    for (final client in [..._clients]) {
+      await _release(client);
     }
-    _clients.clear();
 
     // 关闭服务器
     await _serverSocket?.close();
