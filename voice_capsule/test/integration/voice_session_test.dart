@@ -117,6 +117,10 @@ class _Fcitx extends FcitxClient {
   /// 文字已经发出之后报告的失败
   Object? error;
   Completer<void>? gate;
+
+  /// 还在连接，文字没有发出；之后连不上时报告 [connectError]
+  Completer<void>? connectGate;
+  FcitxError? connectError;
   final sent = <String>[];
 
   /// 每次发送时窗口是否还挡着目标应用
@@ -130,12 +134,16 @@ class _Fcitx extends FcitxClient {
   Future<bool> isAvailable() async => available;
 
   @override
-  Future<void> sendText(String text) async {
+  Future<bool> sendText(String text, {bool Function()? isCancelled}) async {
+    await connectGate?.future;
+    if (isCancelled?.call() ?? false) return false;
+    if (connectError != null) throw connectError!;
     sent.add(text);
     mappedWhenSent.add(isMapped());
     armedWhenSent.add(CancelKeyService.instance.isArmed);
     await gate?.future;
     if (error != null) throw error!;
+    return true;
   }
 }
 
@@ -363,6 +371,7 @@ void main() {
       pipeline.startGate,
       pipeline.stopGate,
       fcitx.gate,
+      fcitx.connectGate,
       gnome.gate,
       gnome.probeGate,
       clipboardGate
@@ -736,7 +745,7 @@ void main() {
 
     for (final (name, setUp) in [
       ('插件已退出', () => fcitx.available = false),
-      ('连接不上', () => fcitx.error = FcitxError.reconnectFailed),
+      ('连接不上', () => fcitx.connectError = FcitxError.reconnectFailed),
     ]) {
       sessionTest('重试时降级到剪贴板 ($name)：已复制显示 2 秒后消失', (tester) async {
         await failCommit(tester);
@@ -823,7 +832,7 @@ void main() {
 
     sessionTest('连接不上，没有 GNOME 扩展：已复制显示 2 秒后消失', (tester) async {
       await speak(tester);
-      fcitx.error = FcitxError.reconnectFailed;
+      fcitx.connectError = FcitxError.reconnectFailed;
       await press(tester);
       await run(tester, 600);
       expectCard(copied);
@@ -836,7 +845,7 @@ void main() {
 
     sessionTest('连接不上，GNOME 扩展可用：由它上屏一次', (tester) async {
       await speak(tester);
-      fcitx.error = FcitxError.reconnectFailed;
+      fcitx.connectError = FcitxError.reconnectFailed;
       gnome.available = true;
       await press(tester);
       await run(tester, 300);
@@ -1284,6 +1293,7 @@ void main() {
       fcitx
         ..available = true
         ..error = null
+        ..connectError = null
         ..sent.clear();
       await speak(tester);
       await press(tester);
@@ -1309,7 +1319,7 @@ void main() {
     });
 
     for (final (name, setUp) in [
-      ('连接不上', () => fcitx.error = FcitxError.reconnectFailed),
+      ('连接不上', () => fcitx.connectError = FcitxError.reconnectFailed),
       ('其他异常', () => fcitx.error = StateError('x')),
       (
         'GNOME 扩展没有确认',
@@ -1673,7 +1683,7 @@ void main() {
 
     for (final (name, setUp) in [
       ('没有插件', () => fcitx.available = false),
-      ('连接不上', () => fcitx.error = FcitxError.reconnectFailed),
+      ('连接不上', () => fcitx.connectError = FcitxError.reconnectFailed),
     ]) {
       sessionTest('上一段进了剪贴板 ($name)：照常开始，旧计时器不隐藏新录音', (tester) async {
         setUp();
@@ -1749,6 +1759,103 @@ void main() {
       expect(pipeline.starts, 2);
     });
 
+    for (final cloud in [false, true]) {
+      final message =
+          cloud ? const DeepSeekException('timeout').message(true) : '识别出错，请重试';
+
+      /// 停在没有按钮的错误上，说话键还按着
+      Future<void> failWhileHeld(WidgetTester tester) async {
+        pipeline
+          ..cloud = cloud
+          ..stopError = cloud
+              ? const DeepSeekException('timeout')
+              : StateError('native');
+        unawaited(controller.show());
+        await run(tester, 100);
+        final finishStage = await stopAt(tester, '识别');
+        unawaited(controller.show());
+        await run(tester, 10);
+        finishStage();
+        await run(tester, 300);
+        expectCard(find.text(message));
+        pipeline.stopError = pipeline.stopGate = null;
+      }
+
+      sessionTest('$message：松开没有开始的说话键不关掉它，照常显示 8 秒', (tester) async {
+        await failWhileHeld(tester);
+        unawaited(controller.hide());
+        await run(tester, 7300);
+        expectCard(find.text(message));
+        await run(tester, 900);
+        expectHidden();
+        expect(pipeline.starts, 1);
+      });
+
+      sessionTest('$message：松开之后再收到隐藏命令照常关掉', (tester) async {
+        await failWhileHeld(tester);
+        unawaited(controller.hide());
+        await run(tester, 100);
+        unawaited(controller.hide());
+        await run(tester, 200);
+        expectHidden();
+      });
+
+      sessionTest('$message：没有按着说话键时，隐藏命令照常关掉', (tester) async {
+        pipeline
+          ..cloud = cloud
+          ..stopError = cloud
+              ? const DeepSeekException('timeout')
+              : StateError('native');
+        await press(tester);
+        await press(tester);
+        await run(tester, 200);
+        expectCard(find.text(message));
+        unawaited(controller.hide());
+        await run(tester, 200);
+        expectHidden();
+      });
+
+      sessionTest('$message：还按着时 Esc 马上关掉', (tester) async {
+        await failWhileHeld(tester);
+        unawaited(controller.cancel());
+        await run(tester, 200);
+        expectHidden();
+        unawaited(controller.hide());
+        await run(tester, 200);
+        expectHidden();
+      });
+
+      sessionTest('$message：松开再按下，开始新录音，松开就上屏', (tester) async {
+        await failWhileHeld(tester);
+        unawaited(controller.hide());
+        await run(tester, 100);
+        unawaited(controller.show());
+        await run(tester, 200);
+        expectDot(tester, OrbPhase.preparing);
+        unawaited(controller.hide());
+        await run(tester, 300);
+        expect(fcitx.sent, [original]);
+        expectHidden();
+      });
+    }
+
+    sessionTest('一直按着到 DeepSeek 120 秒上限后失败：松开不关掉错误', (tester) async {
+      pipeline
+        ..cloud = true
+        ..stopError = const DeepSeekException('timeout');
+      unawaited(controller.show());
+      await run(tester, 100);
+      await tester.pump(const Duration(seconds: 120));
+      await run(tester, 300);
+      final message = find.text(const DeepSeekException('timeout').message(true));
+      expectCard(message);
+      unawaited(controller.hide());
+      await run(tester, 7000);
+      expectCard(message);
+      await run(tester, 1200);
+      expectHidden();
+    });
+
     sessionTest('收尾时麦克风断开：卡片和文字留着，不开始新录音', (tester) async {
       await hold(tester);
       final finishStage = await stopAt(tester, '识别');
@@ -1786,8 +1893,8 @@ void main() {
       ('连接 Fcitx5', () {
         fcitx
           ..available = true
-          ..error = FcitxError.reconnectFailed
-          ..gate = Completer<void>();
+          ..connectError = FcitxError.reconnectFailed
+          ..connectGate = Completer<void>();
       }),
       ('GNOME 上屏', () {
         gnome
@@ -1806,7 +1913,7 @@ void main() {
         await run(tester, 10);
         unawaited(controller.cancel());
         await run(tester, 10);
-        for (final gate in [gnome.probeGate, fcitx.gate, gnome.gate]) {
+        for (final gate in [gnome.probeGate, fcitx.connectGate, gnome.gate]) {
           gate?.complete();
         }
         await run(tester, 500);
@@ -1815,6 +1922,150 @@ void main() {
         expectHidden();
       });
     }
+
+    for (final cloud in [false, true]) {
+      final engine = cloud ? 'DeepSeek' : '本地';
+      for (final connects in [true, false]) {
+        sessionTest('$engine，连接 Fcitx5 时按 Esc，之后${connects ? '连上了' : '连不上'}：文字作废',
+            (tester) async {
+          pipeline.cloud = cloud;
+          gnome.available = true;
+          fcitx.connectGate = Completer();
+          if (!connects) fcitx.connectError = FcitxError.reconnectFailed;
+          await hold(tester);
+          unawaited(controller.hide());
+          await run(tester, 200);
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          expect(controller.state,
+              cloud ? HotkeyState.idle : HotkeyState.submitting);
+          if (cloud) {
+            // 旧的还在连接，已经在说下一段
+            await hold(tester, '第二句');
+          }
+          fcitx.connectGate!.complete();
+          await run(tester, 500);
+          expect(fcitx.sent, isEmpty);
+          expect(gnome.sent, isEmpty);
+          expect(clipboard, isEmpty);
+          fcitx.connectError = null;
+          if (!cloud) {
+            expectHidden();
+            await hold(tester, '第二句');
+          }
+          expect(controller.state, HotkeyState.recording);
+          unawaited(controller.hide());
+          await run(tester, 300);
+          expect(fcitx.sent, ['第二句']);
+          expectHidden();
+        });
+      }
+
+      sessionTest('$engine，重试提交连接时按 Esc：不上屏，没有卡片', (tester) async {
+        await failCommit(tester);
+        pipeline.cloud = cloud;
+        fcitx
+          ..error = null
+          ..connectGate = Completer();
+        await tester.tap(find.text('重试提交'));
+        await run(tester, 200);
+        unawaited(controller.cancel());
+        await run(tester, 10);
+        fcitx.connectGate!.complete();
+        await run(tester, 500);
+        expect(fcitx.sent, [original], reason: '只有第一次失败的那次');
+        expect(clipboard, isEmpty);
+        expectHidden();
+      });
+    }
+
+    for (final (name, setUp) in [
+      ('连不上', () => fcitx.connectError = FcitxError.reconnectFailed),
+      ('其他异常', () => fcitx.error = StateError('x')),
+      (
+        'GNOME 扩展没有确认',
+        () {
+          fcitx.available = false;
+          gnome
+            ..available = true
+            ..reply = 'ERR';
+        }
+      ),
+    ]) {
+      sessionTest('准备复制、窗口还没出来时按 Esc ($name)：不动剪贴板', (tester) async {
+        setUp();
+        await hold(tester);
+        mapGate = Completer();
+        unawaited(controller.hide());
+        await run(tester, 300);
+        expect(clipboard, isEmpty);
+        unawaited(controller.cancel());
+        await run(tester, 10);
+        mapGate!.complete();
+        await run(tester, 500);
+        expect(clipboard, isEmpty);
+        expectHidden();
+      });
+    }
+
+    sessionTest('润色之后连接时按 Esc：照常上屏', (tester) async {
+      fcitx.connectGate = Completer();
+      await hold(tester);
+      unawaited(controller.toggle(mode: SubmitMode.polish));
+      await run(tester, 100);
+      polisher.gate!
+          .complete(const PolishOutcome(text: polished, usedOriginal: false));
+      await run(tester, 200);
+      unawaited(controller.cancel());
+      await run(tester, 10);
+      fcitx.connectGate!.complete();
+      await run(tester, 300);
+      expect(fcitx.sent, [polished]);
+      expectHidden();
+    });
+
+    for (final (name, drop) in [
+      ('松开', () => unawaited(controller.hide())),
+      ('打开设置', () => tray.onShowSettings!()),
+    ]) {
+      for (final retry in [false, true]) {
+        sessionTest('${retry ? '重试' : '发送'}时按下又$name：马上还回 Esc', (tester) async {
+          if (retry) {
+            await failCommit(tester);
+            fcitx.error = null;
+            fcitx.gate = Completer();
+            await tester.tap(find.text('重试提交'));
+            await run(tester, 200);
+          } else {
+            await hold(tester);
+            await stopAt(tester, '发送');
+          }
+          expect(CancelKeyService.instance.isArmed, isFalse);
+          unawaited(controller.show());
+          await run(tester, 10);
+          expect(CancelKeyService.instance.isArmed, isTrue);
+          drop();
+          await run(tester, 10);
+          expect(controller.state, HotkeyState.submitting);
+          expect(CancelKeyService.instance.isArmed, isFalse,
+              reason: '文字已经在发送，Esc 属于用户的应用');
+        });
+      }
+    }
+
+    sessionTest('识别时按下又松开：Esc 仍能作废这一段', (tester) async {
+      await hold(tester);
+      final finishStage = await stopAt(tester, '识别');
+      unawaited(controller.show());
+      unawaited(controller.hide());
+      await run(tester, 10);
+      expect(CancelKeyService.instance.isArmed, isTrue);
+      unawaited(controller.cancel());
+      finishStage();
+      await run(tester, 300);
+      expect(fcitx.sent, isEmpty);
+      expectHidden();
+    });
 
     sessionTest('Esc 之后很快按下又松开：取消还没完成也不会录音', (tester) async {
       await hold(tester);

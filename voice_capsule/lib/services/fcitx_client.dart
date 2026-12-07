@@ -57,6 +57,9 @@ extension FcitxErrorExtension on FcitxError {
 class FcitxClient {
   Socket? _socket;
   StreamSubscription? _socketSubscription;
+
+  /// 正在写入的连接
+  Socket? _writing;
   final _stateController = StreamController<FcitxConnectionState>.broadcast();
   FcitxConnectionState _state = FcitxConnectionState.disconnected;
   bool _inDegradedMode = false;
@@ -76,20 +79,26 @@ class FcitxClient {
   // 并发控制: 防止同时执行 connect/sendText/dispose
   Completer<void>? _connectCompleter;
 
-  // 操作锁: 防止并发 sendText 同时触发重连
+  // 操作锁: 防止并发 sendText 同时触发重连，重新连接时也不打断发送
   Future<void>? _sendLock;
 
   // 自定义 socket 路径 (用于测试)
   final String? _customSocketPath;
 
   static const _connectTimeout = Duration(seconds: 5);
-  static const _flushTimeout = Duration(seconds: 5);
+  final Duration _flushTimeout;
   static const _maxRetries = 3;
-  static const _retryDelay = Duration(seconds: 1);
+  final Duration _retryDelay;
 
   /// 创建 FcitxClient 实例
-  /// [socketPath] 可选的自定义 socket 路径，用于测试
-  FcitxClient({String? socketPath}) : _customSocketPath = socketPath;
+  /// [socketPath] 可选的自定义 socket 路径，用于测试；两个时长也只有测试会改
+  FcitxClient({
+    String? socketPath,
+    Duration flushTimeout = const Duration(seconds: 5),
+    Duration retryDelay = const Duration(seconds: 1),
+  })  : _customSocketPath = socketPath,
+        _flushTimeout = flushTimeout,
+        _retryDelay = retryDelay;
 
   Stream<FcitxConnectionState> get stateStream => _stateController.stream;
   FcitxConnectionState get state => _state;
@@ -137,8 +146,10 @@ class FcitxClient {
     }
   }
 
+  /// 建立连接，已经连上时什么也不做
   Future<void> connect() async {
     if (_isDisposed) throw StateError('FcitxClient has been disposed');
+    if (_socket != null) return;
 
     // 如果已有连接正在进行，等待它完成
     if (_connectCompleter != null && !_connectCompleter!.isCompleted) {
@@ -155,16 +166,26 @@ class FcitxClient {
       // [FIX-M1] 权限验证是可选功能，调用方可通过 verifySocketPermissions() 手动检查
       // 不在 connect() 中自动验证，避免无意义的调用
 
-      _socket = await Socket.connect(
+      final opening = Socket.connect(
         InternetAddress(_socketPath, type: InternetAddressType.unix),
         0,
-      ).timeout(_connectTimeout);
+      );
+      final socket = await opening.timeout(_connectTimeout, onTimeout: () {
+        // 超时之后才连上的没有人用，留着会占住插件
+        opening.then((late) => late.destroy(), onError: (_) {});
+        throw TimeoutException(null);
+      });
+      if (_isDisposed) {
+        socket.destroy();
+        throw FcitxError.connectionFailed;
+      }
+      _socket = socket;
 
       // 监听 socket 断开事件 (连接断开检测)
-      _socketSubscription = _socket!.listen(
-        (_) {}, // 服务端不发送数据，忽略
-        onDone: _handleSocketClosed,
-        onError: (e) => _handleSocketClosed(),
+      _socketSubscription = socket.listen(
+        (_) {}, // 服务端只发送确认，忽略
+        onDone: () => _handleSocketClosed(socket),
+        onError: (e) => _handleSocketClosed(socket),
         cancelOnError: true,
       );
 
@@ -189,53 +210,80 @@ class FcitxClient {
   }
 
   // [FIX-M4] 提取清理逻辑到单独方法，支持同步回调和异步 dispose
-  void _handleSocketClosed() {
-    if (_isDisposed) return;
+  /// 已经换成别的连接时，旧连接的关闭不影响它
+  void _handleSocketClosed(Socket socket) {
+    if (_isDisposed || !identical(_socket, socket)) return;
     _socket = null;
     // 在回调上下文中不 await，但订阅会被后续 dispose 清理
     _socketSubscription?.cancel();
     _socketSubscription = null;
+    // 正在写的连接由 sendText 根据结果断开
+    if (!identical(_writing, socket)) socket.destroy();
     _setState(FcitxConnectionState.disconnected);
   }
 
-  Future<void> sendText(String text) async {
-    if (_isDisposed) throw StateError('FcitxClient has been disposed');
+  /// 断开现有连接再重新连接 (托盘操作)，旧连接没有反应时也能恢复
+  ///
+  /// 插件一次只服务一个连接，必须先断开旧的；正在发送时等它写完。
+  Future<void> reconnect() => _exclusive(() async {
+        resetDegradedMode();
+        final old = _socket;
+        if (old != null) _handleSocketClosed(old);
+        await connect();
+      });
 
-    // [FIX-H1] 使用互斥锁确保串行执行
+  /// [FIX-H1] 发送和重新连接串行执行
+  Future<T> _exclusive<T>(Future<T> Function() action) async {
+    if (_isDisposed) throw StateError('FcitxClient has been disposed');
     while (_sendLock != null) {
       await _sendLock;
     }
 
     final completer = Completer<void>();
     _sendLock = completer.future;
-
     try {
-      if (_state != FcitxConnectionState.connected) {
-        await _reconnectWithRetry();
-      }
-
-      // [FIX-H2] 在使用前检查 socket 是否有效，避免竞态条件下的空指针
-      final socket = _socket;
-      if (socket == null) {
-        throw FcitxError.sendFailed;
-      }
-
-      final message = _encodeMessage(text);
-      socket.add(message);
-      await socket.flush().timeout(_flushTimeout);
-    } catch (e) {
-      if (e is FcitxError) {
-        rethrow;
-      }
-      // 丢掉还没写出去的部分，否则可能在用户重试之后又送达
-      _socket?.destroy();
-      _handleSocketClosed();
-      throw FcitxError.sendFailed;
+      return await action();
     } finally {
       _sendLock = null;
       completer.complete();
     }
   }
+
+  /// 发送文本。连接可能要十几秒，[isCancelled] 在写入之前一刻再问一次，
+  /// 已取消就不写，返回 false；开始写入之后不再询问
+  Future<bool> sendText(String text, {bool Function()? isCancelled}) =>
+      _exclusive(() async {
+        bool cancelled() => isCancelled?.call() ?? false;
+        if (_state != FcitxConnectionState.connected &&
+            !await _reconnectWithRetry(cancelled)) {
+          return false;
+        }
+
+        // 从这里到写入不能有 await
+        if (cancelled()) return false;
+        // [FIX-H2] 在使用前检查 socket 是否有效，避免竞态条件下的空指针
+        final socket = _socket;
+        if (socket == null) {
+          throw FcitxError.sendFailed;
+        }
+
+        final message = _encodeMessage(text);
+        _writing = socket;
+        try {
+          socket.add(message);
+          await socket.flush().timeout(_flushTimeout);
+          _writing = null;
+          // 写的时候对方已经关闭，这个连接不会再用
+          if (!identical(_socket, socket)) socket.destroy();
+          return true;
+        } catch (e) {
+          // 丢掉还没写出去的部分，否则可能在用户重试之后又送达
+          _writing = null;
+          socket.destroy();
+          _handleSocketClosed(socket);
+          throw FcitxError.sendFailed;
+        }
+      });
 
   Uint8List _encodeMessage(String text) {
     final textBytes = utf8.encode(text);
@@ -252,7 +300,9 @@ class FcitxClient {
     return result;
   }
 
-  Future<void> _reconnectWithRetry() async {
+  /// 返回 false 表示已取消，不再重试
+  Future<bool> _reconnectWithRetry(bool Function() cancelled) async {
+    if (cancelled()) return false;
     // 降级模式生效 - 不再自动重连
     if (_inDegradedMode) {
       throw FcitxError.reconnectFailed;
@@ -261,10 +311,12 @@ class FcitxClient {
     for (var i = 0; i < _maxRetries; i++) {
       try {
         await connect();
-        return;
+        return true;
       } catch (e) {
+        if (cancelled()) return false;
         if (i < _maxRetries - 1) {
           await Future.delayed(_retryDelay);
+          if (cancelled()) return false;
         }
       }
     }

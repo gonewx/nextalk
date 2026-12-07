@@ -704,8 +704,7 @@ Future<void> main(List<String> args) async {
     // Story 3-7: 设置重连 Fcitx5 回调 (AC16)
     TrayService.instance.onReconnectFcitx = () async {
       if (_fcitxClient != null) {
-        _fcitxClient!.resetDegradedMode();
-        await _fcitxClient!.connect();
+        await _fcitxClient!.reconnect();
         DiagnosticLogger.instance.info('main', 'Fcitx5 重连成功');
       }
     };

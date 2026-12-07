@@ -52,8 +52,10 @@ class RecordingFcitx extends FcitxClient {
   }
 
   @override
-  Future<void> sendText(String text) async {
+  Future<bool> sendText(String text, {bool Function()? isCancelled}) async {
+    if (isCancelled?.call() ?? false) return false;
     sent.add(text);
+    return true;
   }
 }
 

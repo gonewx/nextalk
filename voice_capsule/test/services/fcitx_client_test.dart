@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -335,7 +336,8 @@ void main() {
         final stuck = await ServerSocket.bind(
             InternetAddress(path, type: InternetAddressType.unix), 0);
         stuck.listen(clients.add);
-        final sender = FcitxClient(socketPath: path);
+        final sender = FcitxClient(
+            socketPath: path, flushTimeout: const Duration(milliseconds: 50));
         addTearDown(() async {
           await sender.dispose();
           for (final c in clients) {
@@ -347,20 +349,18 @@ void main() {
 
         final long = 'a' * (1024 * 1024);
         await expectLater(
-            sender.sendText(long).timeout(const Duration(seconds: 8)),
-            throwsA(FcitxError.sendFailed));
+            sender.sendText(long), throwsA(FcitxError.sendFailed));
 
         // 插件恢复：旧连接上只有半条消息，插件会丢弃
         var received = 0;
-        await clients.single
-            .forEach((d) => received += d.length)
-            .timeout(const Duration(seconds: 2));
+        await clients.single.forEach((d) => received += d.length);
         expect(received, lessThan(long.length));
 
         // 用户重试走新的连接
         await sender.sendText('重试');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(clients, hasLength(2));
+        while (clients.length < 2) {
+          await Future<void>.delayed(Duration.zero);
+        }
         expect(await clients.last.first, hasLength(4 + 6));
       });
 
@@ -372,6 +372,144 @@ void main() {
             nowhere.connect().then<Object?>((_) => null, onError: (e) => e)
         ]).timeout(const Duration(seconds: 2));
         expect(results, everyElement(FcitxError.connectionFailed));
+      });
+    });
+
+    group('像插件一样一次只服务一个连接', () {
+      late Directory dir;
+      late _SerialServer plugin;
+      late FcitxClient sender;
+      setUp(() async {
+        dir = await Directory.systemTemp.createTemp('fcitx-serial-');
+        plugin = _SerialServer('${dir.path}/s');
+        sender = FcitxClient(
+            socketPath: plugin.path,
+            flushTimeout: const Duration(milliseconds: 100),
+            retryDelay: const Duration(milliseconds: 10));
+      });
+      tearDown(() async {
+        await sender.dispose();
+        await plugin.stop();
+        await dir.delete(recursive: true);
+      });
+
+      for (final (name, again) in [
+        ('重新连接', (FcitxClient c) => c.reconnect()),
+        ('再次连接', (FcitxClient c) => c.connect()),
+      ]) {
+        test('已经连上时$name：之后的文字都能送达', () async {
+          await plugin.start();
+          expect(await sender.sendText('一'), isTrue);
+          await again(sender);
+          await again(sender);
+          expect(sender.state, FcitxConnectionState.connected);
+          expect(await sender.sendText('二'), isTrue);
+          await plugin.waitFor(2);
+          expect(plugin.texts, ['一', '二']);
+          expect(plugin.open, 1, reason: '不能同时留着两个连接');
+        });
+      }
+
+      test('重新连接换掉没有反应的旧连接', () async {
+        await plugin.start();
+        await sender.sendText('一');
+        await plugin.waitFor(1);
+        await sender.reconnect();
+        await plugin.waitForClients(2);
+        await plugin.waitForOpen(1);
+        expect(sender.state, FcitxConnectionState.connected);
+      });
+
+      test('正在发送时重新连接：等它写完，文字完整送达一次', () async {
+        sender = FcitxClient(socketPath: plugin.path);
+        await plugin.start();
+        plugin.paused = true;
+        await sender.connect();
+        final long = 'a' * (1024 * 1024);
+        final sending = sender.sendText(long);
+        final reconnecting = sender.reconnect();
+        final next = sender.sendText('下一句');
+        await plugin.waitForClients(1);
+        plugin.resume();
+        expect(await sending, isTrue);
+        await reconnecting;
+        expect(await next, isTrue);
+        await plugin.waitFor(2);
+        expect(plugin.texts, [long, '下一句']);
+        expect(plugin.open, 1);
+      });
+
+      test('重新连接失败：报告失败，插件启动后能直接发送', () async {
+        await expectLater(
+            sender.sendText('一'), throwsA(FcitxError.reconnectFailed));
+        expect(sender.isInDegradedMode, isTrue);
+        await expectLater(
+            sender.reconnect(), throwsA(FcitxError.connectionFailed));
+        await plugin.start();
+        expect(await sender.sendText('二'), isTrue);
+        await plugin.waitFor(1);
+        expect(plugin.texts, ['二']);
+      });
+
+      test('对方关了连接又不读：发送失败时断开的是写过的那个连接', () async {
+        await plugin.start();
+        plugin.paused = true;
+        await sender.connect();
+        await plugin.waitForClients(1);
+        final long = 'a' * (1024 * 1024);
+        final sending =
+            expectLater(sender.sendText(long), throwsA(FcitxError.sendFailed));
+        final stuck = plugin.clients.single;
+        unawaited(stuck.close());
+        while (sender.state == FcitxConnectionState.connected) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        await sender.connect();
+        await sending;
+        expect(sender.state, FcitxConnectionState.connected,
+            reason: '新连接没有出错，不能被断开');
+        plugin.resume();
+        expect(await sender.sendText('重试'), isTrue);
+        await plugin.waitFor(1);
+        expect(plugin.texts, ['重试'], reason: '失败的文字不能之后又送达');
+      });
+
+      test('连接期间取消：不再重试，不发送，之后照常', () async {
+        var cancelled = false;
+        final sending = sender.sendText('作废', isCancelled: () => cancelled);
+        await sender.stateStream
+            .firstWhere((s) => s == FcitxConnectionState.error);
+        await plugin.start();
+        cancelled = true;
+        expect(await sending, isFalse);
+        expect(sender.isInDegradedMode, isFalse);
+        expect(plugin.clients, isEmpty);
+        expect(await sender.sendText('二'), isTrue);
+        await plugin.waitFor(1);
+        expect(plugin.texts, ['二']);
+      });
+
+      test('最后一次也连不上、期间取消：不算失败', () async {
+        var asked = 0;
+        expect(
+            await sender.sendText('作废', isCancelled: () {
+              if (sender.state == FcitxConnectionState.error) asked++;
+              return asked >= 5;
+            }),
+            isFalse);
+        expect(sender.isInDegradedMode, isFalse);
+      });
+
+      test('刚连上时取消：不发送', () async {
+        await plugin.start();
+        expect(
+            await sender.sendText('作废',
+                isCancelled: () =>
+                    sender.state == FcitxConnectionState.connected),
+            isFalse);
+        expect(await sender.sendText('二'), isTrue);
+        await plugin.waitFor(1);
+        expect(plugin.texts, ['二']);
       });
     });
 
@@ -393,4 +531,82 @@ void main() {
       });
     });
   });
+}
+
+/// 和插件一样：处理完一个连接，才接受下一个
+class _SerialServer {
+  _SerialServer(this.path);
+
+  final String path;
+  ServerSocket? _server;
+  final clients = <Socket>[];
+  final texts = <String>[];
+  int _finished = 0;
+
+  /// 还没断开的连接，包括排队等待服务的
+  int get open => clients.length - _finished;
+
+  /// 暂时不读数据
+  bool paused = false;
+  Completer<void> _resumed = Completer();
+  Future<void> _serving = Future.value();
+
+  Future<void> start() async {
+    _server = await ServerSocket.bind(
+        InternetAddress(path, type: InternetAddressType.unix), 0);
+    _server!.listen((client) {
+      clients.add(client);
+      client.done.ignore();
+      _serving = _serving.then((_) => _serve(client)).catchError((_) {});
+    });
+  }
+
+  void resume() {
+    paused = false;
+    _resumed.complete();
+    _resumed = Completer();
+  }
+
+  Future<void> _serve(Socket client) async {
+    final buffer = <int>[];
+    try {
+      if (paused) await _resumed.future;
+      await for (final data in client) {
+        buffer.addAll(data);
+        while (buffer.length >= 4) {
+          final length = ByteData.sublistView(Uint8List.fromList(buffer))
+              .getUint32(0, Endian.little);
+          if (buffer.length < 4 + length) break;
+          texts.add(utf8.decode(buffer.sublist(4, 4 + length)));
+          buffer.removeRange(0, 4 + length);
+        }
+      }
+    } finally {
+      _finished++;
+      client.destroy();
+    }
+  }
+
+  Future<void> _until(bool Function() done) async {
+    while (!done()) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+  }
+
+  Future<void> waitFor(int count) => _until(() => texts.length >= count)
+      .timeout(const Duration(seconds: 5), onTimeout: () => fail('只收到 $texts'));
+  Future<void> waitForClients(int count) =>
+      _until(() => clients.length >= count).timeout(const Duration(seconds: 5),
+          onTimeout: () => fail('只有 ${clients.length} 个连接'));
+
+  Future<void> waitForOpen(int count) =>
+      _until(() => open == count).timeout(const Duration(seconds: 5),
+          onTimeout: () => fail('留着 $open 个连接'));
+
+  Future<void> stop() async {
+    for (final client in clients) {
+      client.destroy();
+    }
+    await _server?.close();
+  }
 }
