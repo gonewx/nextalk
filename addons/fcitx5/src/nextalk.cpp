@@ -217,7 +217,7 @@ void NextalkAddon::handleClient(int clientFd) {
         }
 
         std::string text(buffer.data(), len);
-        NEXTALK_INFO() << "Received text: " << text;
+        NEXTALK_INFO() << "Received text: " << text.size() << " bytes";
 
         // 提交文本（需要在主线程执行）
         dispatcher_.schedule([this, text]() {
@@ -350,7 +350,7 @@ void NextalkAddon::commitText(const std::string &text) {
     }
 
     if (!ic) {
-        NEXTALK_WARN() << "No active input context available, text not committed: " << text;
+        NEXTALK_WARN() << "No active input context available, text not committed: " << text.size() << " bytes";
         return;
     }
 
@@ -358,13 +358,13 @@ void NextalkAddon::commitText(const std::string &text) {
     // Step 1: 设置 preedit
     ic->inputPanel().setClientPreedit(Text(text));
     ic->updatePreedit();
-    NEXTALK_DEBUG() << "Set preedit: " << text;
+    NEXTALK_DEBUG() << "Set preedit: " << text.size() << " bytes";
 
     // Step 2: 提交文本
     ic->commitString(text);
     NEXTALK_INFO() << "Committed text to: " << ic->program()
                    << " hasFocus=" << ic->hasFocus()
-                   << " text=" << text;
+                   << " text=" << text.size() << " bytes";
 
     // Step 3: 清空 preedit
     ic->inputPanel().setClientPreedit(Text(""));
