@@ -37,14 +37,17 @@ vec3 env(vec3 r) {
   return c;
 }
 
+// 圆点窗口高 120，画布高 150，窗口上下边缘在半径 1.36 处。
+// 下面三种光波的行程都在它以内走完，淡出时仍是完整的一圈。
+
 // 向外扩散的光波，f 是进度
 float wave(float d, float f) {
-  return exp(-sq((d - mix(0.72, 1.62, f)) / mix(0.035, 0.10, f))) * sq(1.0 - f);
+  return exp(-sq((d - mix(0.72, 1.24, f)) / mix(0.035, 0.07, f))) * sq(1.0 - f);
 }
 
 // 向内聚拢的断开弧线，e 是进度
 float arc(float d, float e, float angle) {
-  return exp(-sq((d - mix(1.35, 0.62, e * e)) / 0.03)) * sin(e * 3.1416) *
+  return exp(-sq((d - mix(1.24, 0.62, e * e)) / 0.03)) * sin(e * 3.1416) *
          smoothstep(0.1, 0.9, 0.5 + 0.5 * cos(angle));
 }
 
@@ -63,10 +66,10 @@ float halo(vec2 p, float d) {
   }
   if (uBurst < 1.0) {
     float v = 1.0 - sq(1.0 - uBurst);
-    g += exp(-sq((d - mix(0.55, 1.6, v)) / mix(0.05, 0.12, v))) * (1.0 - uBurst) * 0.95;
+    g += exp(-sq((d - mix(0.62, 1.22, v)) / mix(0.05, 0.08, v))) * (1.0 - uBurst) * 0.95;
   }
-  // 在画布边缘之前淡出，不会被裁出方形
-  return clamp(g * (1.0 - smoothstep(1.40, 1.66, d)), 0.0, 1.0);
+  // 光波外缘的余光在窗口边缘之前归零
+  return clamp(g * (1.0 - smoothstep(1.20, 1.35, d)), 0.0, 1.0);
 }
 
 vec3 shade(vec3 q, vec2 cs) {

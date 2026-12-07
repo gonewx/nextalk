@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -56,6 +59,20 @@ Future<void> _run(WidgetTester tester, int ms) async {
   for (var i = 0; i < ms; i += 20) {
     await tester.pump(const Duration(milliseconds: 20));
   }
+}
+
+/// 整个窗口每个像素的 alpha
+Future<Uint8List> _windowAlpha(WidgetTester tester) async {
+  final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+  final size = tester.view.physicalSize;
+  return (await tester.runAsync(() async {
+    final image = await layer.toImage(Offset.zero & size);
+    final data = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    image.dispose();
+    return Uint8List.fromList([
+      for (var i = 3; i < data.lengthInBytes; i += 4) data.getUint8(i)
+    ]);
+  }))!;
 }
 
 Finder get _card => find.byKey(VoicePanel.cardKey);
@@ -131,6 +148,57 @@ void main() {
       expect(find.byType(Text), findsNothing);
       expect(_card, findsNothing);
     });
+  });
+
+  group('圆点窗口装得下光波', () {
+    /// 逐帧检查 [ms] 毫秒，返回上下两行像素出现过的最大 alpha
+    Future<int> edgeAlpha(WidgetTester tester, int ms) async {
+      var edge = 0;
+      for (var t = 0; t < ms; t += 20) {
+        await tester.pump(const Duration(milliseconds: 20));
+        final alpha = await _windowAlpha(tester);
+        for (var x = 0; x < 400; x++) {
+          edge = math.max(edge, math.max(alpha[x], alpha[119 * 400 + x]));
+        }
+      }
+      return edge;
+    }
+
+    for (final level in [0.0, 1.0]) {
+      testWidgets('上下边缘始终接近透明 (音量 $level)', (tester) async {
+        await tester.runAsync(VoiceOrb.preload);
+        _setWindow(tester, _dotWindow);
+        VoiceLevel.instance.value.value = level;
+        await tester.pumpWidget(_host(CapsuleStateData.warmingUp()));
+        // 弧线一轮约 1.05 秒，光波一轮约 2.4 秒
+        final preparing = await edgeAlpha(tester, 1200);
+        await tester.pumpWidget(_host(CapsuleStateData.listening()));
+        final burst = await edgeAlpha(tester, 600);
+        final recording = await edgeAlpha(tester, 2500);
+        expect([preparing, burst, recording], everyElement(lessThanOrEqualTo(8)));
+      });
+
+      testWidgets('就绪光波在圆点外清楚可见 (音量 $level)', (tester) async {
+        await tester.runAsync(VoiceOrb.preload);
+        _setWindow(tester, _dotWindow);
+        VoiceLevel.instance.value.value = level;
+        await tester.pumpWidget(_host(CapsuleStateData.warmingUp()));
+        await _run(tester, 600);
+        await tester.pumpWidget(_host(CapsuleStateData.listening()));
+        await _run(tester, 300);
+        final alpha = await _windowAlpha(tester);
+        // 46 像素在最大音量的圆点之外；每个方向上都要有光波
+        for (var a = 0; a < 360; a += 15) {
+          var peak = 0;
+          for (var r = 46; r < 58; r++) {
+            final x = (200 + r * math.cos(a * math.pi / 180)).floor();
+            final y = (60 + r * math.sin(a * math.pi / 180)).floor();
+            peak = math.max(peak, alpha[y * 400 + x]);
+          }
+          expect(peak, greaterThan(100), reason: '$a 度');
+        }
+      });
+    }
   });
 
   group('说话中', () {
