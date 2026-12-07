@@ -61,7 +61,7 @@ void main() {
         final stopwatch = Stopwatch()..start();
 
         for (int i = 0; i < 50; i++) {
-          final read = audio.read(audio.buffer, AudioConfig.framesPerBuffer);
+          final read = await audio.readAsync(audio.buffer, AudioConfig.framesPerBuffer);
           if (read <= 0) continue;
 
           // 零拷贝送入 (同一 Pointer<Float>)

@@ -68,14 +68,14 @@ void main() {
       await expectLater(capture.stop(), completes);
     });
 
-    test('未初始化时 read 返回 -1 且设置 lastReadError', () {
+    test('未初始化时 readAsync 返回 -1 且设置 lastReadError', () async {
       final capture = AudioCapture();
-      // 未调用 start()，直接调用 read
+      // 未调用 start()，直接调用 readAsync
       expect(capture.lastReadError, equals(AudioCaptureError.none));
 
       // 创建临时缓冲区
       final buffer = calloc<Float>(100);
-      final result = capture.read(buffer, 100);
+      final result = await capture.readAsync(buffer, 100);
 
       expect(result, equals(-1));
       expect(capture.lastReadError, equals(AudioCaptureError.readFailed));

@@ -100,6 +100,9 @@ class HotkeyController {
   /// 待开始的录音：记下它在等哪个会话结束，那个会话被取代后自动失效
   int? _pendingStart;
 
+  /// 这个会话的流水线已经启动，之前没有声音可以提交
+  int? _started;
+
   /// 这个会话已经开始上屏，Esc 只为待开始的录音捕获
   int? _committing;
 
@@ -323,6 +326,8 @@ class HotkeyController {
         break;
       case HotkeyState.submitting:
         _submitCancelled = true;
+        // 麦克风没有反应时，作废不用等到时限
+        _pipeline?.abandonStop();
         break;
       case HotkeyState.idle:
         if (WindowService.instance.isVisible) {
@@ -558,6 +563,7 @@ class HotkeyController {
       _handleError(error);
       return;
     }
+    _started = session;
 
     if (_pipeline!.isCloud) {
       _cloudLimitTimer = Timer(const Duration(seconds: 120), () {
@@ -611,6 +617,9 @@ class HotkeyController {
   /// SCP-002: 剪贴板模式时保持窗口显示，复制完成后显示提示
   Future<void> _stopAndSubmit({SubmitMode mode = SubmitMode.plain}) async {
     final submission = _submissionId;
+    // 麦克风还没打开，没有声音可以提交。和 Esc 一样放弃，
+    // 否则还没返回的启动会挡住之后的按键
+    if (_started != submission && !_pipeline!.isRunning) return cancel();
     try {
       await _recognizeAndCommit(mode, submission);
     } finally {
@@ -850,7 +859,10 @@ class HotkeyController {
     // ignore: avoid_print
     print('[HotkeyController] ❌ 收尾识别失败: ${error.runtimeType}');
     final lang = LanguageService.instance;
-    final text = _lastPreviewText;
+    var text = _lastPreviewText;
+    if (error is RecordingFailedException && error.text.isNotEmpty) {
+      text = _postProcess(error.text);
+    }
     _lastPreviewText = '';
     _state = HotkeyState.idle;
     if (error is DeepSeekException) {
@@ -863,12 +875,16 @@ class HotkeyController {
       _updateState(CapsuleStateData.error(CapsuleErrorType.socketError,
           message: lang.tr('error_recognition_text_kept'),
           preservedText: text));
+    } else if (error is MicrophoneStalledException) {
+      _updateState(CapsuleStateData.error(CapsuleErrorType.audioInitFailed));
     } else {
       _updateState(CapsuleStateData.error(CapsuleErrorType.unknown,
           message: lang.tr('error_recognition')));
     }
     _keepErrorOnRelease = _talkKeyHeld;
-    TrayService.instance.updateStatus(TrayStatus.warning);
+    TrayService.instance.updateStatus(error is MicrophoneStalledException
+        ? TrayStatus.error
+        : TrayStatus.warning);
   }
 
   /// 若用户在提交流程中按了 Esc，则丢弃文本并回到 idle，返回 true
@@ -1071,6 +1087,16 @@ class HotkeyController {
     // Story 3-7 AC13: 设备断开时保存文本并显示警告
     if (event.isDeviceLost) {
       _handleDeviceLost(event.finalText);
+      return;
+    }
+
+    // 录音途中出错，流水线已经停止：和收尾出错一样保留文字
+    if (event.isFailed) {
+      if (_state != HotkeyState.recording) return;
+      _submissionId++;
+      _cloudLimitTimer?.cancel();
+      CancelKeyService.instance.disarm();
+      _handleStopError(RecordingFailedException(event.finalText));
       return;
     }
 

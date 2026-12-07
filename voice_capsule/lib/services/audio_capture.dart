@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:ffi';
+import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import '../ffi/portaudio_ffi.dart';
 import 'pulse_audio_capture.dart';
@@ -33,34 +35,16 @@ enum AudioDeviceStatus {
   unknown, // 未知状态
 }
 
-/// 音频采集服务
-///
-/// 优先使用 libpulse-simple 进行音频采集（与系统设置一致），
-/// 回退到 PortAudio。
-/// 采样参数: 16kHz, 单声道, Float32
-class AudioCapture {
-  final PortAudioBindings _bindings;
-  Pointer<Void>? _stream;
-  Pointer<Float>? _buffer;
-  Pointer<Pointer<Void>>? _streamPtr;
-  Pointer<PaStreamParameters>? _inputParams;
-  bool _isInitialized = false;
-  bool _isCapturing = false;
-  bool _isWarmedUp = false; // 是否已预热
-  AudioCaptureError _lastReadError = AudioCaptureError.none; // M2 修复: 记录最近的读取错误
-  String? _lastErrorDetail; // 详细错误信息 (用于诊断)
-  bool _lastDeviceFallback = false; // Story 3-9: 记录最近一次设备回退状态
+typedef PortAudioOpened = ({
+  AudioCaptureError error,
+  int stream,
+  String? detail,
+  bool fallback,
+});
 
-  // 首帧预缓冲 (冷启动优化)
-  Pointer<Float>? _prebuffer;
-  int _prebufferSamples = 0;
-  bool _hasPrebuffer = false;
-
-  // PulseAudio 支持
-  PulseAudioCapture? _pulseCapture;
-  bool _usePulse = false; // 是否使用 PulseAudio
-
-  AudioCapture() : _bindings = PortAudioBindings();
+/// 打开 PortAudio 设备。每一步都可能阻塞，只在后台 isolate 里使用
+class _PortAudioOpener {
+  final PortAudioBindings _bindings = PortAudioBindings();
 
   /// 智能选择默认设备
   ///
@@ -195,6 +179,173 @@ class AudioCapture {
     return -1;
   }
 
+  /// [warmup] 打开后读一帧再停下，让硬件准备好
+  PortAudioOpened open(String? deviceName, {required bool warmup}) {
+    var fallback = false;
+    PortAudioOpened failed(AudioCaptureError error, [String? detail]) =>
+        (error: error, stream: 0, detail: detail, fallback: fallback);
+
+    if (_bindings.initialize() != paNoError) {
+      return failed(AudioCaptureError.initializationFailed);
+    }
+    // 必须和 initialize 成对，之后重试才会重新枚举设备
+    PortAudioOpened close(PortAudioOpened result) {
+      _bindings.terminate();
+      return result;
+    }
+
+    // Story 3-9: 解析设备索引 (AC2, AC3)
+    final int deviceIndex;
+    (deviceIndex, fallback) = _resolveDeviceIndex(deviceName);
+    if (deviceIndex == paNoDevice) {
+      return close(failed(AudioCaptureError.noInputDevice));
+    }
+    if (fallback) {
+      // ignore: avoid_print
+      print('[AudioCapture] ⚠️ 配置的设备不可用，已回退到默认设备');
+    }
+
+    // 获取设备信息以获取默认延迟
+    final deviceInfo = _bindings.getDeviceInfo(deviceIndex);
+    if (deviceInfo == nullptr) {
+      return close(failed(AudioCaptureError.deviceUnavailable));
+    }
+
+    return using((arena) {
+      final inputParams = arena<PaStreamParameters>();
+      inputParams.ref.device = deviceIndex;
+      inputParams.ref.channelCount = AudioConfig.channels;
+      inputParams.ref.sampleFormat = paFloat32;
+      inputParams.ref.suggestedLatency = deviceInfo.ref.defaultLowInputLatency;
+      inputParams.ref.hostApiSpecificStreamInfo = nullptr;
+
+      final streamPtr = arena<Pointer<Void>>();
+      final openResult = _bindings.openStream(
+        streamPtr,
+        inputParams,
+        nullptr, // 无输出
+        AudioConfig.sampleRate.toDouble(),
+        AudioConfig.framesPerBuffer,
+        paClipOff,
+        nullptr, // 无回调，使用阻塞模式
+        nullptr, // 无用户数据
+      );
+      if (openResult != paNoError) {
+        final errorText = _bindings.errorText(openResult);
+        final devName = deviceInfo.ref.name.toDartString();
+        // ignore: avoid_print
+        print('[AudioCapture] ⚠️ 打开音频流失败: $openResult ($errorText)');
+        // ignore: avoid_print
+        print('[AudioCapture] 📋 设备信息: "$devName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}');
+        // ignore: avoid_print
+        print('[AudioCapture] 💡 可能原因: 1) PulseAudio/PipeWire 未运行 2) 设备被占用 3) 权限不足');
+        return close(failed(AudioCaptureError.streamOpenFailed,
+            'PortAudio 错误: $openResult ($errorText), 设备: "$devName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}'));
+      }
+
+      final stream = streamPtr.value;
+      if (warmup && _bindings.startStream(stream) == paNoError) {
+        _bindings.readStream(
+            stream,
+            arena<Float>(AudioConfig.framesPerBuffer),
+            AudioConfig.framesPerBuffer);
+        _bindings.stopStream(stream);
+      }
+      return (
+        error: AudioCaptureError.none,
+        stream: stream.address,
+        detail: null,
+        fallback: fallback
+      );
+    });
+  }
+}
+
+/// PortAudio 的阻塞模式在调用它的线程里等声音，停止和关闭也可能等服务端，
+/// 所以全部在后台 isolate 里执行；测试可以替换
+///
+/// PortAudio 不允许多个线程同时调用，调用方必须一个一个来。
+class PortAudioNative {
+  const PortAudioNative();
+
+  Future<PortAudioOpened> open(String? deviceName, {required bool warmup}) =>
+      Isolate.run(() => _PortAudioOpener().open(deviceName, warmup: warmup));
+
+  Future<int> start(int stream) => Isolate.run(
+      () => PortAudioBindings().startStream(Pointer.fromAddress(stream)));
+
+  Future<int> read(int stream, int buffer, int frames) =>
+      Isolate.run(() => PortAudioBindings().readStream(
+          Pointer.fromAddress(stream), Pointer.fromAddress(buffer), frames));
+
+  Future<int> readAvailable(int stream) => Isolate.run(() =>
+      PortAudioBindings().getStreamReadAvailable(Pointer.fromAddress(stream)));
+
+  Future<int> stop(int stream) => Isolate.run(
+      () => PortAudioBindings().stopStream(Pointer.fromAddress(stream)));
+
+  Future<void> close(int stream) => Isolate.run(() {
+        final bindings = PortAudioBindings();
+        bindings.closeStream(Pointer.fromAddress(stream));
+        bindings.terminate();
+      });
+}
+
+/// 查找配置的设备在 libpulse 里的名称，同样会等服务端
+String? _resolvePulseName(String deviceName) =>
+    AudioDeviceService.instance.getDevicePulseName(deviceName);
+
+/// 音频采集服务
+///
+/// 优先使用 libpulse-simple 进行音频采集（与系统设置一致），
+/// 回退到 PortAudio。
+/// 采样参数: 16kHz, 单声道, Float32
+///
+/// 原生调用可能一直不返回，也不能中断。这里保证：同一时刻只有一个调用，
+/// 它返回之前不释放也不再使用它的流和缓冲区。等多久由调用方决定，
+/// 不想等了就调用 [stop] 或 [dispose]，迟到的设备会自己关掉。
+class AudioCapture {
+  AudioCapture({
+    PulseAudioCapture? Function()? createPulse,
+    PortAudioNative portAudio = const PortAudioNative(),
+    this.warmupLimit = const Duration(seconds: 10),
+  })  : _createPulse = createPulse ?? _defaultPulse,
+        _portAudio = portAudio;
+
+  static PulseAudioCapture? _defaultPulse() =>
+      PulseAudioCapture.isAvailable() ? PulseAudioCapture() : null;
+
+  final PulseAudioCapture? Function() _createPulse;
+  final PortAudioNative _portAudio;
+
+  /// 应用启动时最多等预热多久；到时预热继续在后台进行
+  final Duration warmupLimit;
+
+  final _calls = NativeCallQueue();
+
+  /// PortAudio 流的地址，0 表示没有打开
+  int _stream = 0;
+  Pointer<Float>? _buffer;
+
+  /// 启动时已经读到 [_buffer] 开头的样本数，属于第一次读取
+  int _prefilled = 0;
+  bool _isCapturing = false;
+  bool _isWarmedUp = false; // 是否已预热
+  Future<AudioCaptureError>? _warming;
+  String? _deviceName;
+  AudioCaptureError _lastReadError = AudioCaptureError.none; // M2 修复: 记录最近的读取错误
+  String? _lastErrorDetail; // 详细错误信息 (用于诊断)
+  bool _lastDeviceFallback = false; // Story 3-9: 记录最近一次设备回退状态
+
+  /// 每次开始、停止和释放都加一，用来发现启动期间已经不需要了
+  int _generation = 0;
+
+  /// 每次释放加一，用来发现打开期间已经释放
+  int _disposals = 0;
+
+  // PulseAudio 支持，为 null 时使用 PortAudio
+  PulseAudioCapture? _pulseCapture;
+
   /// 预热音频设备
   ///
   /// 在应用启动时调用，提前初始化音频采集。
@@ -205,44 +356,53 @@ class AudioCapture {
   /// 返回值:
   /// - [AudioCaptureError.none] 预热成功
   /// - 其他错误码表示预热失败（但不影响后续使用）
-  Future<AudioCaptureError> warmup({String? deviceName}) async {
-    if (_isWarmedUp) {
-      return AudioCaptureError.none;
-    }
+  Future<AudioCaptureError> warmup({String? deviceName}) {
+    if (_isWarmedUp) return Future.value(AudioCaptureError.none);
+    final warming = _warming ??=
+        _warmUp(deviceName).whenComplete(() => _warming = null);
+    return warming.timeout(warmupLimit, onTimeout: () {
+      _lastErrorDetail = '音频服务 ${warmupLimit.inSeconds} 秒没有反应';
+      return AudioCaptureError.streamOpenFailed;
+    });
+  }
 
+  Future<AudioCaptureError> _warmUp(String? deviceName) async {
+    final disposals = _disposals;
+    _deviceName = deviceName;
     // ignore: avoid_print
     print('[AudioCapture] 开始预热音频设备...');
     // ignore: avoid_print
     print('[AudioCapture] 📋 配置的设备: ${deviceName ?? "default"}');
 
-    // 将配置名称（可能是 description）转换为 libpulse name
-    final pulseName = deviceName != null && deviceName != 'default'
-        ? AudioDeviceService.instance.getDevicePulseName(deviceName)
-        : null;
-
-    if (pulseName != null) {
-      // ignore: avoid_print
-      print('[AudioCapture] 📋 解析为 libpulse name: $pulseName');
-    }
-
     // 1. 优先尝试 PulseAudioCapture（与系统设置一致）
-    if (PulseAudioCapture.isAvailable()) {
+    final pulse = _createPulse();
+    if (pulse != null) {
+      // 将配置名称（可能是 description）转换为 libpulse name
+      final pulseName = deviceName != null && deviceName != 'default'
+          ? await Isolate.run(() => _resolvePulseName(deviceName))
+              .catchError((Object _) => null)
+          : null;
+      if (pulseName != null) {
+        // ignore: avoid_print
+        print('[AudioCapture] 📋 解析为 libpulse name: $pulseName');
+      }
       // ignore: avoid_print
       print('[AudioCapture] 🔍 尝试使用 libpulse-simple...');
-      _pulseCapture = PulseAudioCapture();
-      final pulseResult = await _pulseCapture!.initialize(deviceName: pulseName);
+      final pulseResult = await pulse.initialize(deviceName: pulseName);
+      if (disposals != _disposals) {
+        pulse.dispose();
+        return AudioCaptureError.initializationFailed;
+      }
       if (pulseResult == PulseAudioError.none) {
-        _usePulse = true;
+        _pulseCapture = pulse;
         _isWarmedUp = true;
-        _buffer = _pulseCapture!.buffer;
         // ignore: avoid_print
         print('[AudioCapture] ✅ 使用 libpulse-simple 预热成功');
         return AudioCaptureError.none;
       }
       // ignore: avoid_print
-      print('[AudioCapture] ⚠️ libpulse-simple 初始化失败: ${_pulseCapture!.lastError}');
-      _pulseCapture!.dispose();
-      _pulseCapture = null;
+      print('[AudioCapture] ⚠️ libpulse-simple 初始化失败: ${pulse.lastError}');
+      pulse.dispose();
     } else {
       // ignore: avoid_print
       print('[AudioCapture] ⚠️ libpulse-simple 不可用');
@@ -251,95 +411,49 @@ class AudioCapture {
     // 2. 回退到 PortAudio
     // ignore: avoid_print
     print('[AudioCapture] 📋 回退到 PortAudio...');
-    return _warmupPortAudio(deviceName: deviceName);
+    final error = await _openPortAudio(deviceName, warmup: true);
+    if (error == AudioCaptureError.none) {
+      _isWarmedUp = true;
+      // ignore: avoid_print
+      print('[AudioCapture] ✅ 使用 PortAudio 预热成功');
+    }
+    return error;
   }
 
-  /// 使用 PortAudio 预热（回退方案）
-  Future<AudioCaptureError> _warmupPortAudio({String? deviceName}) async {
-    // 初始化 PortAudio
-    final initResult = _bindings.initialize();
-    if (initResult != paNoError) {
-      // ignore: avoid_print
-      print('[AudioCapture] ⚠️ PortAudio 初始化失败: $initResult');
+  Future<AudioCaptureError> _openPortAudio(String? deviceName,
+      {required bool warmup}) async {
+    final disposals = _disposals;
+    await _calls.idle();
+    try {
+      return await _calls.run(() async {
+        final opened = await _portAudio.open(deviceName, warmup: warmup);
+        _lastDeviceFallback = opened.fallback; // 记录回退状态 (AC18)
+        if (opened.detail != null) _lastErrorDetail = opened.detail;
+        if (opened.stream == 0) return opened.error;
+        if (disposals != _disposals) {
+          await _portAudio.close(opened.stream);
+          return AudioCaptureError.initializationFailed;
+        }
+        _stream = opened.stream;
+        _buffer = calloc<Float>(AudioConfig.framesPerBuffer);
+        return AudioCaptureError.none;
+      });
+    } catch (e) {
+      _lastErrorDetail = '$e';
       return AudioCaptureError.initializationFailed;
     }
-    _isInitialized = true;
+  }
 
-    // 解析设备索引
-    final (deviceIndex, fallback) = _resolveDeviceIndex(deviceName);
-    _lastDeviceFallback = fallback;
-    if (deviceIndex == paNoDevice) {
+  /// 正在进行的调用返回之后，关闭流并释放它用到的内存
+  Future<void> _closePortAudio(int stream, Pointer<Float>? buffer) async {
+    await _calls.idle();
+    try {
+      await _calls.run(() => _portAudio.close(stream));
+    } catch (e) {
       // ignore: avoid_print
-      print('[AudioCapture] ⚠️ 无可用输入设备');
-      _isWarmedUp = true;
-      return AudioCaptureError.noInputDevice;
+      print('[AudioCapture] ⚠️ 关闭 PortAudio 失败: ${e.runtimeType}');
     }
-    if (fallback) {
-      // ignore: avoid_print
-      print('[AudioCapture] ⚠️ 配置的设备不可用，已回退到默认设备');
-    }
-
-    // 获取设备信息
-    final deviceInfo = _bindings.getDeviceInfo(deviceIndex);
-    if (deviceInfo == nullptr) {
-      _isWarmedUp = true;
-      return AudioCaptureError.deviceUnavailable;
-    }
-
-    // 分配缓冲区
-    _buffer = calloc<Float>(AudioConfig.framesPerBuffer);
-
-    // 配置输入参数
-    _inputParams = calloc<PaStreamParameters>();
-    _inputParams!.ref.device = deviceIndex;
-    _inputParams!.ref.channelCount = AudioConfig.channels;
-    _inputParams!.ref.sampleFormat = paFloat32;
-    _inputParams!.ref.suggestedLatency = deviceInfo.ref.defaultLowInputLatency;
-    _inputParams!.ref.hostApiSpecificStreamInfo = nullptr;
-
-    // 打开音频流
-    _streamPtr = calloc<Pointer<Void>>();
-    final openResult = _bindings.openStream(
-      _streamPtr!,
-      _inputParams!,
-      nullptr,
-      AudioConfig.sampleRate.toDouble(),
-      AudioConfig.framesPerBuffer,
-      paClipOff,
-      nullptr,
-      nullptr,
-    );
-
-    if (openResult != paNoError) {
-      final errorText = _bindings.errorText(openResult);
-      final devName = deviceInfo.ref.name.toDartString();
-      _lastErrorDetail = 'PortAudio 错误: $openResult ($errorText), 设备: "$devName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}';
-      // ignore: avoid_print
-      print('[AudioCapture] ⚠️ 打开音频流失败: $openResult ($errorText)');
-      // ignore: avoid_print
-      print('[AudioCapture] 📋 设备信息: "$devName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}');
-      // ignore: avoid_print
-      print('[AudioCapture] 💡 可能原因: 1) PulseAudio/PipeWire 未运行 2) 设备被占用 3) 权限不足');
-      _isWarmedUp = true;
-      return AudioCaptureError.streamOpenFailed;
-    }
-
-    _stream = _streamPtr!.value;
-
-    // 启动音频流，读取一帧数据让硬件准备好
-    final startResult = _bindings.startStream(_stream!);
-    if (startResult == paNoError) {
-      _bindings.readStream(_stream!, _buffer!, AudioConfig.framesPerBuffer);
-      _bindings.stopStream(_stream!);
-    }
-
-    _isWarmedUp = true;
-    _isCapturing = false;
-    _usePulse = false;
-
-    // ignore: avoid_print
-    print('[AudioCapture] ✅ 使用 PortAudio 预热成功');
-    return AudioCaptureError.none;
+    if (buffer != null) calloc.free(buffer);
   }
 
   /// Story 3-7: 检查音频设备状态 (不初始化流，仅检测)
@@ -433,7 +547,10 @@ class AudioCapture {
 
   /// 启动音频采集
   ///
-  /// Story 3-9: [deviceName] 可选设备名称，"default" 或空使用系统默认
+  /// Story 3-9: [deviceName] 可选设备名称，默认使用预热时的设备
+  ///
+  /// 预热或上一次的读取还没返回时一直等，上限由调用方决定。期间调用 [stop] 或
+  /// [dispose] 会让它失败，并关掉迟到的设备。
   ///
   /// 返回值:
   /// - [AudioCaptureError.none] 成功
@@ -445,364 +562,166 @@ class AudioCapture {
     if (_isCapturing) {
       return AudioCaptureError.none;
     }
+    final generation = ++_generation;
+    bool abandoned() => generation != _generation;
 
-    // 如果使用 PulseAudio
-    if (_usePulse && _pulseCapture != null) {
-      final result = await _pulseCapture!.start();
-      if (result == PulseAudioError.none) {
-        _isCapturing = true;
-        return AudioCaptureError.none;
-      }
-      return AudioCaptureError.streamStartFailed;
-    }
+    await _warming;
+    if (abandoned()) return AudioCaptureError.streamStartFailed;
 
-    // 如果已经预热，直接启动流 (PortAudio)
-    if (_isWarmedUp && _stream != null) {
-      final startResult = _bindings.startStream(_stream!);
-      if (startResult != paNoError) {
+    final pulse = _pulseCapture;
+    if (pulse != null) {
+      final result = await pulse.start();
+      if (result != PulseAudioError.none || abandoned()) {
         return AudioCaptureError.streamStartFailed;
       }
       _isCapturing = true;
-
-      // 冷启动优化: 预读取首帧到预缓冲区
-      await _prefillBuffer();
-
       return AudioCaptureError.none;
     }
 
-    // 未预热，执行完整初始化流程
-    // 1. 初始化 PortAudio
-    if (!_isInitialized) {
-      final initResult = _bindings.initialize();
-      if (initResult != paNoError) {
-        return AudioCaptureError.initializationFailed;
+    await _calls.idle();
+    if (abandoned()) return AudioCaptureError.streamStartFailed;
+    if (_stream == 0) {
+      final error =
+          await _openPortAudio(deviceName ?? _deviceName, warmup: false);
+      if (error != AudioCaptureError.none) return error;
+      if (abandoned()) return AudioCaptureError.streamStartFailed;
+    }
+
+    final stream = _stream;
+    final buffer = _buffer!;
+    final startResult = await _calls.run(() async {
+      final result = await _portAudio.start(stream);
+      // 先读 20ms：声音一批一批到，这样之后每次读取都在一批到达之后，
+      // 停止时不用先等正在进行的读取
+      if (result == paNoError && !abandoned()) {
+        final prefill = await _portAudio.read(
+            stream, buffer.address, AudioConfig.firstFrameBuffer);
+        _prefilled = prefill == paNoError || prefill == paInputOverflowed
+            ? AudioConfig.firstFrameBuffer
+            : 0;
       }
-      _isInitialized = true;
-    }
-
-    // 2. Story 3-9: 解析设备索引 (AC2, AC3)
-    final (deviceIndex, fallback) = _resolveDeviceIndex(deviceName);
-    _lastDeviceFallback = fallback; // 记录回退状态 (AC18)
-    if (deviceIndex == paNoDevice) {
-      _bindings.terminate();
-      _isInitialized = false;
-      return AudioCaptureError.noInputDevice;
-    }
-    if (fallback) {
-      // ignore: avoid_print
-      print('[AudioCapture] ⚠️ 配置的设备不可用，已回退到默认设备');
-    }
-
-    // 3. 获取设备信息以获取默认延迟
-    final deviceInfo = _bindings.getDeviceInfo(deviceIndex);
-    if (deviceInfo == nullptr) {
-      _bindings.terminate();
-      _isInitialized = false;
-      return AudioCaptureError.deviceUnavailable;
-    }
-
-    // 4. 分配缓冲区
-    _buffer = calloc<Float>(AudioConfig.framesPerBuffer);
-
-    // 5. 配置输入参数
-    _inputParams = calloc<PaStreamParameters>();
-    _inputParams!.ref.device = deviceIndex;
-    _inputParams!.ref.channelCount = AudioConfig.channels;
-    _inputParams!.ref.sampleFormat = paFloat32;
-    _inputParams!.ref.suggestedLatency = deviceInfo.ref.defaultLowInputLatency;
-    _inputParams!.ref.hostApiSpecificStreamInfo = nullptr;
-
-    // 6. 打开音频流
-    _streamPtr = calloc<Pointer<Void>>();
-    final openResult = _bindings.openStream(
-      _streamPtr!,
-      _inputParams!,
-      nullptr, // 无输出
-      AudioConfig.sampleRate.toDouble(),
-      AudioConfig.framesPerBuffer,
-      paClipOff,
-      nullptr, // 无回调，使用阻塞模式
-      nullptr, // 无用户数据
-    );
-
-    if (openResult != paNoError) {
-      final errorText = _bindings.errorText(openResult);
-      final deviceName = deviceInfo.ref.name.toDartString();
-      _lastErrorDetail = 'PortAudio 错误: $openResult ($errorText), 设备: "$deviceName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}';
-      // ignore: avoid_print
-      print('[AudioCapture] ⚠️ 打开音频流失败: $openResult ($errorText)');
-      // ignore: avoid_print
-      print('[AudioCapture] 📋 设备信息: "$deviceName", maxInputChannels=${deviceInfo.ref.maxInputChannels}, defaultSampleRate=${deviceInfo.ref.defaultSampleRate}');
-      // ignore: avoid_print
-      print('[AudioCapture] 💡 可能原因: 1) PulseAudio/PipeWire 未运行 2) 设备被占用 3) 权限不足');
-      _bindings.terminate(); // C1 修复: 必须调用 terminate 释放 PortAudio
-      _isInitialized = false;
-      _cleanup();
-      return AudioCaptureError.streamOpenFailed;
-    }
-
-    _stream = _streamPtr!.value;
-
-    // 7. 启动音频流
-    final startResult = _bindings.startStream(_stream!);
+      if (result == paNoError && abandoned()) await _portAudio.stop(stream);
+      return result;
+    });
+    if (abandoned()) return AudioCaptureError.streamStartFailed;
     if (startResult != paNoError) {
-      _bindings.closeStream(_stream!);
-      _bindings.terminate(); // C1 修复: 必须调用 terminate 释放 PortAudio
-      _isInitialized = false;
-      _cleanup();
+      // 关掉，下一次重新打开
+      _stream = 0;
+      _buffer = null;
+      await _closePortAudio(stream, buffer);
       return AudioCaptureError.streamStartFailed;
     }
-
     _isCapturing = true;
-
-    // 冷启动优化: 预读取首帧到预缓冲区
-    await _prefillBuffer();
-
     return AudioCaptureError.none;
   }
 
-  /// 冷启动优化: 预填充音频缓冲区
+  /// 异步读取音频数据，阻塞发生在后台 isolate
   ///
-  /// 在 start() 后立即读取一小帧数据到预缓冲区，
-  /// 让第一次 read() 能够快速返回数据，避免丢失首帧语音。
-  Future<void> _prefillBuffer() async {
-    // 分配预缓冲区
-    _prebuffer ??= calloc<Float>(AudioConfig.firstFrameBuffer);
-
-    // 读取一小帧数据 (20ms)
-    final result = _bindings.readStream(
-      _stream!,
-      _prebuffer!,
-      AudioConfig.firstFrameBuffer,
-    );
-
-    if (result == paNoError || result == paInputOverflowed) {
-      _prebufferSamples = AudioConfig.firstFrameBuffer;
-      _hasPrebuffer = true;
-      // ignore: avoid_print
-      print('[AudioCapture] ✅ 首帧预缓冲完成 (${AudioConfig.firstFrameBuffer} samples)');
-    } else {
-      _hasPrebuffer = false;
-      _prebufferSamples = 0;
-    }
-  }
-
-  /// 读取音频数据
-  ///
-  /// [buffer] 目标缓冲区
+  /// [buffer] 目标缓冲区，返回之前不能释放或另作他用
   /// [samples] 要读取的样本数
   ///
   /// 返回值:
   /// - > 0: 实际读取的样本数
   /// - -1: 读取失败 (检查 [lastReadError] 获取详细错误类型)
-  /// 异步读取音频数据
-  ///
-  /// PulseAudio 路径把阻塞的 pa_simple_read 移到后台 isolate，主事件循环
-  /// 保持自由（部分识别结果可实时渲染）；PortAudio 路径的读取由回调线程
-  /// 填充的环形缓冲支撑、近乎即时，直接走同步 read。
   Future<int> readAsync(Pointer<Float> buffer, int samples) async {
-    if (_usePulse && _pulseCapture != null) {
-      if (!_isCapturing) {
-        _lastReadError = AudioCaptureError.readFailed;
-        return -1;
-      }
-      final result = await _pulseCapture!.readAsync(buffer, samples);
-      if (result < 0) {
-        _lastReadError = AudioCaptureError.readFailed;
-        return -1;
-      }
-      _lastReadError = AudioCaptureError.none;
-      return result;
-    }
-    return read(buffer, samples);
-  }
-
-  int read(Pointer<Float> buffer, int samples) {
-    // 如果使用 PulseAudio
-    if (_usePulse && _pulseCapture != null) {
-      if (!_isCapturing) {
-        _lastReadError = AudioCaptureError.readFailed;
-        return -1;
-      }
-      final result = _pulseCapture!.read(buffer, samples);
-      if (result < 0) {
-        _lastReadError = AudioCaptureError.readFailed;
-        return -1;
-      }
-      _lastReadError = AudioCaptureError.none;
-      return result;
-    }
-
-    // PortAudio 路径
-    if (!_isCapturing || _stream == null) {
+    final pulse = _pulseCapture;
+    if (!_isCapturing || (pulse == null && _calls.isBusy)) {
       _lastReadError = AudioCaptureError.readFailed;
       return -1;
     }
-
-    // 冷启动优化: 如果有预缓冲数据，先复制到目标缓冲区
-    if (_hasPrebuffer && _prebufferSamples > 0 && _prebuffer != null) {
-      // 复制预缓冲数据到目标缓冲区开头
-      for (int i = 0; i < _prebufferSamples && i < samples; i++) {
-        buffer[i] = _prebuffer![i];
-      }
-
-      final prebufferUsed = _prebufferSamples;
-      _hasPrebuffer = false;
-      _prebufferSamples = 0;
-
-      // 如果预缓冲数据不够，从流中读取剩余数据
-      if (prebufferUsed < samples) {
-        final remainingSamples = samples - prebufferUsed;
-        final offsetBuffer = buffer + prebufferUsed;
-        final result = _bindings.readStream(_stream!, offsetBuffer, remainingSamples);
-
-        if (result != paNoError && result != paInputOverflowed) {
-          if (result == paDeviceUnavailable) {
-            _lastReadError = AudioCaptureError.deviceUnavailable;
-            return -1;
-          }
-          _lastReadError = AudioCaptureError.readFailed;
-          return -1;
-        }
-      }
-
-      _lastReadError = AudioCaptureError.none;
-      return samples;
+    if (pulse != null) {
+      final result = await pulse.readAsync(buffer, samples);
+      _lastReadError =
+          result < 0 ? AudioCaptureError.readFailed : AudioCaptureError.none;
+      return result;
     }
 
-    // 正常读取流程
-    final result = _bindings.readStream(_stream!, buffer, samples);
-
-    // paInputOverflowed 时继续读取 (不视为错误)
-    if (result == paInputOverflowed) {
-      _lastReadError = AudioCaptureError.none;
-      return samples; // 数据仍然有效
+    final stream = _stream;
+    final head = _prefilled < samples ? _prefilled : samples;
+    _prefilled = 0;
+    if (head > 0 && buffer != _buffer) {
+      buffer.asTypedList(head).setAll(0, _buffer!.asTypedList(head));
     }
-
-    // M2 修复: 检测设备不可用错误
-    if (result == paDeviceUnavailable) {
-      _lastReadError = AudioCaptureError.deviceUnavailable;
-      return -1;
-    }
-
-    if (result != paNoError) {
-      _lastReadError = AudioCaptureError.readFailed;
-      return -1;
-    }
-
-    _lastReadError = AudioCaptureError.none;
-    return samples;
+    final result = head == samples
+        ? paNoError
+        : await _calls.run(() =>
+            _portAudio.read(stream, (buffer + head).address, samples - head));
+    _lastReadError = switch (result) {
+      // paInputOverflowed 时数据仍然有效 (不视为错误)
+      paNoError || paInputOverflowed => AudioCaptureError.none,
+      // M2 修复: 检测设备不可用错误
+      paDeviceUnavailable => AudioCaptureError.deviceUnavailable,
+      _ => AudioCaptureError.readFailed,
+    };
+    return _lastReadError == AudioCaptureError.none ? samples : -1;
   }
 
   /// 停止前获取一次待读音频快照。须在采集循环退出后调用。
   /// PulseAudio 包含设备/服务端链路延迟，PortAudio 返回可读帧数。
   Future<int?> pendingFrames() async {
     if (!_isCapturing) return null;
-    if (_usePulse && _pulseCapture != null) {
-      return _pulseCapture!.pendingFrames();
-    }
-    if (_stream == null) return null;
-    final frames = _bindings.getStreamReadAvailable(_stream!);
+    final pulse = _pulseCapture;
+    if (pulse != null) return pulse.pendingFrames();
+    if (_calls.isBusy) return null;
+    final stream = _stream;
+    final frames = await _calls.run(() => _portAudio.readAvailable(stream));
     return frames < 0 ? null : frames;
   }
 
-  /// 停止音频采集
+  /// 停止音频采集；正在进行的调用返回之后才真正停下设备
   Future<void> stop() async {
-    if (!_isCapturing) {
-      return;
-    }
-
-    // 如果使用 PulseAudio
-    if (_usePulse && _pulseCapture != null) {
-      _pulseCapture!.stop();
-      _isCapturing = false;
-      return;
-    }
-
-    // PortAudio 路径
-    if (_stream == null) {
-      return;
-    }
-
-    _bindings.stopStream(_stream!);
+    _generation++;
+    final capturing = _isCapturing;
     _isCapturing = false;
-
-    // 重置预缓冲状态
-    _hasPrebuffer = false;
-    _prebufferSamples = 0;
-  }
-
-  /// 释放所有资源
-  void dispose() {
-    // 如果使用 PulseAudio
-    if (_usePulse && _pulseCapture != null) {
-      _pulseCapture!.dispose();
-      _pulseCapture = null;
-      _usePulse = false;
-      _isCapturing = false;
-      _isWarmedUp = false;
-      _buffer = null;
+    final pulse = _pulseCapture;
+    if (pulse != null) {
+      // 启动途中也要告诉它：迟到的流没有人要了
+      pulse.stop();
       return;
     }
-
-    // PortAudio 路径
-    if (_isCapturing) {
-      _bindings.stopStream(_stream!);
-      _isCapturing = false;
-    }
-
-    if (_stream != null) {
-      _bindings.closeStream(_stream!);
-      _stream = null;
-    }
-
-    if (_isInitialized) {
-      _bindings.terminate();
-      _isInitialized = false;
-    }
-
-    _cleanup();
+    if (capturing) await _stopPortAudio(_stream);
   }
 
-  /// 清理分配的内存
-  void _cleanup() {
-    if (_buffer != null) {
-      calloc.free(_buffer!);
-      _buffer = null;
-    }
-    if (_prebuffer != null) {
-      calloc.free(_prebuffer!);
-      _prebuffer = null;
-    }
-    if (_inputParams != null) {
-      calloc.free(_inputParams!);
-      _inputParams = null;
-    }
-    if (_streamPtr != null) {
-      calloc.free(_streamPtr!);
-      _streamPtr = null;
-    }
-    _hasPrebuffer = false;
-    _prebufferSamples = 0;
+  Future<void> _stopPortAudio(int stream) async {
+    await _calls.idle();
+    // 等待期间已经释放
+    if (stream != _stream) return;
+    await _calls.run(() => _portAudio.stop(stream));
+  }
+
+  /// 释放所有资源；正在进行的调用返回之后才释放它用到的流和内存
+  FutureOr<void> dispose() {
+    _generation++;
+    _disposals++;
+    _isCapturing = false;
+    _isWarmedUp = false;
+    _pulseCapture?.dispose();
+    _pulseCapture = null;
+    final stream = _stream;
+    final buffer = _buffer;
+    _stream = 0;
+    _buffer = null;
+    if (stream != 0) return _closePortAudio(stream, buffer);
   }
 
   /// Story 2.3 使用此 getter 获取缓冲区指针 (零拷贝接口)
   /// 要求：缓冲区大小 >= 1600 samples (100ms @ 16kHz)
   Pointer<Float> get buffer {
-    if (_buffer == null) {
+    final buffer = _pulseCapture?.buffer ?? _buffer;
+    if (buffer == null) {
       throw StateError('AudioCapture 未初始化，请先调用 start()');
     }
-    return _buffer!;
+    return buffer;
   }
 
   /// 是否正在采集
   bool get isCapturing => _isCapturing;
 
-  /// 是否已初始化
-  bool get isInitialized => _isInitialized;
+  /// PortAudio 流是否已打开
+  bool get isInitialized => _stream != 0;
 
-  /// 最近一次 read() 调用的错误类型 (M2 修复)
-  /// 当 read() 返回 -1 时，检查此属性获取详细错误信息
+  /// 最近一次 readAsync() 调用的错误类型 (M2 修复)
+  /// 当 readAsync() 返回 -1 时，检查此属性获取详细错误信息
   AudioCaptureError get lastReadError => _lastReadError;
 
   /// 详细错误信息 (用于诊断)

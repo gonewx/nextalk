@@ -33,7 +33,7 @@ class MockAudioCapture extends AudioCapture {
   }
 
   @override
-  int read(Pointer<Float> buffer, int samples) {
+  Future<int> readAsync(Pointer<Float> buffer, int samples) async {
     if (_readError != AudioCaptureError.none) {
       return -1;
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:isolate';
 import 'package:ffi/ffi.dart';
@@ -12,6 +13,50 @@ class PulseAudioConfig {
   /// 录音流 fragsize (字节)：与单次 read() 的量同源 (100ms Float32)，
   /// 保证服务端投递粒度与采集循环节拍对齐
   static final int fragsizeBytes = framesPerBuffer * sizeOf<Float>();
+}
+
+/// 在后台 isolate 中打开录音流
+///
+/// 服务端没有反应时 pa_simple_new 的每一步要等 30 秒才失败。它用到的内存都在这里
+/// 分配和释放，主 isolate 不等它也不会留下悬空指针。
+({int stream, String? error}) _blockingOpen(String? deviceName) {
+  final bindings = LibPulseSimpleBindings();
+  return using((arena) {
+    final error = arena<Int32>();
+    final sampleSpec = arena<PaSampleSpec>();
+    sampleSpec.ref.format = PA_SAMPLE_FLOAT32NE;
+    sampleSpec.ref.rate = PulseAudioConfig.sampleRate;
+    sampleSpec.ref.channels = PulseAudioConfig.channels;
+
+    // 配置缓冲属性: 显式设置 fragsize 降低单次投递延迟 (100ms)，
+    // 否则服务端默认碎片可达秒级，pa_simple_read 会成批迟到
+    final bufferAttr = arena<PaBufferAttr>();
+    bufferAttr.ref.maxlength = 0xFFFFFFFF; // -1: 服务端默认
+    bufferAttr.ref.tlength = 0xFFFFFFFF; // 以下三项为 playback 字段，录音流忽略
+    bufferAttr.ref.prebuf = 0xFFFFFFFF;
+    bufferAttr.ref.minreq = 0xFFFFFFFF;
+    bufferAttr.ref.fragsize = PulseAudioConfig.fragsizeBytes; // 6400
+
+    final stream = bindings.simpleNew(
+      nullptr, // 默认服务器
+      'Nextalk'.toNativeUtf8(allocator: arena),
+      PA_STREAM_RECORD,
+      deviceName != null && deviceName != 'default'
+          ? deviceName.toNativeUtf8(allocator: arena)
+          : nullptr,
+      'Voice Input'.toNativeUtf8(allocator: arena),
+      sampleSpec,
+      nullptr, // 默认 channel map
+      bufferAttr, // 缓冲属性 (fragsize=100ms)
+      error,
+    );
+    if (stream != nullptr) return (stream: stream.address, error: null);
+    final message = bindings.strerror(error.value).toDartString();
+    return (
+      stream: 0,
+      error: 'pa_simple_new 失败: $message (code=${error.value})'
+    );
+  });
 }
 
 /// 在后台 isolate 中执行阻塞的 pa_simple_read
@@ -54,6 +99,62 @@ int _blockingLatency(int streamAddr) {
   }
 }
 
+/// 打开、读取和查询延迟都会阻塞到服务端有反应，在后台 isolate 里执行；测试可以替换
+class PulseNative {
+  const PulseNative();
+
+  Future<({int stream, String? error})> open(String? deviceName) =>
+      Isolate.run(() => _blockingOpen(deviceName));
+
+  Future<int> read(int stream, int buffer, int bytes) {
+    final args = (stream, buffer, bytes);
+    return Isolate.run(() => _blockingRead(args));
+  }
+
+  Future<int> latency(int stream) =>
+      Isolate.run(() => _blockingLatency(stream));
+
+  /// 只停掉客户端自己的线程并断开，不等服务端，可以在主 isolate 调用。
+  /// 绝不能和同一个流上的其他调用同时进行
+  void free(int stream) =>
+      LibPulseSimpleBindings().simpleFree(Pointer<PaSimple>.fromAddress(stream));
+}
+
+/// 一次只进行一个原生调用；释放排在它后面，它一直不返回就一直不释放
+class NativeCallQueue {
+  Future<void>? _pending;
+
+  bool get isBusy => _pending != null;
+
+  Future<void> idle() async {
+    while (_pending != null) {
+      await _pending;
+    }
+  }
+
+  /// 必须空闲才能调用。处理结果也放在 [call] 里，排在后面的人看到的才是处理完的状态
+  Future<T> run<T>(Future<T> Function() call) async {
+    assert(!isBusy);
+    final done = Completer<void>();
+    _pending = done.future;
+    try {
+      return await call();
+    } finally {
+      _pending = null;
+      done.complete();
+    }
+  }
+
+  /// 空闲时马上执行
+  void afterPending(void Function() release) {
+    if (isBusy) {
+      unawaited(idle().then((_) => release()));
+    } else {
+      release();
+    }
+  }
+}
+
 /// PulseAudio 录音错误类型
 enum PulseAudioError {
   none,
@@ -70,12 +171,15 @@ enum PulseAudioError {
 /// - 自动处理采样率转换
 /// - 与 PipeWire/PulseAudio 完美集成
 class PulseAudioCapture {
-  LibPulseSimpleBindings? _bindings;
-  Pointer<PaSimple>? _stream;
+  PulseAudioCapture({PulseNative native = const PulseNative()})
+      : _native = native;
+
+  final PulseNative _native;
+  final _calls = NativeCallQueue();
+
+  /// 录音流的地址，0 表示没有
+  int _stream = 0;
   Pointer<Float>? _buffer;
-  Pointer<Int32>? _errorPtr;
-  Pointer<PaSampleSpec>? _sampleSpec;
-  Pointer<PaBufferAttr>? _bufferAttr;
 
   bool _isInitialized = false;
   bool _isCapturing = false;
@@ -84,8 +188,8 @@ class PulseAudioCapture {
   /// initialize 时解析的设备名，start() 重建流时复用
   String? _deviceName;
 
-  /// 在飞的后台读取（dispose 时须等它完成才能释放 stream）
-  Future<int>? _pendingRead;
+  /// 每次开始、停止和释放都加一；打开期间变了，说明打开的流已经没有人要
+  int _generation = 0;
 
   /// 检查 libpulse-simple 是否可用
   static bool isAvailable() {
@@ -106,100 +210,58 @@ class PulseAudioCapture {
       return PulseAudioError.none;
     }
 
-    // ignore: avoid_print
-    print('[PulseAudioCapture] 📋 初始化 libpulse-simple...');
-
-    try {
-      _bindings = LibPulseSimpleBindings();
-    } catch (e) {
-      _lastError = '无法加载 libpulse-simple: $e';
-      // ignore: avoid_print
-      print('[PulseAudioCapture] ❌ $_lastError');
-      return PulseAudioError.libraryNotFound;
-    }
-
-    // 分配内存
-    _buffer = calloc<Float>(PulseAudioConfig.framesPerBuffer);
-    _errorPtr = calloc<Int32>();
-    _sampleSpec = calloc<PaSampleSpec>();
-
-    // 配置采样格式
-    _sampleSpec!.ref.format = PA_SAMPLE_FLOAT32NE;
-    _sampleSpec!.ref.rate = PulseAudioConfig.sampleRate;
-    _sampleSpec!.ref.channels = PulseAudioConfig.channels;
-
-    // 配置缓冲属性: 显式设置 fragsize 降低单次投递延迟 (100ms)，
-    // 否则服务端默认碎片可达秒级，pa_simple_read 会成批迟到
-    _bufferAttr = calloc<PaBufferAttr>();
-    _bufferAttr!.ref.maxlength = 0xFFFFFFFF; // -1: 服务端默认
-    _bufferAttr!.ref.tlength = 0xFFFFFFFF; // 以下三项为 playback 字段，录音流忽略
-    _bufferAttr!.ref.prebuf = 0xFFFFFFFF;
-    _bufferAttr!.ref.minreq = 0xFFFFFFFF;
-    _bufferAttr!.ref.fragsize = PulseAudioConfig.fragsizeBytes; // 6400
-
     _deviceName = deviceName;
 
     // ignore: avoid_print
     print('[PulseAudioCapture] 📋 连接设备: ${deviceName ?? "default"}');
 
     // 创建录音流验证设备与服务可达（正式录音时 start() 会重建全新流）
-    final createError = _createStream();
-    if (createError != PulseAudioError.none) {
-      _cleanup();
-      return createError;
-    }
+    final generation = ++_generation;
+    final createError = await _createStream(generation);
+    if (createError != PulseAudioError.none) return createError;
+    if (generation != _generation) return PulseAudioError.connectionFailed;
 
+    _buffer = calloc<Float>(PulseAudioConfig.framesPerBuffer);
     _isInitialized = true;
     // ignore: avoid_print
     print('[PulseAudioCapture] ✓ 初始化成功');
     return PulseAudioError.none;
   }
 
-  /// 创建录音流 (使用 initialize 时保存的设备与缓冲配置)
-  PulseAudioError _createStream() {
-    final appName = 'Nextalk'.toNativeUtf8();
-    final streamName = 'Voice Input'.toNativeUtf8();
-    final devicePtr = (_deviceName != null && _deviceName != 'default')
-        ? _deviceName!.toNativeUtf8()
-        : nullptr;
-
-    _stream = _bindings!.simpleNew(
-      nullptr, // 默认服务器
-      appName,
-      PA_STREAM_RECORD,
-      devicePtr.cast(),
-      streamName,
-      _sampleSpec!,
-      nullptr, // 默认 channel map
-      _bufferAttr!, // 缓冲属性 (fragsize=100ms)
-      _errorPtr!,
-    );
-
-    // 释放临时字符串
-    calloc.free(appName);
-    calloc.free(streamName);
-    if (devicePtr.address != 0) {
-      calloc.free(devicePtr);
+  /// 创建录音流 (使用 initialize 时保存的设备)；期间已停止或释放时马上关掉它
+  Future<PulseAudioError> _createStream(int generation) async {
+    // 还在进行的调用占着旧的流和缓冲区
+    await _calls.idle();
+    if (generation != _generation) return PulseAudioError.connectionFailed;
+    _freeStream();
+    try {
+      return await _calls.run(() async {
+        final opened = await _native.open(_deviceName);
+        if (generation != _generation) {
+          if (opened.stream != 0) _native.free(opened.stream);
+          return PulseAudioError.connectionFailed;
+        }
+        if (opened.stream == 0) {
+          _lastError = opened.error;
+          // ignore: avoid_print
+          print('[PulseAudioCapture] ❌ $_lastError');
+          return PulseAudioError.connectionFailed;
+        }
+        _stream = opened.stream;
+        return PulseAudioError.none;
+      });
+    } catch (e) {
+      _lastError = '无法加载 libpulse-simple: $e';
+      return PulseAudioError.libraryNotFound;
     }
-
-    if (_stream == null || _stream!.address == 0) {
-      _stream = null;
-      final errorCode = _errorPtr!.value;
-      final errorMsg = _bindings!.strerror(errorCode).toDartString();
-      _lastError = 'pa_simple_new 失败: $errorMsg (code=$errorCode)';
-      // ignore: avoid_print
-      print('[PulseAudioCapture] ❌ $_lastError');
-      return PulseAudioError.connectionFailed;
-    }
-    return PulseAudioError.none;
   }
 
-  /// 释放录音流 (保留缓冲区与配置，供下次 _createStream 复用)
+  /// 释放录音流，等正在使用它的调用返回之后。
+  /// 只释放此刻的流：等待期间可能已经打开了新的
   void _freeStream() {
-    if (_stream != null && _stream!.address != 0) {
-      _bindings?.simpleFree(_stream!);
-    }
-    _stream = null;
+    final stream = _stream;
+    _stream = 0;
+    if (stream != 0) _calls.afterPending(() => _native.free(stream));
   }
 
   /// 开始录音
@@ -209,20 +271,18 @@ class PulseAudioCapture {
   /// 实测是 no-op（返回成功但队列原封不动），录音只能按 1x 速率读到
   /// "积压时长之前"的旧数据——这正是"语音迟滞/上一句下次才出现"的根源。
   /// 重建流实测仅 ~10ms，且从机制上杜绝积压。
+  ///
+  /// 上一次的读取还没返回时一直等它，上限由调用方决定；不再需要时调用 [stop]。
   Future<PulseAudioError> start() async {
     if (!_isInitialized) {
       return PulseAudioError.notInitialized;
     }
-    // 等待可能在飞的后台读取，避免释放正在被读的流
-    final pending = _pendingRead;
-    if (pending != null) {
-      await pending.catchError((_) => -1);
-    }
-    _freeStream();
-    final createError = _createStream();
+    final generation = ++_generation;
+    final createError = await _createStream(generation);
     if (createError != PulseAudioError.none) {
       return createError;
     }
+    if (generation != _generation) return PulseAudioError.connectionFailed;
     _isCapturing = true;
     // ignore: avoid_print
     print('[PulseAudioCapture] ▶️ 开始录音 (全新流，无积压)');
@@ -231,66 +291,23 @@ class PulseAudioCapture {
 
   /// 停止录音并释放录音流 (停录期间不保留连接，杜绝积压)
   void stop() {
+    _generation++;
     _isCapturing = false;
-    // 后台读取在飞时不能立刻 free stream，等它返回后再释放
-    final pending = _pendingRead;
-    if (pending != null) {
-      pending.whenComplete(_freeStream);
-    } else {
-      _freeStream();
-    }
+    _freeStream();
     // ignore: avoid_print
     print('[PulseAudioCapture] ⏹️ 停止录音');
-  }
-
-  /// 读取音频数据
-  ///
-  /// 返回实际读取的样本数，失败返回 -1
-  int read(Pointer<Float> buffer, int samples) {
-    if (!_isInitialized || !_isCapturing || _stream == null) {
-      return -1;
-    }
-
-    final bytesToRead = samples * sizeOf<Float>();
-    final result = _bindings!.simpleRead(
-      _stream!,
-      buffer.cast(),
-      bytesToRead,
-      _errorPtr!,
-    );
-
-    if (result < 0) {
-      final errorCode = _errorPtr!.value;
-      final errorMsg = _bindings!.strerror(errorCode).toDartString();
-      _lastError = 'pa_simple_read 失败: $errorMsg';
-      // ignore: avoid_print
-      print('[PulseAudioCapture] ❌ $_lastError');
-      return -1;
-    }
-
-    return samples;
   }
 
   /// 异步读取音频数据（阻塞发生在后台 isolate，主事件循环保持自由）
   ///
   /// 返回实际读取的样本数，失败返回 -1
   Future<int> readAsync(Pointer<Float> buffer, int samples) async {
-    if (!_isInitialized || !_isCapturing || _stream == null) {
+    if (!_isCapturing || _stream == 0 || _calls.isBusy) {
       return -1;
     }
 
-    final args = (_stream!.address, buffer.address, samples * sizeOf<Float>());
-    final pending = Isolate.run(() => _blockingRead(args));
-    _pendingRead = pending;
-    final int errorCode;
-    try {
-      errorCode = await pending;
-    } finally {
-      if (identical(_pendingRead, pending)) {
-        _pendingRead = null;
-      }
-    }
-
+    final errorCode = await _calls.run(() =>
+        _native.read(_stream, buffer.address, samples * sizeOf<Float>()));
     if (errorCode != 0) {
       _lastError = 'pa_simple_read 失败 (code=$errorCode)';
       // ignore: avoid_print
@@ -303,17 +320,10 @@ class PulseAudioCapture {
   /// 录音链路延迟换算为尚未读取的帧数；失败时返回 null。
   /// 调用方必须先结束采集循环，不能与 read 并发调用。
   Future<int?> pendingFrames() async {
-    if (!_isCapturing || _stream == null) return null;
-    final address = _stream!.address;
-    final pending = Isolate.run(() => _blockingLatency(address));
-    _pendingRead = pending;
-    try {
-      final usec = await pending;
-      if (usec < 0) return null;
-      return (usec * PulseAudioConfig.sampleRate + 999999) ~/ 1000000;
-    } finally {
-      if (identical(_pendingRead, pending)) _pendingRead = null;
-    }
+    if (!_isCapturing || _stream == 0 || _calls.isBusy) return null;
+    final usec = await _calls.run(() => _native.latency(_stream));
+    if (usec < 0) return null;
+    return (usec * PulseAudioConfig.sampleRate + 999999) ~/ 1000000;
   }
 
   /// 获取内部缓冲区（零拷贝接口）
@@ -328,39 +338,14 @@ class PulseAudioCapture {
   /// 最后的错误信息
   String? get lastError => _lastError;
 
-  /// 释放资源
+  /// 释放资源；正在进行的调用返回之后才真正释放它用到的内存
   void dispose() {
     // ignore: avoid_print
     print('[PulseAudioCapture] 🗑️ 释放资源');
     stop();
-    // 后台读取在飞时不能立刻 free stream，等它返回后再清理
-    final pending = _pendingRead;
-    if (pending != null) {
-      pending.whenComplete(_cleanup);
-    } else {
-      _cleanup();
-    }
-  }
-
-  void _cleanup() {
-    _freeStream();
-    if (_buffer != null) {
-      calloc.free(_buffer!);
-      _buffer = null;
-    }
-    if (_errorPtr != null) {
-      calloc.free(_errorPtr!);
-      _errorPtr = null;
-    }
-    if (_sampleSpec != null) {
-      calloc.free(_sampleSpec!);
-      _sampleSpec = null;
-    }
-    if (_bufferAttr != null) {
-      calloc.free(_bufferAttr!);
-      _bufferAttr = null;
-    }
+    final buffer = _buffer;
+    _buffer = null;
+    if (buffer != null) _calls.afterPending(() => calloc.free(buffer));
     _isInitialized = false;
-    _isCapturing = false;
   }
 }

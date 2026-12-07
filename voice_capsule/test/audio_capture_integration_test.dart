@@ -19,7 +19,7 @@ void main() {
 
       // 30 次 x 100ms = 3 秒
       for (int i = 0; i < 30; i++) {
-        final read = capture.read(capture.buffer, AudioConfig.framesPerBuffer);
+        final read = await capture.readAsync(capture.buffer, AudioConfig.framesPerBuffer);
         if (read > 0) {
           for (int j = 0; j < read; j++) {
             samples.add(capture.buffer[j]);
@@ -53,7 +53,7 @@ void main() {
       expect(AudioConfig.framesPerBuffer, equals(1600));
 
       // 读取一帧数据
-      final read = capture.read(capture.buffer, AudioConfig.framesPerBuffer);
+      final read = await capture.readAsync(capture.buffer, AudioConfig.framesPerBuffer);
       expect(read, equals(AudioConfig.framesPerBuffer));
 
       // 验证数据在有效范围内 (Float32: -1.0 ~ 1.0)
@@ -103,14 +103,14 @@ void main() {
       }
 
       // M1 修复: 预热读取 - 跳过首次填充缓冲区的时间
-      capture.read(capture.buffer, AudioConfig.framesPerBuffer);
+      await capture.readAsync(capture.buffer, AudioConfig.framesPerBuffer);
       await Future.delayed(const Duration(milliseconds: 50));
 
       // 测量稳态延迟 (缓冲区已填充后的读取时间)
       // 1600 samples @ 16kHz = 100ms 阻塞时间 (物理限制)
       // 额外处理延迟应 < 50ms，即总时间应 < 150ms
       final stopwatch = Stopwatch()..start();
-      final read = capture.read(capture.buffer, AudioConfig.framesPerBuffer);
+      final read = await capture.readAsync(capture.buffer, AudioConfig.framesPerBuffer);
       stopwatch.stop();
 
       print('读取 $read 样本耗时: ${stopwatch.elapsedMilliseconds}ms');
@@ -142,7 +142,7 @@ void main() {
 
       // 验证缓冲区大小足够
       // 读取一帧验证缓冲区可用
-      final read = capture.read(buffer1, AudioConfig.framesPerBuffer);
+      final read = await capture.readAsync(buffer1, AudioConfig.framesPerBuffer);
       expect(read, greaterThan(0));
 
       capture.dispose();

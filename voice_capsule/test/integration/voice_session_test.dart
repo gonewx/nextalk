@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,8 @@ import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/ui/settings/settings_window.dart';
 import 'package:voice_capsule/ui/voice_card.dart';
 import 'package:voice_capsule/ui/voice_orb.dart';
+import '../services/microphone_stall_test.dart'
+    show ListeningEngine, StallingCapture, newSound;
 
 const original = '明天下午三点开会';
 const polished = '明天下午三点，开会。';
@@ -63,6 +66,9 @@ class _Pipeline extends AudioInferencePipeline {
 
   int cancels = 0;
 
+  /// 不为 null 时录音交给真实的流水线，只有麦克风和识别引擎是假的
+  AudioInferencePipeline? real;
+
   /// 每次启动时 Esc 是否已经被捕获
   final armedAtStart = <bool>[];
 
@@ -70,18 +76,29 @@ class _Pipeline extends AudioInferencePipeline {
   final sentAtStart = <int>[];
   late int Function() sentCount;
 
+  void useReal(AudioInferencePipeline pipeline) {
+    real = pipeline;
+    pipeline.resultStream.listen(results.add);
+    pipeline.endpointStream.listen(endpoints.add);
+  }
+
   @override
   bool get isCloud => cloud;
+  @override
+  bool get isRunning => real?.isRunning ?? super.isRunning;
+  @override
+  void abandonStop() => real?.abandonStop();
   @override
   Stream<String> get resultStream => results.stream;
   @override
   Stream<EndpointEvent> get endpointStream => endpoints.stream;
   @override
-  Future<void> get micReady => ready.future;
+  Future<void> get micReady => real?.micReady ?? ready.future;
 
   @override
   Future<PipelineError> start() async {
     starts++;
+    if (real != null) return real!.start();
     overlapped |= starting || running;
     starting = true;
     ready = Completer();
@@ -96,6 +113,7 @@ class _Pipeline extends AudioInferencePipeline {
 
   @override
   Future<String> stop() async {
+    if (real != null) return real!.stop();
     if (!running) return '';
     await stopGate?.future;
     running = false;
@@ -106,6 +124,7 @@ class _Pipeline extends AudioInferencePipeline {
   @override
   Future<void> cancel() async {
     cancels++;
+    if (real != null) return real!.cancel();
     if (stopGate?.isCompleted == false) stopGate!.complete();
     running = false;
   }
@@ -2319,6 +2338,283 @@ void main() {
         await press(tester);
         await run(tester, 12000);
         expectCard(find.text(button));
+      });
+    }
+  });
+
+  group('麦克风没有反应', () {
+    late StallingCapture mic;
+    late ListeningEngine engine;
+
+    /// 用真实的流水线，时限也是真实的
+    void useRealPipeline() {
+      mic = StallingCapture();
+      engine = ListeningEngine()..log = mic.log;
+      final real = AudioInferencePipeline(
+          audioCapture: mic,
+          asrEngine: engine,
+          modelManager: _ReadyModelManager(),
+          vadConfig: const VadConfig(autoStopOnEndpoint: false));
+      pipeline.useReal(real);
+      addTearDown(() => calloc.free(mic.memory));
+    }
+
+    /// 在假时钟里放开所有卡住的调用并停掉录音
+    Future<void> release(WidgetTester tester) async {
+      for (final gate in [mic.openGate, mic.readGate]) {
+        if (gate?.isCompleted == false) gate!.complete();
+      }
+      mic.openGate = mic.readGate = null;
+      unawaited(pipeline.real!.cancel());
+      await run(tester, 500);
+      unawaited(pipeline.real!.dispose());
+      await run(tester, 500);
+      expect(mic.overlapped, isFalse);
+      expect(mic.log.where((l) => l.contains('已释放')), isEmpty);
+    }
+
+    void expectMicrophoneError() {
+      expectCard(find.text('音频设备初始化失败'));
+      expectCard(find.text('刷新检测'));
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expect(controller.state, HotkeyState.idle);
+      expect(tray.currentStatus, TrayStatus.error);
+    }
+
+    for (final (how, begin) in [
+      ('切换键', () => unawaited(controller.toggle())),
+      ('按住说话', () => unawaited(controller.show())),
+    ]) {
+      sessionTest('打开设备一直不返回 ($how)：报错，归还 Esc，设备恢复后能录音', (tester) async {
+        useRealPipeline();
+        mic.openGate = Completer();
+        begin();
+        await run(tester, 5000);
+        expectDot(tester, OrbPhase.preparing);
+        expect(CancelKeyService.instance.isArmed, isTrue);
+        await run(tester, 6000);
+        expectMicrophoneError();
+
+        // 还没恢复：圆点马上出现，很快再报错
+        unawaited(controller.hide());
+        await run(tester, 50);
+        begin();
+        await run(tester, 100);
+        expect(mapped, isTrue);
+        await run(tester, 1500);
+        expectMicrophoneError();
+        expect(mic.starts, 1);
+
+        mic.openGate!.complete();
+        mic.openGate = null;
+        await run(tester, 100);
+        expect(mic.open, isFalse, reason: '迟到的设备要关掉');
+        expect(mic.reads, 0);
+        expectMicrophoneError();
+
+        unawaited(controller.hide());
+        begin();
+        await run(tester, 400);
+        expect(mic.open, isTrue);
+        expect(controller.state, HotkeyState.recording);
+        how == '切换键'
+            ? unawaited(controller.toggle())
+            : unawaited(controller.hide());
+        await run(tester, 800);
+        expect(fcitx.sent, hasLength(1));
+        expect(mic.open, isFalse);
+        expectHidden();
+        await release(tester);
+      });
+    }
+
+    sessionTest('打开设备途中按 Esc 再按键：圆点马上出现，报错时间不叠加', (tester) async {
+      useRealPipeline();
+      mic.openGate = Completer();
+      await press(tester);
+      await run(tester, 3000);
+      unawaited(controller.cancel());
+      await run(tester, 100);
+      expectHidden();
+      await press(tester);
+      expectDot(tester, OrbPhase.preparing);
+      await run(tester, 11000);
+      expectMicrophoneError();
+      await release(tester);
+    });
+
+    sessionTest('读取卡住：Esc 马上有反馈；返回后下一次只有新的声音', (tester) async {
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      final gate = mic.stallReads();
+      await run(tester, 300);
+      unawaited(controller.cancel());
+      await run(tester, 50);
+      expect(mapped, isFalse);
+      await run(tester, 400);
+      mic.sound = newSound;
+      await press(tester);
+      expectDot(tester, OrbPhase.preparing);
+      mic.readGate = null;
+      gate.complete();
+      await run(tester, 500);
+      expect(controller.state, HotkeyState.recording);
+      expect(engine.heard, isNotEmpty);
+      expect(engine.heard, everyElement(newSound));
+      await press(tester);
+      await run(tester, 700);
+      expect(fcitx.sent, hasLength(1));
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住：到时上屏已经识别的文字，只上屏一次', (tester) async {
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      final gate = mic.stallReads();
+      await run(tester, 300);
+      final text = engine.getResult().text;
+      expect(text, isNotEmpty);
+      await press(tester);
+      await run(tester, 2500);
+      expect(fcitx.sent, [text]);
+      expectHidden();
+      gate.complete();
+      await run(tester, 500);
+      expect(fcitx.sent, [text]);
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('停止时读取卡住，再按 Esc：不用等时限就作废', (tester) async {
+      useRealPipeline();
+      await press(tester);
+      await run(tester, 300);
+      mic.stallReads();
+      await run(tester, 300);
+      await press(tester);
+      unawaited(controller.cancel());
+      await run(tester, 300);
+      expect(controller.state, HotkeyState.idle);
+      expect(fcitx.sent, isEmpty);
+      expectHidden();
+      await release(tester);
+    });
+
+    sessionTest('一块声音都没收到就停止：提示麦克风错误，松开不关掉', (tester) async {
+      useRealPipeline();
+      mic.stallReads();
+      unawaited(controller.show());
+      await run(tester, 500);
+      unawaited(controller.hide());
+      await run(tester, 2500);
+      expect(fcitx.sent, isEmpty);
+      expectMicrophoneError();
+      await release(tester);
+    });
+
+    sessionTest('录音途中采集出错：文字留在卡片里，松开不关掉，重试只上屏一次', (tester) async {
+      useRealPipeline();
+      unawaited(controller.show());
+      await run(tester, 300);
+      final text = engine.getResult().text;
+      engine.acceptError = StateError('native');
+      await run(tester, 300);
+      expectCard(find.text('识别出错，已保留识别出的文字'));
+      expect(controller.preservedText, startsWith(text));
+      expect(mic.open, isFalse);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expect(tray.currentStatus, TrayStatus.warning);
+      unawaited(controller.hide());
+      await run(tester, 9000);
+      expectCard(find.text('重试提交'));
+      expect(fcitx.sent, isEmpty);
+      final kept = controller.preservedText!;
+      unawaited(controller.retrySubmit());
+      await run(tester, 300);
+      expect(fcitx.sent, [kept]);
+      expectHidden();
+      engine.acceptError = null;
+      await release(tester);
+    });
+
+    sessionTest('还没有文字时采集出错：按着说话键也能看到，8 秒后消失', (tester) async {
+      useRealPipeline();
+      engine.acceptError = StateError('native');
+      unawaited(controller.show());
+      await run(tester, 400);
+      expectCard(find.text('识别出错，请重试'));
+      unawaited(controller.hide());
+      await run(tester, 6000);
+      expectCard(find.text('识别出错，请重试'));
+      await run(tester, 2500);
+      expectHidden();
+      engine.acceptError = null;
+      await release(tester);
+    });
+
+    for (final (phase, gate) in [
+      ('流水线启动', () => pipeline.startGate = Completer()),
+      ('窗口映射', () => mapGate = Completer()),
+    ]) {
+      sessionTest('$phase途中收到松开：和 Esc 一样，下一次按键马上有反应', (tester) async {
+        final pending = gate();
+        unawaited(controller.toggle());
+        await run(tester, 100);
+        unawaited(controller.hide());
+        await run(tester, 50);
+        expect(controller.state, HotkeyState.idle);
+        expect(CancelKeyService.instance.isArmed, isFalse);
+        expect(fcitx.sent, isEmpty);
+
+        unawaited(controller.toggle());
+        await run(tester, 100);
+        expect(controller.state, HotkeyState.recording);
+        expect(CancelKeyService.instance.isArmed, isTrue);
+        pipeline.startGate = mapGate = null;
+        pending.complete();
+        await run(tester, 200);
+        expectDot(tester, OrbPhase.preparing);
+        expect(pipeline.overlapped, isFalse);
+        expect(pipeline.running, isTrue);
+        await press(tester);
+        await run(tester, 200);
+        expect(fcitx.sent, [original]);
+        expectHidden();
+      });
+    }
+
+    for (final error in [
+      PipelineError.audioInitFailed,
+      PipelineError.deviceUnavailable,
+      PipelineError.modelNotReady,
+      PipelineError.recognizerFailed,
+    ]) {
+      sessionTest('按着说话键时启动失败 (${error.name})：松开不关掉错误', (tester) async {
+        // 松开在错误出现前后各个时刻到达
+        for (var delay = 0; delay <= 40; delay += 10) {
+          pipeline
+            ..startError = error
+            ..startGate = Completer();
+          unawaited(controller.show());
+          await run(tester, 100);
+          pipeline.startGate!.complete();
+          if (delay > 0) {
+            await run(tester, delay);
+          } else {
+            await tester.idle();
+          }
+          expect(controller.state, HotkeyState.idle);
+          unawaited(controller.hide());
+          await run(tester, 9000);
+          expect(mapped, isTrue, reason: '$delay ms');
+          expect(card, findsOneWidget, reason: '$delay ms');
+          unawaited(controller.cancel());
+          await run(tester, 200);
+          expectHidden();
+        }
       });
     }
   });
