@@ -274,7 +274,7 @@ void main() {
   });
 
   group('停止录音后的处理中', () {
-    testWidgets('平滑变暗，光波消失，音量归零，大小与准备中不同，只平缓呼吸', (tester) async {
+    testWidgets('平滑变暗变小，光波消失，音量归零，只平缓呼吸', (tester) async {
       await loadShader(tester);
       VoiceLevel.instance.value.value = 1;
       await tester.pumpWidget(_host(OrbPhase.recording));
@@ -307,7 +307,9 @@ void main() {
       }
       final low = scales.reduce(math.min), high = scales.reduce(math.max);
       expect(high - low, inInclusiveRange(0.04, 0.12), reason: '呼吸看得出但平缓');
-      expect(low, greaterThan(OrbMotion.preparingScale + 0.15));
+      expect((low + high) / 2, closeTo(0.85, 0.005), reason: '以录音时的 0.85 为中心');
+      expect(low, greaterThan(0.74 + 0.05));
+      expect(high, lessThan(1 - 0.1));
 
       final dark = (await _capture(tester)).solidColor;
       expect(dark[0], lessThan(red[0] * 0.8));
@@ -330,29 +332,54 @@ void main() {
       expect(motion.burst, 1);
     });
 
-    testWidgets('减少动画时只变颜色', (tester) async {
+    testWidgets('减少动画时只换颜色和大小', (tester) async {
       await loadShader(tester);
       VoiceLevel.instance.value.value = 1;
       await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: true));
       await _run(tester, 1500);
-      final red = (await _capture(tester)).solidColor;
+      final recording = await _capture(tester);
       await tester.pumpWidget(_host(OrbPhase.processing, reduceMotion: true));
       await _run(tester, 1500);
       final motion = _motion(tester);
-      expect((motion.scale, motion.level, motion.waves), (1, 0, 0));
+      expect((motion.scale, motion.level, motion.waves), (0.85, 0, 0));
       expect(tester.binding.transientCallbackCount, 0);
-      expect(
-          (await _capture(tester)).solidColor[0], lessThan(red[0] * 0.7));
+      final processing = await _capture(tester);
+      expect(processing.solidColor[0], lessThan(recording.solidColor[0] * 0.7));
+      expect(processing.solidArea / recording.solidArea,
+          closeTo(0.85 * 0.85, 0.02));
+    });
+
+    testWidgets('呼吸途中打开减少动画，停在 0.85', (tester) async {
+      await loadShader(tester);
+      await tester.pumpWidget(_host(OrbPhase.processing));
+      await _run(tester, 500);
+      expect(_motion(tester).scale, greaterThan(0.87));
+      await tester.pumpWidget(_host(OrbPhase.processing, reduceMotion: true));
+      expect(_motion(tester).scale, 0.85);
+    });
+
+    testWidgets('之后进入润色或停留的阶段，恢复原来的大小', (tester) async {
+      await loadShader(tester);
+      for (final next in [OrbPhase.polishing, OrbPhase.success, OrbPhase.warning]) {
+        await tester.pumpWidget(_host(OrbPhase.processing));
+        await _run(tester, 1500);
+        await tester.pumpWidget(_host(next));
+        await _run(tester, 1500);
+        expect(_motion(tester).scale, closeTo(1, 1e-9), reason: next.name);
+      }
     });
 
     for (final reduced in [false, true]) {
-      testWidgets('平面圆点也变暗 (减少动画: $reduced)', (tester) async {
+      testWidgets('平面圆点也变暗变小 (减少动画: $reduced)', (tester) async {
         await tester.pumpWidget(_host(OrbPhase.recording, reduceMotion: reduced));
+        final recording =
+            tester.widget<BreathingDot>(find.byType(BreathingDot)).size;
         await tester
             .pumpWidget(_host(OrbPhase.processing, reduceMotion: reduced));
         await _run(tester, 400);
         final dot = tester.widget<BreathingDot>(find.byType(BreathingDot));
         expect(dot.color, OrbPhase.processing.base);
+        expect(dot.size, closeTo(recording * 0.85, 1e-9));
         expect(dot.color.computeLuminance(),
             lessThan(CapsuleColors.accentRed.computeLuminance() / 2));
         expect(dot.animate, !reduced);

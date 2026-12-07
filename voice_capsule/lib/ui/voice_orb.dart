@@ -22,7 +22,7 @@ enum OrbPhase {
   recording(Color.from(alpha: 1, red: 1, green: .22, blue: .30),
       Color.from(alpha: 1, red: 1, green: .62, blue: .40)),
 
-  /// 录音已停止，正在收尾识别：暗红，没有光波，不随声音变化，只平缓呼吸
+  /// 录音已停止，正在收尾识别：暗红、略小，没有光波，不随声音变化，只平缓呼吸
   processing(Color.from(alpha: 1, red: .56, green: .07, blue: .13),
       Color.from(alpha: 1, red: .74, green: .30, blue: .26)),
 
@@ -213,7 +213,6 @@ class _VoiceOrbState extends State<VoiceOrb>
   }
 
   Widget _buildFlatDot() {
-    final preparing = widget.phase == OrbPhase.preparing;
     final target = switch (widget.phase) {
       OrbPhase.preparing => CapsuleColors.disabled,
       OrbPhase.recording => CapsuleColors.accentRed,
@@ -225,7 +224,7 @@ class _VoiceOrbState extends State<VoiceOrb>
       curve: Curves.easeOut,
       builder: (context, color, _) => BreathingDot(
         color: color ?? target,
-        size: widget.size * 0.4 * (preparing ? OrbMotion.preparingScale : 1),
+        size: widget.size * 0.4 * OrbMotion.scaleFor(widget.phase),
         animate: !_reduced && !widget.phase.resting,
       ),
     );
@@ -239,13 +238,21 @@ class OrbMotion extends ChangeNotifier {
     colors.setAll(0, _targetColors);
     _ready = _readyTarget;
     _wave = _waveTarget;
-    _breath = _breathTarget;
+    _processing = _processingTarget;
     _flow = _flowTarget;
     if (_phase == OrbPhase.recording && !reduced) _burstAge = 0;
   }
 
-  static const double preparingScale = 0.74;
+  static const double _preparingScale = 0.74;
+  static const double _processingScale = 0.85;
   static const double _burstSeconds = 0.6;
+
+  /// 各阶段圆点相对录音时的大小，不含弹跳和呼吸
+  static double scaleFor(OrbPhase phase) => switch (phase) {
+        OrbPhase.preparing => _preparingScale,
+        OrbPhase.processing => _processingScale,
+        _ => 1,
+      };
 
   /// 单步上限，卡顿或从暂停恢复时动画不跳跃
   static const double _maxStep = 0.05;
@@ -255,7 +262,9 @@ class OrbMotion extends ChangeNotifier {
   double _burstAge = _burstSeconds;
   late double _ready;
   late double _wave;
-  late double _breath;
+
+  /// 进入处理中的程度：缩小并开始呼吸
+  late double _processing;
 
   /// 动画时间的流速，停留的阶段减到 0
   late double _flow;
@@ -281,17 +290,18 @@ class OrbMotion extends ChangeNotifier {
           0,
         _ => 0.45,
       };
-  double get _breathTarget => _phase == OrbPhase.processing ? 1 : 0;
+  double get _processingTarget => _phase == OrbPhase.processing ? 1 : 0;
   double get _flowTarget => _phase.resting ? 0 : 1;
 
   /// 就绪光波进度 0-1，1 表示没有光波
   double get burst => _burstAge / _burstSeconds;
 
-  /// 圆点缩放：准备中较小，就绪时弹大一下，处理中以 2 秒为周期呼吸
+  /// 圆点缩放：准备中较小，就绪时弹大一下，处理中略小并以 2 秒为周期呼吸
   double get scale =>
-      preparingScale +
-      (1 - preparingScale) * _ready +
-      0.035 * _breath * math.sin(time * math.pi) +
+      _preparingScale +
+      (1 - _preparingScale) * _ready -
+      (1 - _processingScale) * _processing +
+      (_reduced ? 0 : 0.035 * _processing * math.sin(time * math.pi)) +
       0.16 * math.exp(-_burstAge * 7) * math.sin(math.min(_burstAge * 9, math.pi));
 
   /// 向外光波强度
@@ -306,7 +316,7 @@ class OrbMotion extends ChangeNotifier {
       (_reduced ||
           _phase.resting &&
               _flow == 0 &&
-              _breath == 0 &&
+              _processing == 0 &&
               _wave == 0 &&
               _ready == 1 &&
               level == 0);
@@ -326,7 +336,7 @@ class OrbMotion extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 减少动画：只保留颜色淡入淡出
+  /// 减少动画：只保留颜色淡入淡出，大小直接换
   set reduced(bool value) {
     if (value == _reduced) return;
     _reduced = value;
@@ -338,7 +348,7 @@ class OrbMotion extends ChangeNotifier {
     _burstAge = _burstSeconds;
     _ready = _readyTarget;
     _wave = _waveTarget;
-    _breath = _breathTarget;
+    _processing = _processingTarget;
     _flow = _flowTarget;
     level = 0;
   }
@@ -367,7 +377,7 @@ class OrbMotion extends ChangeNotifier {
       _burstAge = math.min(_burstSeconds,
           _burstAge + dt * (_phase == OrbPhase.processing ? 4 : 1));
       _wave = _approach(_wave, _waveTarget, k);
-      _breath = _approach(_breath, _breathTarget, k);
+      _processing = _approach(_processing, _processingTarget, k);
       _ready = _approach(_ready, _readyTarget, math.min(1.0, dt * 14));
       final target = _levelTarget(voice);
       level = _approach(
