@@ -238,7 +238,7 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
           ),
         LayoutId(
           id: _PanelSlot.orb,
-          child: DragToMoveArea(
+          child: _DragArea(
             child: AnimatedBuilder(
               animation: _open,
               builder: (context, _) => VoiceOrb(
@@ -378,8 +378,8 @@ class _VoiceCardState extends State<_VoiceCard> {
             ),
           ),
         ),
-        // 拖动区垫在内容下面：按钮不在它里面，点击不用等双击判定
-        const Positioned.fill(child: DragToMoveArea(child: SizedBox.expand())),
+        // 拖动区垫在内容下面，按钮不在它里面
+        const Positioned.fill(child: _DragArea(child: SizedBox.expand())),
         RepaintBoundary(
           child: Padding(
             padding: _cardPadding,
@@ -398,7 +398,7 @@ class _VoiceCardState extends State<_VoiceCard> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(
+        _DragArea(
           child: _ErrorMessage(
             message: widget.data.displayMessage,
             // 剪贴板里可能是刚复制的文字，点提示不能覆盖它
@@ -740,6 +740,25 @@ class _LatestLines extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 拖动时移动窗口
+///
+/// 不用 window_manager 的 DragToMoveArea：它双击会最大化窗口，里面的单击还要等
+/// 双击判定 (300 ms)。
+class _DragArea extends StatelessWidget {
+  const _DragArea({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        // 只有拖动一种手势时，按下还没移动就算开始拖动
+        onTap: () {},
+        onPanStart: (_) => windowManager.startDragging(),
+        child: child,
+      );
 }
 
 /// 错误信息，[copyable] 时点击复制

@@ -38,6 +38,8 @@ void main() {
   late Completer<void>? stuckBounds;
   late Completer<void>? stuckHide;
   late bool finished;
+  final fontRequests = <List<String>>[];
+  String? installedFont;
 
   Future<void> finish(WidgetTester tester) async {
     finished = true;
@@ -112,8 +114,13 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('nextalk/window'),
         (call) async {
       if (call.method == 'setBounds') return handleWindowCall(call);
-      if (call.method == 'showCapsule' && call.arguments != null) {
+      if (const {'showCapsule', 'showConfiguration'}.contains(call.method) &&
+          call.arguments != null) {
         return handleWindowCall(MethodCall('setBounds', call.arguments));
+      }
+      if (call.method == 'matchFontFamily') {
+        fontRequests.add((call.arguments as List).cast<String>());
+        return installedFont;
       }
       if (call.method == 'getPosition') {
         return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
@@ -459,6 +466,33 @@ void main() {
     expect(regions.last, tester.getRect(card));
     await finish(tester);
   });
+
+  // 主题列出的每种字体、每个字重都要在系统里查一遍，字体多的系统每次约 100 ms，
+  // 启动后不久按键和第一次打开设置都会卡住
+  for (final font in ['Cantarell', null]) {
+    windowTest('界面只用一种已安装的字体 ($font)', (tester) async {
+      installedFont = font;
+      addTearDown(() => installedFont = null);
+      fontRequests.clear();
+      await start(tester, middle);
+      final original = ThemeData.dark().textTheme.bodyMedium!;
+      expect(fontRequests, [
+        [original.fontFamily, ...?original.fontFamilyFallback]
+      ]);
+      final theme = Theme.of(tester.element(find.byType(Scaffold))).textTheme;
+      for (final style in [
+        theme.bodyMedium!,
+        theme.labelLarge!,
+        theme.titleMedium!,
+        theme.headlineSmall!
+      ]) {
+        expect(style.fontFamily, font ?? original.fontFamily);
+        expect(style.fontFamilyFallback,
+            font == null ? original.fontFamilyFallback : isEmpty);
+      }
+      await finish(tester);
+    });
+  }
 
   windowTest('错误按钮都在点击区域内', (tester) async {
     for (final at in [middle, bottom]) {

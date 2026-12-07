@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show Alignment;
 import 'package:flutter/services.dart';
 
 import 'package:screen_retriever/screen_retriever.dart';
@@ -154,6 +155,15 @@ class FlutterWindowBackend with WindowListener {
   /// 静置窗口内也以它为准
   Offset? _placedPosition;
 
+  /// 下次映射设置窗口时一起提交的位置和最小尺寸；位置为 null 时交给窗口管理器
+  ({Offset? position, Size minimum})? _configurationPlacement;
+
+  /// 窗口有没有全局坐标。原生 Wayland 没有：不能定位，放大时左上角不动
+  bool _hasGlobalPosition = true;
+
+  /// 显示器变化后还没有重新算圆点的位置
+  bool _displaysChanged = false;
+
   /// 当前点击区域，null 为整窗
   Rect? _inputRegion;
 
@@ -181,13 +191,21 @@ class FlutterWindowBackend with WindowListener {
 
     await windowManager.ensureInitialized();
     _prefs = await SharedPreferences.getInstance();
+    _hasGlobalPosition = await _channel.invokeMethod('getPosition') != null;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'displaysChanged') return;
+      _displaysChanged = true;
+      // 正显示时等隐藏后再算
+      if (!_isVisible) await _refreshPlacement();
+    });
 
     // 注册窗口事件监听
     windowManager.addListener(this);
 
     const windowOptions = WindowOptions(
+      // 位置由 _restorePosition 决定；这里居中的话，没有显示器时启动会卡住，
+      // 见 _primaryDisplay
       size: Size(WindowConstants.windowWidth, WindowConstants.windowHeight),
-      center: true,
       skipTaskbar: true,
       titleBarStyle: TitleBarStyle.hidden,
       alwaysOnTop: true,
@@ -218,12 +236,10 @@ class FlutterWindowBackend with WindowListener {
     if (!_isInitialized) return;
     _shouldShow = true;
     if (configurationMode) {
-      if (await windowManager.isMinimized()) await windowManager.restore();
-      await windowManager.show();
-      // GTK 在 map 时才提交隐藏窗口的尺寸；使用映射后的实际尺寸居中。
-      if (!_isVisible) await windowManager.center();
+      // 不用插件的 show 和 focus：它们在引擎的任务批次里分配大小，3.32.5 会冻结
+      await _channel.invokeMethod<void>(
+          'showConfiguration', _configurationArguments());
       _isVisible = true;
-      await windowManager.focus();
       return;
     }
     final hiding = _hiding;
@@ -259,12 +275,8 @@ class FlutterWindowBackend with WindowListener {
         final dot = _card?.dotPosition ?? _placedPosition;
         try {
           await Future.wait([
-            _channel.invokeMethod<void>(
-                'showCapsule',
-                dot == null
-                    ? null
-                    : _boundsArguments(
-                        dot & WindowConstants.defaultWindowSize)),
+            _channel.invokeMethod<void>('showCapsule',
+                _boundsArguments(dot, WindowConstants.defaultWindowSize)),
             windowManager.setSkipTaskbar(true),
           ]);
         } catch (_) {
@@ -301,10 +313,22 @@ class FlutterWindowBackend with WindowListener {
 
   Future<void> presentConfigurationAttention({String? activationToken}) async {
     if (!_isInitialized || !configurationMode) return;
-    await _channel.invokeMethod<void>(
-        'presentConfigurationAttention', {'activationToken': activationToken});
-    if (!_isVisible) await windowManager.center();
+    await _channel.invokeMethod<void>('presentConfigurationAttention',
+        {'activationToken': activationToken, ...?_configurationArguments()});
     _isVisible = true;
+  }
+
+  /// 设置窗口映射时提交的几何；已经显示时为 null，不改用户调整过的位置和大小
+  Map<String, int>? _configurationArguments() {
+    if (_isVisible) return null;
+    final placement = _configurationPlacement;
+    return {
+      ..._boundsArguments(placement?.position, _windowSize),
+      if (placement != null) ...{
+        'minWidth': placement.minimum.width.round(),
+        'minHeight': placement.minimum.height.round(),
+      },
+    };
   }
 
   Future<void> hide() async {
@@ -359,6 +383,9 @@ class FlutterWindowBackend with WindowListener {
           if (onHidden != null)
             onHidden!().timeout(geometryTimeout, onTimeout: () {}),
         ]);
+        if (_displaysChanged) {
+          await _refreshPlacement().timeout(geometryTimeout);
+        }
       }
     } catch (_) {/* 清理失败不影响下次显示 */}
     final latest = identical(_hiding, settled.future);
@@ -395,8 +422,8 @@ class FlutterWindowBackend with WindowListener {
       final dot = settling && _placedPosition != null
           ? _placedPosition!
           : await _readPosition();
-      final placement =
-          WindowConstants.cardPlacement(dot, await _currentWorkAreas());
+      final placement = WindowConstants.cardPlacement(
+          dot, _hasGlobalPosition ? await _currentWorkAreas() : null);
       if (session != _session) return;
       final card = _CardWindow(dot, placement.position - dot);
       _card = card;
@@ -407,7 +434,7 @@ class FlutterWindowBackend with WindowListener {
         // window_manager 先移动再改大小，向上展开时圆点会在中间跳到上端；
         // 用原生方法一次提交
         await _channel.invokeMethod<void>('setBounds',
-            _boundsArguments(placement.position & WindowConstants.cardWindowSize));
+            _boundsArguments(placement.position, WindowConstants.cardWindowSize));
         if (identical(_card, card)) _windowSize = WindowConstants.cardWindowSize;
       } catch (_) {
         if (identical(_card, card)) _clearCard();
@@ -427,7 +454,6 @@ class FlutterWindowBackend with WindowListener {
     if (card == null) return;
     await _runProgrammaticGeometryChange(() async {
       unawaited(setInputRegion(null));
-      // 隐藏时不用原生的 setBounds：随后打开设置会先按圆点大小映射，不再居中
       await windowManager
           .setBounds(card.dotPosition & WindowConstants.defaultWindowSize);
       if (!identical(_card, card)) return;
@@ -438,11 +464,14 @@ class FlutterWindowBackend with WindowListener {
     _expansion = null;
   }
 
-  static Map<String, int> _boundsArguments(Rect bounds) => {
-        'x': bounds.left.round(),
-        'y': bounds.top.round(),
-        'width': bounds.width.round(),
-        'height': bounds.height.round(),
+  /// [position] 为 null 或窗口没有全局坐标时只提交大小
+  Map<String, int> _boundsArguments(Offset? position, Size size) => {
+        if (position != null && _hasGlobalPosition) ...{
+          'x': position.dx.round(),
+          'y': position.dy.round(),
+        },
+        'width': size.width.round(),
+        'height': size.height.round(),
       };
 
   /// 窗口当前位置
@@ -451,6 +480,7 @@ class FlutterWindowBackend with WindowListener {
   /// 圆点会跳，保存的位置也越来越高，所以直接读窗口的原点。
   Future<Offset> _readPosition() async {
     if (configurationMode) return windowManager.getPosition();
+    if (!_hasGlobalPosition) return Offset.zero;
     final position =
         (await _channel.invokeMapMethod<String, int>('getPosition'))!;
     return Offset(position['x']!.toDouble(), position['y']!.toDouble());
@@ -549,21 +579,30 @@ class FlutterWindowBackend with WindowListener {
     }
   }
 
-  /// 与 show() 的主屏居中策略一致；读取失败也保留可用窗口。
+  /// 算好设置窗口的大小、最小尺寸和居中的位置，由 [show] 随映射一起提交；
+  /// 读取失败也保留可用窗口。
   Future<void> prepareConfigurationSize() async {
     if (!_isInitialized || !configurationMode) return;
     var workArea = SettingsWindowGeometry.fallbackWorkArea;
     try {
-      workArea = workAreaOf(await screenRetriever.getPrimaryDisplay()).size;
+      workArea = workAreaOf(await _primaryDisplay()).size;
     } catch (_) {/* 使用保守工作区 */}
     final width = _prefs?.getDouble(SettingsWindowGeometry.widthKey);
     final height = _prefs?.getDouble(SettingsWindowGeometry.heightKey);
     final size = SettingsWindowGeometry.initial(workArea,
         preferred:
             width != null && height != null ? Size(width, height) : null);
-    await windowManager
-        .setMinimumSize(SettingsWindowGeometry.minimum(workArea));
-    await setSize(size.width, size.height);
+    Offset? position;
+    try {
+      await _primaryDisplay();
+      position = await calcWindowPosition(size, Alignment.center);
+    } catch (_) {/* 位置交给窗口管理器 */}
+    _configurationPlacement = (
+      position: position,
+      minimum: SettingsWindowGeometry.minimum(workArea),
+    );
+    // 排在未完成的收起后面，否则会被圆点的大小覆盖
+    await _serialize(() async => _windowSize = size);
   }
 
   Future<void> _saveConfigurationSize() async {
@@ -664,18 +703,26 @@ class FlutterWindowBackend with WindowListener {
     await savePosition(force: hadPendingDrag);
   }
 
+  /// 显示器变化后重新算圆点的位置，下次按键映射时直接用，不用先查询显示器
+  Future<void> _refreshPlacement() async {
+    _displaysChanged = false;
+    const size = WindowConstants.defaultWindowSize;
+    _placedPosition = (await _savedPosition(size)).position ??
+        await _defaultPosition(size);
+  }
+
+  Future<PositionRestoreDecision> _savedPosition(Size size) async =>
+      resolveRestorePosition(
+        _prefs?.getDouble(WindowConstants.positionXKey),
+        _prefs?.getDouble(WindowConstants.positionYKey),
+        await _currentWorkAreas(),
+        windowSize: size,
+      );
+
   Future<void> _restorePosition() async {
     if (_prefs == null) return;
 
-    final x = _prefs!.getDouble(WindowConstants.positionXKey);
-    final y = _prefs!.getDouble(WindowConstants.positionYKey);
-
-    final decision = resolveRestorePosition(
-      x,
-      y,
-      await _currentWorkAreas(),
-      windowSize: _windowSize,
-    );
+    final decision = await _savedPosition(_windowSize);
 
     if (decision.clearDirty) {
       await _prefs!.remove(WindowConstants.positionXKey);
@@ -747,31 +794,46 @@ class FlutterWindowBackend with WindowListener {
   Future<void> _setDefaultPosition() async {
     await _runProgrammaticGeometryChange(
       () async {
-        try {
-          final primaryDisplay = await screenRetriever.getPrimaryDisplay();
-          final workArea = workAreaOf(primaryDisplay);
-          final target = WindowConstants.defaultPosition(
-            workArea,
-            size: _windowSize,
-          );
-          // 工作区尺寸非正 → 算不出可信位置；结果正好等于 (0,0) 会撞上脏值哨兵
-          // （那个位置永远无法持久化），两种情况都退回 center()
-          if (workArea.width > 0 &&
-              workArea.height > 0 &&
-              WindowConstants.shouldPersistPosition(target.dx, target.dy)) {
-            _placedPosition = target;
-            await windowManager.setPosition(target);
-            return;
-          }
-        } catch (e) {
-          // workarea 查询失败 → 退回普通居中
+        final target = await _defaultPosition(_windowSize);
+        _placedPosition = target;
+        if (target != null) {
+          await windowManager.setPosition(target);
+        } else {
+          try {
+            await _primaryDisplay();
+            await windowManager.center();
+          } catch (_) {/* 没有显示器，接上之后再定位 */}
         }
-
-        _placedPosition = null;
-        await windowManager.center();
       },
       pendingSave: _PendingSavePolicy.discard,
     );
+  }
+
+  /// 主屏工作区底部居中；算不出可信位置时为 null，退回普通居中
+  Future<Offset?> _defaultPosition(Size size) async {
+    try {
+      final workArea = workAreaOf(await _primaryDisplay());
+      final target = WindowConstants.defaultPosition(workArea, size: size);
+      // 工作区尺寸非正 → 算不出可信位置；结果正好等于 (0,0) 会撞上脏值哨兵
+      // （那个位置永远无法持久化）
+      if (workArea.width > 0 &&
+          workArea.height > 0 &&
+          WindowConstants.shouldPersistPosition(target.dx, target.dy)) {
+        return target;
+      }
+    } catch (e) {/* workarea 查询失败 */}
+    return null;
+  }
+
+  /// 主屏
+  ///
+  /// 一个显示器都没有时 (原生 Wayland 上屏幕全部断开)，screen_retriever 查主屏
+  /// 永远不返回，启动会停在这里，所以先确认有显示器，没有就抛异常。
+  Future<Display> _primaryDisplay() async {
+    if ((await screenRetriever.getAllDisplays()).isEmpty) {
+      throw StateError('没有显示器');
+    }
+    return screenRetriever.getPrimaryDisplay();
   }
 
   /// 当前所有显示器的工作区矩形（绝对坐标）；查询失败或结果为空时返回 null
@@ -841,6 +903,7 @@ class FlutterWindowBackend with WindowListener {
     await _saveConfigurationSize();
     await flushPendingSave();
     windowManager.removeListener(this);
+    _channel.setMethodCallHandler(null);
     if (!_onMovedController.isClosed) {
       await _onMovedController.close();
     }

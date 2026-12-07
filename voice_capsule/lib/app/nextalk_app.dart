@@ -304,7 +304,6 @@ class _NextalkAppState extends State<NextalkApp> {
         await _prepareHiddenFrame();
       }
       await WindowService.instance.show();
-      await windowManager.focus();
       return;
     }
     // 正在提交时不打开，但也不再接着录音
@@ -406,7 +405,7 @@ class _NextalkAppState extends State<NextalkApp> {
           locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          theme: ThemeData.dark().copyWith(
+          theme: _singleFont(ThemeData.dark()).copyWith(
             colorScheme: ColorScheme.fromSeed(
                 seedColor: const Color(0xFFEF5350),
                 brightness: Brightness.dark),
@@ -438,6 +437,17 @@ class _NextalkAppState extends State<NextalkApp> {
         );
       },
     );
+  }
+
+  /// 只用一种字体，原因见 [WindowService.uiFontFamily]
+  ThemeData _singleFont(ThemeData theme) {
+    final family = WindowService.instance.uiFontFamily;
+    if (family == null) return theme;
+    TextTheme apply(TextTheme text) =>
+        text.apply(fontFamily: family, fontFamilyFallback: const []);
+    return theme.copyWith(
+        textTheme: apply(theme.textTheme),
+        primaryTextTheme: apply(theme.primaryTextTheme));
   }
 
   /// 构建语音窗口：没有内容时是圆点，有内容时是卡片

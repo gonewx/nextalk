@@ -140,55 +140,159 @@ static gboolean nextalk_lookup_int(FlValue* map, const char* key, int* out) {
   return TRUE;
 }
 
-static gboolean nextalk_lookup_rect(FlValue* args, cairo_rectangle_int_t* rect) {
+static gboolean nextalk_lookup_pair(FlValue* args, const char* first,
+                                    const char* second, int* a, int* b) {
   return args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP &&
-         nextalk_lookup_int(args, "x", &rect->x) &&
-         nextalk_lookup_int(args, "y", &rect->y) &&
-         nextalk_lookup_int(args, "width", &rect->width) &&
-         nextalk_lookup_int(args, "height", &rect->height) &&
-         rect->width > 0 && rect->height > 0;
+         nextalk_lookup_int(args, first, a) &&
+         nextalk_lookup_int(args, second, b);
 }
 
-// 位置和大小放在一个请求里提交，中间不会出现只移动了的窗口。
-//
-// 大小提示固定为当前大小，用户不能缩放胶囊。不用 gtk_window_set_resizable(FALSE)：
-// 它的提示要到布局时才更新，窗口管理器会先按旧大小移动，圆点会跳；
-// 圆点窗口也会变成 200 高。
-static void nextalk_set_bounds(GtkWindow* window,
-                               const cairo_rectangle_int_t* rect) {
-  GdkGeometry geometry = {};
-  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
-  if (native != nullptr) {
-    // 先放开旧的限制，否则下面的请求会按旧大小处理
-    geometry.min_width = geometry.min_height = 1;
-    gdk_window_set_geometry_hints(native, &geometry, GDK_HINT_MIN_SIZE);
-    gdk_window_move_resize(native, rect->x, rect->y, rect->width, rect->height);
+constexpr char kMinimumKey[] = "nextalk-minimum-size";
+
+// 设置窗口映射完成后，用户可以缩放，但不能比最小尺寸小
+static gboolean nextalk_allow_resize(GtkWidget* window, GdkEvent* event,
+                                     gpointer user_data) {
+  g_autofree GdkGeometry* geometry = static_cast<GdkGeometry*>(
+      g_object_steal_data(G_OBJECT(window), kMinimumKey));
+  if (geometry != nullptr) {
+    // 再请求一次当前大小：mutter 偶尔还记着映射前的圆点大小，收到新的限制时会按它
+    // 把窗口缩成最小尺寸
+    gdk_window_resize(gtk_widget_get_window(window), geometry->max_width,
+                      geometry->max_height);
+    gtk_window_set_geometry_hints(GTK_WINDOW(window), nullptr, geometry,
+                                  GDK_HINT_MIN_SIZE);
   }
-  // 让 GTK 记住同样的几何，否则下次布局会改回去
-  geometry.min_width = geometry.max_width = rect->width;
-  geometry.min_height = geometry.max_height = rect->height;
-  gtk_window_set_geometry_hints(
-      window, nullptr, &geometry,
-      static_cast<GdkWindowHints>(GDK_HINT_MIN_SIZE | GDK_HINT_MAX_SIZE));
-  gtk_window_move(window, rect->x, rect->y);
-  gtk_window_resize(window, rect->width, rect->height);
+  return FALSE;
 }
 
-// 窗口内容左上角的屏幕坐标。gtk_window_get_position 在标题栏去掉后仍按旧的
-// 边框计算；Wayland 没有全局坐标，保留它的 (0,0)。
-static FlValue* nextalk_get_position(GtkWindow* window) {
-  gint x = 0, y = 0;
-  gtk_window_get_position(window, &x, &y);
+// 位置、大小和大小限制一起提交，中间不会出现只移动了的窗口。没有 x、y 时只改大小。
+//
+// 有 minWidth、minHeight 时用户可以缩放，但不能更小；没有时大小提示固定为当前大小，
+// 用户不能缩放胶囊。不用 gtk_window_set_resizable(FALSE)：它的提示要到布局时才更新，
+// 窗口管理器会先按旧大小移动，圆点会跳；圆点窗口也会变成 200 高。
+static gboolean nextalk_set_bounds(GtkWindow* window, FlValue* args) {
+  int x = 0, y = 0, width = 0, height = 0;
+  if (!nextalk_lookup_pair(args, "width", "height", &width, &height) ||
+      width <= 0 || height <= 0) {
+    return FALSE;
+  }
+  const gboolean positioned = nextalk_lookup_pair(args, "x", "y", &x, &y);
+  GdkGeometry geometry = {};
+  geometry.max_width = width;
+  geometry.max_height = height;
+  const gboolean resizable =
+      nextalk_lookup_pair(args, "minWidth", "minHeight", &geometry.min_width,
+                          &geometry.min_height);
+  gboolean fixed = !resizable;
+  g_object_set_data(G_OBJECT(window), kMinimumKey, nullptr);
 #ifdef GDK_WINDOWING_X11
   GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
   if (native != nullptr && GDK_IS_X11_WINDOW(native)) {
-    gdk_window_get_origin(native, &x, &y);
+    // 先放开旧的限制，否则下面的请求会按旧大小处理
+    GdkGeometry relaxed = {};
+    relaxed.min_width = relaxed.min_height = 1;
+    gdk_window_set_geometry_hints(native, &relaxed, GDK_HINT_MIN_SIZE);
+    if (positioned) {
+      gdk_window_move_resize(native, x, y, width, height);
+    } else {
+      gdk_window_resize(native, width, height);
+    }
+    if (resizable) {
+      // 映射完成前先固定大小，由 nextalk_allow_resize 放开
+      GdkGeometry* pending = g_new(GdkGeometry, 1);
+      *pending = geometry;
+      g_object_set_data_full(G_OBJECT(window), kMinimumKey, pending, g_free);
+      fixed = TRUE;
+    }
   }
 #endif
-  FlValue* position = fl_value_new_map();
-  fl_value_set_string_take(position, "x", fl_value_new_int(x));
-  fl_value_set_string_take(position, "y", fl_value_new_int(y));
-  return position;
+  // 让 GTK 记住同样的几何，否则下次布局会改回去。插件的 setMinimumSize 只改 GDK
+  // 窗口，布局时就被盖掉，所以最小尺寸也在这里设。
+  // 原生 Wayland 的设置窗口不能先固定大小：限制的是含边框的总大小，内容会小一圈
+  int hints = GDK_HINT_MIN_SIZE;
+  if (fixed) {
+    geometry.min_width = width;
+    geometry.min_height = height;
+    hints |= GDK_HINT_MAX_SIZE;
+  }
+  gtk_window_set_geometry_hints(window, nullptr, &geometry,
+                                static_cast<GdkWindowHints>(hints));
+  if (positioned) gtk_window_move(window, x, y);
+  gtk_window_resize(window, width, height);
+  return TRUE;
+}
+
+// 窗口内容左上角的屏幕坐标；原生 Wayland 没有全局坐标，返回空。
+// gtk_window_get_position 在标题栏去掉后仍按旧的边框计算，不能用。
+static FlValue* nextalk_get_position(GtkWindow* window) {
+#ifdef GDK_WINDOWING_X11
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  if (native != nullptr && GDK_IS_X11_WINDOW(native)) {
+    gint x = 0, y = 0;
+    gdk_window_get_origin(native, &x, &y);
+    FlValue* position = fl_value_new_map();
+    fl_value_set_string_take(position, "x", fl_value_new_int(x));
+    fl_value_set_string_take(position, "y", fl_value_new_int(y));
+    return position;
+  }
+#endif
+  return fl_value_new_null();
+}
+
+// 按顺序给出几种字体，返回系统实际会用的那一种；找不到时返回空
+static FlValue* nextalk_match_font_family(GtkWindow* window, FlValue* args) {
+  if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_LIST) {
+    return fl_value_new_null();
+  }
+  g_autoptr(GString) families = g_string_new(nullptr);
+  for (size_t i = 0; i < fl_value_get_length(args); i++) {
+    FlValue* family = fl_value_get_list_value(args, i);
+    if (fl_value_get_type(family) != FL_VALUE_TYPE_STRING) continue;
+    if (families->len > 0) g_string_append_c(families, ',');
+    g_string_append(families, fl_value_get_string(family));
+  }
+  PangoFontDescription* wanted = pango_font_description_new();
+  pango_font_description_set_family(wanted, families->str);
+  g_autoptr(PangoFont) font = pango_context_load_font(
+      gtk_widget_get_pango_context(GTK_WIDGET(window)), wanted);
+  pango_font_description_free(wanted);
+  if (font == nullptr) return fl_value_new_null();
+  PangoFontDescription* found = pango_font_describe(font);
+  const char* family = pango_font_description_get_family(found);
+  FlValue* result =
+      family != nullptr ? fl_value_new_string(family) : fl_value_new_null();
+  pango_font_description_free(found);
+  return result;
+}
+
+// 映射设置窗口或把它带到前面，并给它键盘焦点。没有几何参数时窗口已经打开，
+// 不动用户调整过的位置和大小
+static void nextalk_present(GtkWindow* window, FlValue* args) {
+  const gboolean resized = nextalk_set_bounds(window, args);
+  gtk_window_deiconify(window);
+  gtk_widget_show(GTK_WIDGET(window));
+#ifdef GDK_WINDOWING_WAYLAND
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  if (resized && GDK_IS_WAYLAND_WINDOW(native)) {
+    // 目标大小和上次关闭时一样时，GTK 不再向 GDK 请求，GDK 首次 configure 会用更早
+    // 请求过的大小，用户调整过的大小就丢了，所以补发一次
+    int wanted_width = 0, wanted_height = 0, width = 0, height = 0;
+    nextalk_lookup_pair(args, "width", "height", &wanted_width, &wanted_height);
+    gtk_window_get_size(window, &width, &height);
+    if (width == wanted_width && height == wanted_height) {
+      gdk_window_resize(native, gdk_window_get_width(native),
+                        gdk_window_get_height(native));
+    }
+  }
+#endif
+  guint32 timestamp = gtk_get_current_event_time();
+#ifdef GDK_WINDOWING_X11
+  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
+  if (gdk_window != nullptr && GDK_IS_X11_WINDOW(gdk_window)) {
+    timestamp = gdk_x11_get_server_time(gdk_window);
+  }
+#endif
+  gtk_window_present_with_time(window, timestamp);
 }
 
 // 只让指定区域接收鼠标，透明空白处的点击落到下面的窗口。
@@ -196,7 +300,9 @@ static FlValue* nextalk_get_position(GtkWindow* window) {
 static void nextalk_set_input_region(GtkWindow* window, FlValue* args) {
   cairo_rectangle_int_t rect = {0, 0, 0, 0};
   cairo_region_t* region = nullptr;
-  if (nextalk_lookup_rect(args, &rect)) {
+  if (nextalk_lookup_pair(args, "x", "y", &rect.x, &rect.y) &&
+      nextalk_lookup_pair(args, "width", "height", &rect.width, &rect.height) &&
+      rect.width > 0 && rect.height > 0) {
     region = cairo_region_create_rectangle(&rect);
   }
   gtk_widget_input_shape_combine_region(GTK_WIDGET(window), region);
@@ -212,7 +318,8 @@ static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
       const gboolean enabled = fl_value_get_bool(args);
       nextalk_cancel_attention(window);
       nextalk_set_input_region(window, nullptr);
-      // 胶囊的固定大小不能留给设置窗口；插件的 setMinimumSize 清不掉它
+      // 胶囊和设置窗口的大小限制不能留给对方
+      g_object_set_data(G_OBJECT(window), kMinimumKey, nullptr);
       gtk_window_set_geometry_hints(window, nullptr, nullptr,
                                     static_cast<GdkWindowHints>(0));
       gtk_window_set_decorated(window, enabled);
@@ -238,26 +345,28 @@ static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
   } else if (g_strcmp0(fl_method_call_get_name(call), "showCapsule") == 0) {
     nextalk_prepare_capsule(window);
     // 位置、大小和映射在同一轮主循环里提交，窗口一出现就在圆点的位置。
-    cairo_rectangle_int_t rect = {0, 0, 0, 0};
-    if (nextalk_lookup_rect(fl_method_call_get_args(call), &rect)) {
-      nextalk_set_bounds(window, &rect);
-    }
+    nextalk_set_bounds(window, fl_method_call_get_args(call));
     // 不使用 gtk_window_present，也不通过会调用 present 的插件 restore 路径。
     gtk_window_deiconify(window);
     gtk_widget_show(GTK_WIDGET(window));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(fl_method_call_get_name(call), "showConfiguration") == 0) {
+    nextalk_present(window, fl_method_call_get_args(call));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(fl_method_call_get_name(call), "setBounds") == 0) {
-    cairo_rectangle_int_t rect = {0, 0, 0, 0};
-    if (nextalk_lookup_rect(fl_method_call_get_args(call), &rect)) {
-      nextalk_set_bounds(window, &rect);
+    if (nextalk_set_bounds(window, fl_method_call_get_args(call))) {
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     } else {
       response = FL_METHOD_RESPONSE(fl_method_error_response_new(
-          "bad_args", "setBounds needs x, y, width, height", nullptr));
+          "bad_args", "setBounds needs width, height", nullptr));
     }
   } else if (g_strcmp0(fl_method_call_get_name(call), "getPosition") == 0) {
     g_autoptr(FlValue) position = nextalk_get_position(window);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(position));
+  } else if (g_strcmp0(fl_method_call_get_name(call), "matchFontFamily") == 0) {
+    g_autoptr(FlValue) family =
+        nextalk_match_font_family(window, fl_method_call_get_args(call));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(family));
   } else if (g_strcmp0(fl_method_call_get_name(call), "setInputRegion") == 0) {
     nextalk_set_input_region(window, fl_method_call_get_args(call));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
@@ -270,16 +379,7 @@ static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
     }
     nextalk_cancel_attention(window);
     gtk_window_set_keep_above(window, TRUE);
-    gtk_window_deiconify(window);
-    gtk_widget_show(GTK_WIDGET(window));
-    guint32 timestamp = gtk_get_current_event_time();
-#ifdef GDK_WINDOWING_X11
-    GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
-    if (gdk_window != nullptr && GDK_IS_X11_WINDOW(gdk_window)) {
-      timestamp = gdk_x11_get_server_time(gdk_window);
-    }
-#endif
-    gtk_window_present_with_time(window, timestamp);
+    nextalk_present(window, args);
     const guint id = g_timeout_add_full(G_PRIORITY_DEFAULT, 4000,
         nextalk_end_attention, g_object_ref(window), g_object_unref);
     g_object_set_data(G_OBJECT(window), "nextalk-attention", GUINT_TO_POINTER(id));
@@ -323,9 +423,31 @@ static void nextalk_window_method_call(FlMethodChannel* channel,
                   nextalk_free_window_call);
 }
 
+// 显示器增减或改变布局：Dart 趁窗口隐藏重新算圆点的位置
+static void nextalk_monitors_changed(FlMethodChannel* channel) {
+  fl_method_channel_invoke_method(channel, "displaysChanged", nullptr, nullptr,
+                                  nullptr, nullptr);
+}
+
+// 启动阶段写进 Dart 用的同一个诊断日志。Dart 开始运行之前卡住时，只有这里有记录
+static void nextalk_log_startup(const char* stage) {
+  g_autofree gchar* dir =
+      g_build_filename(g_get_user_data_dir(), "nextalk", "logs", nullptr);
+  g_mkdir_with_parents(dir, 0755);
+  g_autofree gchar* path = g_build_filename(dir, "diagnostic.log", nullptr);
+  FILE* log = fopen(path, "a");
+  if (log == nullptr) return;
+  g_autoptr(GDateTime) now = g_date_time_new_now_local();
+  g_autofree gchar* time = g_date_time_format(now, "%Y-%m-%dT%H:%M:%S");
+  fprintf(log, "[%s.%06d] [INFO] [startup] 进程 %d：%s\n", time,
+          g_date_time_get_microsecond(now), getpid(), stage);
+  fclose(log);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  nextalk_log_startup("GTK 就绪，创建窗口和引擎");
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
@@ -382,6 +504,11 @@ static void my_application_activate(GApplication* application) {
       "nextalk/window", FL_METHOD_CODEC(window_codec));
   fl_method_channel_set_method_call_handler(window_channel,
       nextalk_window_method_call, g_object_ref(window), g_object_unref);
+  g_signal_connect(window, "map-event", G_CALLBACK(nextalk_allow_resize),
+                   nullptr);
+  g_signal_connect_object(screen, "monitors-changed",
+                          G_CALLBACK(nextalk_monitors_changed), window_channel,
+                          G_CONNECT_SWAPPED);
 
   // 实现视图以启动 Flutter，但不要映射顶层窗口，避免首帧胶囊闪现。
   gtk_widget_realize(GTK_WIDGET(window));
@@ -408,6 +535,7 @@ static void my_application_activate(GApplication* application) {
   NextalkEngineWatchdog* watchdog = g_new0(NextalkEngineWatchdog, 1);
   nextalk_watchdog_init(watchdog, kRoundsBeforeDead);
   g_timeout_add(kWatchdogIntervalMs, watch_engine_liveness, watchdog);
+  nextalk_log_startup("窗口和引擎已创建，进入主循环");
 }
 
 // Implements GApplication::local_command_line.

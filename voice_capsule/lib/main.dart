@@ -445,7 +445,16 @@ Future<void> _setupPortalHotkey() async {
   }
 }
 
+final _sinceStart = Stopwatch();
+
+/// 每个启动阶段开始前写一行诊断日志，启动停住时最后一行就是停住的地方。
+/// 只写阶段名、进程号和耗时，不写设置内容
+void _logStage(String stage) => DiagnosticLogger.instance.info(
+    'startup', '进程 $pid：$stage (Dart 启动后 ${_sinceStart.elapsedMilliseconds} ms)');
+
 Future<void> main(List<String> args) async {
+  _sinceStart.start();
+  _logStage('Dart 入口');
   // SCP-002: 处理命令行参数 (--toggle, --show, --hide)
   final shouldContinue = await _handleCommandLineArgs(args);
   if (!shouldContinue) {
@@ -456,6 +465,7 @@ Future<void> main(List<String> args) async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
+    _logStage('单实例检测');
     // SCP-002: 单实例检测
     final isMainInstance =
         await SingleInstance.instance.tryBecomeMainInstance();
@@ -482,9 +492,11 @@ Future<void> main(List<String> args) async {
       FlutterError.presentError(details);
     };
 
+    _logStage('窗口');
     // 1. 初始化窗口管理服务 (配置透明、无边框等，但不显示)
     await WindowService.instance.initialize(showOnStartup: false);
 
+    _logStage('设置');
     // 2. 初始化设置服务 (必须在托盘服务之前)
     await SettingsService.instance.initialize();
     DiagnosticLogger.instance.info('main', '设置服务初始化完成');
@@ -495,6 +507,7 @@ Future<void> main(List<String> args) async {
 
     // 3. 初始化托盘服务 (必须在 WindowService 和 SettingsService 之后)
     // 如果设置了 NEXTALK_NO_TRAY=1 环境变量，跳过托盘初始化 (解决某些环境下的段错误)
+    _logStage('托盘');
     final noTray = Platform.environment['NEXTALK_NO_TRAY'] == '1';
     if (noTray) {
       DiagnosticLogger.instance.warn('main', '⚠️ NEXTALK_NO_TRAY=1，跳过托盘初始化');
@@ -502,6 +515,7 @@ Future<void> main(List<String> args) async {
       await TrayService.instance.initialize();
     }
 
+    _logStage('快捷键和模型检查');
     // 4. 初始化全局快捷键服务 (SCP-002: 简化版，不再同步配置到 Fcitx5)
     await HotkeyService.instance.initialize();
 
@@ -519,6 +533,7 @@ Future<void> main(List<String> args) async {
     _audioCapture = AudioCapture();
 
     // 6.1 Story 3-9: 预热音频设备，使用配置的设备名称 (AC2, AC3)
+    _logStage('音频设备');
     final configuredDevice = SettingsService.instance.audioInputDevice;
     final warmupError =
         await _audioCapture!.warmup(deviceName: configuredDevice);
@@ -556,6 +571,7 @@ Future<void> main(List<String> args) async {
     }
 
     // Story 2-7: 使用 EngineInitializer 初始化引擎 (带回退逻辑)
+    _logStage('创建识别引擎');
     final engineInitializer = EngineInitializer(modelManager);
     final configuredEngineType = SettingsService.instance.engineType;
 
@@ -606,6 +622,7 @@ Future<void> main(List<String> args) async {
     );
 
     // 7.1 预初始化 ASR 引擎 (触发 onnxruntime JIT 编译，避免第一次录音延迟)
+    _logStage('加载识别模型');
     await _preInitializeEngine(modelManager);
     _setUpPunctuatorIfZipformer(modelManager);
     // 运行时在设置里打开自动补标点：后台装配标点器，下次录音即生效
@@ -615,6 +632,7 @@ Future<void> main(List<String> args) async {
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();
 
+    _logStage('控制器');
     // 9. 初始化快捷键控制器 (核心集成点)
     await HotkeyController.instance.initialize(
       pipeline: _pipeline!,
@@ -772,6 +790,9 @@ Future<void> main(List<String> args) async {
       }
     };
 
+    _logStage('界面');
+    unawaited(WidgetsBinding.instance.waitUntilFirstFrameRasterized
+        .then((_) => _logStage('第一帧已画完')));
     // 12. 启动应用
     // Story 3-7: 传递 modelManager 以便 NextalkApp 根据模型状态路由 UI
     // Story 3-9 AC16: 传递音频设备错误以便显示错误对话框

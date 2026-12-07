@@ -353,6 +353,11 @@ void main() {
             setBounds((call.arguments as Map).cast<String, dynamic>());
           }
           mapped = true;
+        case 'showConfiguration':
+          if (call.arguments != null) {
+            setBounds((call.arguments as Map).cast<String, dynamic>());
+          }
+          mapped = true;
         case 'setBounds':
           setBounds((call.arguments as Map).cast<String, dynamic>());
         case 'getPosition':

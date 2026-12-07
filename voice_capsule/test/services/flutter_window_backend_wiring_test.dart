@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,6 +75,18 @@ void main() {
   /// 每次映射那一刻的几何
   late List<Rect> mappedAt;
 
+  /// 每次映射圆点时提交的参数
+  late List<Map<String, int>?> capsuleMaps;
+
+  /// 每次映射设置窗口时随映射提交的参数，null 表示只激活
+  late List<Map<String, int>?> configurationMaps;
+
+  /// 显示器的工作区，第一个不是主屏
+  late List<Rect> workAreas;
+
+  /// 原生 Wayland 没有全局坐标
+  late bool globalPosition;
+
   /// map 时发出的 configure-event 回调（由测试接到 backend.onWindowMove）
   void Function()? onMapConfigureEvent;
 
@@ -96,6 +109,16 @@ void main() {
     staleTitleBar = 0;
     dropHiddenMoves = false;
     mappedAt = [];
+    capsuleMaps = [];
+    configurationMaps = [];
+    workAreas = [secondaryWorkArea, primaryWorkArea];
+    globalPosition = true;
+
+    Rect apply(Map<String, int> args) => Rect.fromLTWH(
+        args['x']?.toDouble() ?? bounds.left,
+        args['y']?.toDouble() ?? bounds.top,
+        args['width']! + .0,
+        args['height']! + .0);
 
     Future<dynamic> handleWindowCall(MethodCall call) async {
       calls.add(call.method);
@@ -167,11 +190,16 @@ void main() {
         if (call.method == 'showCapsule') {
           calls.add('showCapsule');
           final args = (call.arguments as Map?)?.cast<String, int>();
-          if (args != null) {
-            bounds = Rect.fromLTWH(args['x']! + .0, args['y']! + .0,
-                args['width']! + .0, args['height']! + .0);
-          }
+          if (args != null) bounds = apply(args);
+          capsuleMaps.add(args);
           mappedAt.add(bounds);
+          return handleWindowCall(const MethodCall('show'));
+        }
+        if (call.method == 'showConfiguration') {
+          calls.add('showConfiguration');
+          final args = (call.arguments as Map?)?.cast<String, int>();
+          if (args != null) bounds = apply(args);
+          configurationMaps.add(args);
           return handleWindowCall(const MethodCall('show'));
         }
         if (call.method == 'setBounds') {
@@ -180,6 +208,7 @@ void main() {
         }
         if (call.method == 'getPosition') {
           calls.add('getPosition');
+          if (!globalPosition) return null;
           return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
         }
         if (call.method == 'setInputRegion') {
@@ -194,24 +223,17 @@ void main() {
       if (intercept != null) await intercept!(call);
       switch (call.method) {
         case 'getPrimaryDisplay':
+          // 真实行为：没有显示器时插件不回复
+          if (workAreas.isEmpty) return Completer<Object?>().future;
           return displayJson(
             'primary',
-            const Rect.fromLTWH(2560, 0, 2560, 1440),
-            primaryWorkArea,
+            workAreas.last,
+            workAreas.last,
           );
         case 'getAllDisplays':
           return <String, dynamic>{
             'displays': [
-              displayJson(
-                'secondary',
-                const Rect.fromLTWH(0, 0, 2560, 1440),
-                secondaryWorkArea,
-              ),
-              displayJson(
-                'primary',
-                const Rect.fromLTWH(2560, 0, 2560, 1440),
-                primaryWorkArea,
-              ),
+              for (final area in workAreas) displayJson('$area', area, area),
             ],
           };
         case 'getCursorScreenPoint':
@@ -315,7 +337,60 @@ void main() {
     await backend.setSize(400, 120);
     backend.configurationMode = true;
     await backend.prepareConfigurationSize();
+    await backend.show();
     expect(bounds.size, const Size(900, 700));
+  });
+
+  test('设置窗口的位置、大小和最小尺寸随映射一次提交', () async {
+    final backend = await createBackend({
+      SettingsWindowGeometry.widthKey: 900.0,
+      SettingsWindowGeometry.heightKey: 700.0,
+    });
+    backend.configurationMode = true;
+    await backend.prepareConfigurationSize();
+    calls.clear();
+    await backend.show();
+    final at = Alignment.center
+        .inscribe(const Size(900, 700), primaryWorkArea)
+        .topLeft;
+    expect(configurationMaps, [
+      {
+        'x': at.dx.round(),
+        'y': at.dy.round(),
+        'width': 900,
+        'height': 700,
+        'minWidth': 420,
+        'minHeight': 360,
+      }
+    ]);
+    // 插件的这些调用在引擎的任务批次里分配大小，3.32.5 会冻结
+    for (final method in ['setBounds', 'focus', 'restore', 'setMinimumSize']) {
+      expect(calls, isNot(contains(method)));
+    }
+
+    // 已经打开时只激活，不改用户调整过的位置和大小
+    bounds = const Rect.fromLTWH(2700, 100, 1000, 720);
+    await backend.show();
+    expect(configurationMaps.last, isNull);
+    expect(bounds, const Rect.fromLTWH(2700, 100, 1000, 720));
+    await backend.hide();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getDouble(SettingsWindowGeometry.widthKey), 1000);
+  });
+
+  test('查不到显示器时设置窗口仍能打开，位置交给窗口管理器', () async {
+    final backend = await createBackend({});
+    intercept = (call) async {
+      if (call.method.startsWith('get') && call.method.contains('Display')) {
+        throw PlatformException(code: 'x');
+      }
+    };
+    backend.configurationMode = true;
+    await backend.prepareConfigurationSize();
+    await backend.show();
+    expect(backend.isVisible, isTrue);
+    expect(configurationMaps.single!.keys, isNot(contains('x')));
+    expect(configurationMaps.single!['minWidth'], 420);
   });
 
   test('最大化窗口关闭时不把全屏尺寸写入普通设置尺寸', () async {
@@ -866,6 +941,124 @@ void main() {
       mappedAt.clear();
       await backend.show();
       expect(mappedAt, [to & dotSize]);
+    });
+
+    test('算不出默认位置时居中，圆点窗口的大小仍然固定', () async {
+      await createBackend({});
+      workAreas = [Rect.zero];
+      await backend.resetPosition();
+      bounds = const Rect.fromLTWH(480, 146, 960, 820);
+      for (var i = 0; i < 2; i++) {
+        await backend.show();
+        expect(capsuleMaps.last, {'width': 400, 'height': 120});
+        expect(bounds.size, dotSize);
+        await backend.hide();
+      }
+    });
+
+    group('显示器变化', () {
+      Future<void> change(List<Rect> areas) async {
+        workAreas = areas;
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+                'nextalk/window',
+                const StandardMethodCodec()
+                    .encodeMethodCall(const MethodCall('displaysChanged')),
+                (_) {});
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      const onSecondary = Offset(1000, 900);
+      final clamped = WindowConstants.clampToWorkAreas(
+          onSecondary.dx, onSecondary.dy, [primaryWorkArea])!;
+
+      test('隐藏时拔掉显示器：映射那一刻就在还有的显示器上，接回后回到原位', () async {
+        await showDot(onSecondary);
+        await backend.hide();
+        await settleCollapse();
+        await change([primaryWorkArea]);
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [clamped & dotSize]);
+        expect(await readStored(), (onSecondary.dx, onSecondary.dy));
+        await backend.hide();
+        await settleCollapse();
+        await change([secondaryWorkArea, primaryWorkArea]);
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [onSecondary & dotSize]);
+      });
+
+      test('显示卡片期间拔掉显示器：下次映射也在还有的显示器上', () async {
+        await showDot(onSecondary);
+        await backend.expandCard();
+        await change([primaryWorkArea]);
+        await backend.hide();
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [clamped & dotSize]);
+      });
+
+      test('启动时没有显示器：照常就绪，接上后映射在默认位置', () async {
+        SharedPreferences.setMockInitialValues({});
+        installStubs();
+        workAreas = [];
+        backend = activeBackend = FlutterWindowBackend();
+        await backend.initialize().timeout(const Duration(seconds: 2));
+        await backend.show().timeout(const Duration(seconds: 2));
+        expect(nativeVisible, isTrue);
+        await backend.hide();
+        backend.configurationMode = true;
+        await backend
+            .prepareConfigurationSize()
+            .timeout(const Duration(seconds: 2));
+        await backend.show();
+        expect(configurationMaps.single!.keys, isNot(contains('x')));
+        await backend.hide();
+        backend.configurationMode = false;
+        await backend.setSize(dotSize.width, dotSize.height);
+        await change([primaryWorkArea]);
+        mappedAt.clear();
+        await backend.show();
+        expect(mappedAt, [expectedDefaultPosition & dotSize]);
+      });
+
+      test('按键不等显示器查询', () async {
+        await showDot(middle);
+        await backend.hide();
+        await settleCollapse();
+        final queries = <String>[];
+        intercept = (call) async {
+          queries.add(call.method);
+        };
+        unawaited(backend.show());
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(queries, contains('show'));
+        expect(queries, isNot(contains('getAllDisplays')));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+    });
+
+    test('原生 Wayland：没有全局坐标，始终向下展开，不提交位置', () async {
+      SharedPreferences.setMockInitialValues(saved(bottom));
+      installStubs();
+      globalPosition = false;
+      backend = activeBackend = FlutterWindowBackend();
+      await backend.initialize();
+      for (final wait in [0, 600]) {
+        await backend.show();
+        await Future<void>.delayed(Duration(milliseconds: wait));
+        boundsCalls.clear();
+        expect(await backend.expandCard(), isFalse, reason: '显示 $wait ms 后');
+        expect(backend.cardUpward.value, isFalse);
+        expect(capsuleMaps.last, {'width': 400, 'height': 120});
+        expect(boundsCalls, [
+          {'width': 400, 'height': 280}
+        ]);
+        await backend.hide();
+        await settleCollapse();
+      }
+      expect(await readStored(), (bottom.dx, bottom.dy));
     });
 
     test('打开过设置后插件读到的位置偏小：展开不跳，保存的位置不漂移', () async {

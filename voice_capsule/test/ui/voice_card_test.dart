@@ -453,6 +453,37 @@ void main() {
       expect(find.text('已复制到剪贴板'), findsNothing);
     });
 
+    testWidgets('双击圆点、卡片或错误文字都不最大化窗口，单击马上复制', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final windowCalls = <String>[];
+      const channel = MethodChannel('window_manager');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+          (call) async {
+        windowCalls.add(call.method);
+        return false;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+          _host(CapsuleStateData.error(CapsuleErrorType.audioDeviceLost)));
+      await _run(tester, 400);
+      await tester.tap(find.text('麦克风已断开'));
+      expect(clipboard, ['麦克风已断开'], reason: '松开就复制，不等双击判定');
+      await tester.pump(const Duration(milliseconds: 60));
+      final card = tester.getRect(_card);
+      for (final at in [
+        tester.getCenter(find.byType(VoiceOrb)),
+        card.bottomCenter - const Offset(0, 4),
+        tester.getCenter(find.text('已复制到剪贴板')),
+      ]) {
+        await tester.tapAt(at);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(at);
+        await _run(tester, 400);
+      }
+      expect(windowCalls, isEmpty);
+    });
+
     testWidgets('卡片、文字、圆点都可以拖动窗口', (tester) async {
       _setWindow(tester, _cardWindow);
       var drags = 0;

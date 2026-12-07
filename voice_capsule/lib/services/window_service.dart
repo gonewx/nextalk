@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 
@@ -38,6 +39,23 @@ class WindowService with WindowListener {
   Future<void> Function()? onHidden;
 
   String? shortcutActivationToken;
+
+  /// 界面用的字体；查不到时为 null，用主题原来的列表
+  ///
+  /// 主题按顺序列了好几种字体，引擎每遇到一种字重就把它们逐个查一遍。实测装了
+  /// 一千多个字体的系统每查一个约 100 ms，都在界面线程上：启动后不久按键、
+  /// 第一次打开设置都会卡住。所以先问系统实际会用哪一种，只留它。
+  String? get uiFontFamily => _uiFontFamily;
+  String? _uiFontFamily;
+
+  Future<void> _matchUiFont() async {
+    final style = ThemeData.dark().textTheme.bodyMedium!;
+    try {
+      _uiFontFamily = await const MethodChannel('nextalk/window')
+          .invokeMethod<String>('matchFontFamily',
+              [style.fontFamily!, ...?style.fontFamilyFallback]);
+    } catch (_) {/* 用主题原来的列表 */}
+  }
 
   /// 是否处于初始化向导模式 (此时快捷键释放不应隐藏窗口)
   bool _isInInitWizardMode = false;
@@ -80,7 +98,7 @@ class WindowService with WindowListener {
     _backend = FlutterWindowBackend(
         contentVisible: _contentVisible, cardUpward: _cardUpward);
     _backend!.onHidden = () async => onHidden?.call();
-    await _backend!.initialize();
+    await Future.wait([_backend!.initialize(), _matchUiFont()]);
     _log('Flutter window backend initialized');
 
     _isInitialized = true;
@@ -119,7 +137,6 @@ class WindowService with WindowListener {
     await windowManager.setPreventClose(enabled);
     await windowManager.setAlwaysOnTop(!enabled);
     await windowManager.setSkipTaskbar(!enabled);
-    if (!enabled) await windowManager.setMinimumSize(Size.zero);
     await windowManager.setTitle(enabled ? 'Nextalk — 设置' : 'Nextalk');
     await const MethodChannel('nextalk/window')
         .invokeMethod<void>('setConfigurationMode', enabled);
