@@ -14,7 +14,7 @@ Convert speech to text in real-time, input to any application via the Fcitx5 inp
 
 - **Offline Recognition** - Three ASR engines based on Sherpa-onnx: Qwen3-ASR 0.6B offline engine (default, recommended — best accuracy, multilingual plus Chinese dialects, hotwords), SenseVoice offline engine (lightweight, auto punctuation) and Zipformer streaming engine (real-time, character by character); data never leaves your device
 - **Low Latency** - Zipformer streaming engine transcribes as you speak; offline engines output text right after each utterance; text commit path latency < 20ms
-- **Transparent Floating Window** - Borderless capsule UI with breathing animation, minimal workflow disruption
+- **Transparent Floating Window** - Just a 3D dot that moves with your voice until there is text, then it opens into a card; minimal workflow disruption
 - **Native Wayland Support** - System shortcuts and text submission both support Wayland
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
 - **Engine & Model Options** - Open Models from the tray to hot-switch Qwen3-ASR / SenseVoice / Zipformer / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
@@ -111,8 +111,8 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 ### Usage
 
 1. **Launch App** - Start Nextalk from app menu, or run `nextalk`
-2. **Press Hotkey** - Floating window appears and starts recording
-3. **Speak** - Recognized text appears in the capsule (Qwen3-ASR/SenseVoice output ~1–2s after each pause; Zipformer shows text in real time)
+2. **Press Hotkey** - The dot appears and recording starts. Gray means the microphone is still warming up; speak once it turns red with one clear wave
+3. **Speak** - The dot opens into a card with the recognized text, at most three lines; longer text shows the latest three (Qwen3-ASR/SenseVoice output ~1–2s after each pause; Zipformer shows text in real time)
 4. **Press Hotkey Again** - Stop recording, text auto-inputs to current app
 5. **Or Wait for Auto-submit (local engines)** - Text submits after a pause. DeepSeek uploads and transcribes only after recording stops; it has no live transcript and stops automatically at 120 seconds.
 6. **Press Esc to Cancel** - While recording, Esc discards the input and nothing is typed (captured by the Fcitx5 addon or GNOME extension; Esc behaves normally otherwise)
@@ -129,7 +129,7 @@ A local LLM (Qwen3.5, run through a bundled `llama-server`) can tidy up what you
 - **Translate:** polishes first, then translates into the target language chosen in Settings (default English).
 - **Auto punctuation:** with the streaming Zipformer engine, punctuation is added automatically (toggle in Settings or `text.auto_punctuation`, ~62 MiB model downloaded on first use). The other engines already output punctuation.
 
-**How to use:** the key that **stops** the recording decides how the text is handled. Start with any key, then stop with the normal key (as-is), the polish key (polished) or the translate key (translated). While polishing, the capsule shows the original text with the result streaming in behind it.
+**How to use:** the key that **stops** the recording decides how the text is handled. Start with any key, then stop with the normal key (as-is), the polish key (polished) or the translate key (translated). While polishing, the card shows the original, the polished text and the translation on separate rows, with the current row streaming in; the dot is blue-violet while polishing and cyan while translating.
 
 - Pressing **Esc while polishing** (or any Nextalk hotkey) commits the **original text** immediately. Esc while recording still discards the recording.
 - If anything goes wrong (model missing, timeout, empty or suspicious output), the original text is committed; nothing is lost.

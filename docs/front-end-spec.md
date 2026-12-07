@@ -4,6 +4,7 @@
 
 | Date | Version | Description | Author |
 | :--- | :--- | :--- | :--- |
+| 2026-12-06 | 3.0 | Voice window changed from a capsule to a dot plus a card | Claude |
 | 2025-12-29 | 2.0 | Complete UI/UX spec based on actual implementation | Tech Writer (Paige) |
 | 2025-12-21 | 1.0 | Initial UI/UX spec (based on Flutter validation version) | UX Expert (Sally) |
 
@@ -27,41 +28,62 @@ We adopt a **Dark Mode Only** strategy, ensuring good contrast and tech feel acr
 
 | Color Name | Hex / RGBA | Usage |
 | :--- | :--- | :--- |
-| **Capsule Bg** | `rgba(25, 25, 25, 0.95)` | Main capsule background, dark gray with slight transparency |
 | **Background Dark** | `#1A1A1A` | Dialog background (fatal error dialog) |
-| **Accent Red** | `#FF4757` | **Core status color** (recording/breathing light) |
-| **Text White** | `#FFFFFF` | Main text color |
-| **Text Hint** | `#A4B0BE` | Hint text / cursor color |
-| **Text Processing** | `rgba(255, 255, 255, 0.8)` | Processing state text (dimmed) |
-| **Border Glow** | `rgba(255, 255, 255, 0.2)` | Inner glow border, enhances glass texture |
-| **Shadow** | `rgba(0, 0, 0, 0.3)` | Soft outer shadow, provides floating feel |
+| **Accent Red** | `#FF4757` | **Core status color** (primary buttons, recording color of the flat dot) |
+| **Text White** | `#FFFFFF` | Main text color; finished rows in the card drop to 0.62 opacity |
+| **Text Hint** | `#A4B0BE` | Hint text / row labels |
+| **Border Glow** | `rgba(255, 255, 255, 0.2)` | Border in the first-run wizard |
+| **Shadow** | `rgba(0, 0, 0, 0.3)` | Shadow in the first-run wizard |
 | **Warning** | `#FFA502` | Warning state indicator (yellow) |
 | **Disabled** | `#636E72` | No device state indicator (gray) |
-| **Success** | `#2ECC71` | Clipboard copy success indicator (green) |
+| **Success** | `#2ECC71` | Clipboard copy success indicator, tick on finished steps (green) |
+
+The dot color shows the current step. It is defined by `OrbPhase` in `lib/ui/voice_orb.dart`. Components below are 0–1:
+
+| Phase | Base (R, G, B) | Light (R, G, B) | Glow on the card |
+| :--- | :--- | :--- | :--- |
+| Preparing (gray) | `.46, .50, .55` | `.74, .78, .83` | None |
+| Recording (red) | `1, .22, .30` | `1, .62, .40` | `rgba(255, 71, 87, .26)` |
+| Processing (dark red) | Darker than the recording red | | |
+| Polishing (blue-violet) | `.36, .36, 1` | `.72, .62, 1` | `rgba(110, 110, 255, .28)` |
+| Translating (cyan) | `0, .62, .72` | `.45, 1, .80` | `rgba(0, 190, 200, .24)` |
+| Success / warning / no device | Success / Warning / Disabled | `#97E6B8` / `#FFD281` / `#B1B7B9` | Base color at .2 opacity |
+
+The card background is drawn by `_CardPainter` in `lib/ui/voice_card.dart`:
+
+| Part | Value |
+| :--- | :--- |
+| Fill | 160° gradient: `rgba(54, 57, 63, .96)` → `rgba(22, 23, 26, .97)` at 45% → `rgba(16, 17, 19, .98)` |
+| Border | 1px outside, `rgba(255, 255, 255, .1)` |
+| Top and bottom edges | 1px highlight `rgba(255, 255, 255, .28)` on top, 1px dark edge `rgba(0, 0, 0, .6)` at the bottom |
+| Shadow | Two layers: 16px down, inset 12px, blur 10, `rgba(0, 0, 0, .5)`; 3px down, blur 3, `rgba(0, 0, 0, .28)` |
 
 ### 2.2 Typography
 
 - **Font Family**: System default sans-serif.
-- **Primary Text Size**: `18px`.
-- **Weight**: `500` (Medium).
-- **Line Height**: `1.0` (compact, ensures vertical centering).
+- **Current content**: `17px`; **finished rows**: `14px`; **row labels**: `13px`; **footer hint**: `12px` (`13px` for the copied hint).
+- **Weight**: `400` (Regular). All text and buttons in the card use this one weight, because loading the Chinese font for another weight blocks the UI the first time.
+- **Line Height**: content rows are fixed at `26px`, so emoji and fallback fonts do not stretch a row.
+- **System text scaling**: capped at 1.2× in the voice window and 1.1× for error buttons.
 
 ### 2.3 Dimensions
 
-#### Main Capsule Window
+#### Voice Window
 
 | Property | Value | Description |
 | :--- | :--- | :--- |
-| Window Size | `400 × 120` px | Logical pixels, safe canvas including shadow area |
-| Window Size (Expanded) | `400 × 180` px | Error state with action buttons |
-| Capsule Height | `60` px | Fixed |
-| Capsule Min Width | `280` px | Minimum content width |
-| Capsule Max Width | `380` px | Maximum content width (adaptive) |
-| Capsule Radius | `40` px | Fully rounded |
-| Horizontal Padding | `25` px | Left and right padding |
-| Indicator Size | `30 × 30` px | State indicator diameter |
-| Cursor Width | `2` px | Blinking cursor width |
-| Cursor Height | `20` px | Blinking cursor height |
+| Dot Window | `400 × 120` px | Logical pixels, when there is no content |
+| Card Window | `400 × 280` px | When there is content; enlarged once per showing |
+| Card Width | `380` px | Fixed; height follows the content |
+| Card Radius | `20` px | |
+| Card Padding | Left `70`, top `16`, right `18`, bottom `10` px | The left side holds the dot |
+| Dot Canvas | `150 × 150` px, `75 × 75` px in the card | Includes the waves; the dot itself takes about 0.4 of it, roughly 60px and 30px |
+| Dot Position | Centered, `60` px from the window's anchor edge | Anchor edge: top when expanding down, bottom when expanding up |
+| Dot Position in Card | Center `36` px from the card's left edge | Vertically aligned with the first line of text |
+| Label Column | At most `84` px wide, `10` px from the text | Same width for all rows, long labels are elided |
+| Current Content | At most 3 lines | Longer text shows the latest three lines |
+| Bottom Margin When Expanding Up | `24` px | Room for the card shadow |
+| Dot Hit Area | `96 × 96` px | Excludes the spreading waves; other transparent areas let the mouse through |
 
 #### Init Wizard Window
 
@@ -73,33 +95,44 @@ We adopt a **Dark Mode Only** strategy, ensuring good contrast and tech feel acr
 
 ## 3. Core Screens
 
-### 3.1 Main Capsule Window
+### 3.1 Voice Window
 
-This is the interface users see 99% of the time.
+This is the interface users see 99% of the time. It has only two forms: a 3D liquid-metal dot when there is no content, and a card with the dot at its left when there is. Everything outside them is fully transparent.
 
-#### State A: Listening (Active)
+#### State A: Warming Up
 
-- **Left**: Red solid circle (`#FF4757`, 30×30).
-  - *Animation*: **Breathing** (Scale 1.0 ↔ 1.1, sine wave) + **Ripple expansion** (2 layers, Opacity 0.5 → 0, Scale 1.0 → 3.0).
-- **Middle**: Real-time recognized text stream.
-  - *Style*: White, single line, gradient text flow effect.
-  - *Dynamic*: Latest text appears on the right with larger font (18px), older text fades left with smaller font (11px) and lower opacity (0.35).
-  - *Visible Characters*: 25 characters max, left fade mask width 20px.
-- **Right**: Blinking cursor (`#A4B0BE`, 2×20px).
-  - *Animation*: 800ms period Fade In/Out with EaseInOut curve.
+- **Dot only**: gray, scaled to 0.74, does not react to sound; broken arcs gather inwards.
+- **Meaning**: the microphone has just resumed, do not speak yet. Skipped when the microphone is already ready.
 
-#### State B: Processing (Submitting)
+#### State B: Listening
 
-- **Left**: Red dot changes to **rapid pulse** (Scale 1.0 → 1.2 → 1.0, 400ms cycle).
-- **Middle**: Text color dims to `0.8` opacity, indicating submission in progress.
-- **Right**: Cursor hidden.
+- **No text yet**: dot only. It lights up red, bounces once and settles, with one clear wave first and continuous outward waves after that. The dot's size and surface and the wave strength follow the microphone level.
+- **Text appears**: the window is enlarged, a card opens where the dot is, and the dot moves to the card's left side and keeps moving.
+  - Recognized text is white, at most three lines; longer text shows the latest three lines.
+  - "Esc to cancel" is shown at the bottom right.
 
-#### State C: Error
+#### State C: Processing (Submitting)
 
-- **Left**: Changes to **yellow** (`#FFA502`, warning) or **gray** (`#636E72`, no device).
-- **Middle**: Shows error message (e.g., "Microphone unavailable").
-- **Right**: No cursor.
-- **Below Capsule**: Error action buttons (Refresh/Retry/Close).
+- **Dot**: a darker red, without waves; it does not follow the voice and only breathes calmly. Recording has stopped and recognition is being finished.
+- **Content**: if there is text, the card and the recognized text stay and "Esc to cancel" still works; with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
+
+#### State D: Polishing and Translating
+
+| Row | Label | Style |
+| :--- | :--- | :--- |
+| Original | "Original" | Small dimmed text, one line, elided |
+| Polished result | "Polished" | Large white text while generating, at most three lines; collapses to one ticked line when translation starts |
+| Translation | Target language, e.g. "English" | Large white text, at most three lines; only when translating |
+
+- The dot is blue-violet while polishing and cyan while translating.
+- Before any output, the current row shows "Polishing…" or "Translating…". Steps that have not started are not shown.
+- "Esc: use original" is shown at the bottom right.
+
+#### State E: Error
+
+- **Dot**: **yellow** (`#FFA502`, warning) or **gray** (`#636E72`, no device).
+- **Content**: the error message, at most three lines. Click it to copy; a "Copy" label is shown on the right, and "Copied to Clipboard" replaces the message for 1.5 seconds.
+- **Action buttons**: inside the card, below the text and right-aligned (Refresh/Retry/Close).
 
 Error types and their indicators:
 
@@ -113,11 +146,24 @@ Error types and their indicators:
 | Model Corrupted | Yellow `#FFA502` | "Model corrupted" |
 | Socket Error | Yellow `#FFA502` | "Fcitx5 not connected" |
 
-#### State D: Copied to Clipboard
+#### State F: Copied to Clipboard
 
-- **Left**: Green circle with checkmark (`#2ECC71`).
-- **Middle**: Recognized text.
-- **Below Capsule**: Green-bordered hint box with message "已复制到剪贴板，请粘贴".
+- **Dot**: green (`#2ECC71`).
+- **Content**: the recognized text, with "Copied to clipboard, please paste" in small green text below.
+
+#### Window Expansion
+
+- Expands down by default, and up when there is not enough room below. The card window stays entirely inside the work area of the screen the dot is on.
+- As text grows, only the card grows inside the window; the window is not resized again.
+- After hiding, the window returns to its original size and position.
+- If enlarging or moving the window fails, recognition, polishing and committing go on as usual. The card waits about 0.8 seconds at most for the window and is then shown anyway.
+- Only the dot or the card receives the mouse; clicks on transparent areas reach the window below.
+
+#### Fallback and Reduced Motion
+
+- If the shader fails to load, a flat dot is used instead (see 5.1); everything else is unchanged.
+- When the system asks for reduced motion, flips, bounces, waves and surface movement are dropped and only fades remain.
+- Nothing is drawn while the window is hidden.
 
 ### 3.2 Init Wizard
 
@@ -211,14 +257,14 @@ For unrecoverable application errors.
 ### 4.1 Wake & Speak
 
 1. User presses configured hotkey (default: `Right Alt`).
-2. Capsule window **instantly appears** (no fade, emphasizes speed) at last remembered position.
-3. Left red light starts breathing, ripples start expanding.
-4. User speaks → text stream appears in real-time with gradient flow effect.
+2. The dot **instantly appears** (no fade, emphasizes speed) at last remembered position.
+3. Once the microphone is ready, the dot turns from gray to red with one clear wave, meaning the user can speak. Recording does not wait for the animation.
+4. User speaks → the dot opens into a card and the text appears in real time.
 
 ### 4.2 Auto Commit (Fcitx5 Mode)
 
 1. VAD detects silence (configurable threshold).
-2. Red light stops breathing.
+2. The dot darkens, the waves stop, and the card keeps the recognized text.
 3. Text sent to Fcitx5 via Unix Domain Socket.
 4. Window **instantly disappears**.
 
@@ -228,21 +274,21 @@ Only when neither Fcitx5 nor the GNOME extension (IBus Panel → Main.inputMetho
 
 1. VAD detects silence.
 2. Text copied to system clipboard.
-3. State changes to **copiedToClipboard** (green checkmark + hint).
-4. After 1.5 seconds, window **instantly disappears**.
+3. State changes to **copiedToClipboard** (green dot + hint).
+4. After 2 seconds, window **instantly disappears**.
 
 ### 4.4 Manual Commit
 
 1. User presses hotkey again.
-2. Immediately stops recording.
+2. Immediately stops recording; the dot darkens and the waves stop.
 3. Force submit current text.
 4. Window disappears.
 
 ### 4.5 Drag to Move
 
-1. User holds any blank area of capsule window.
+1. User holds the dot, or any part of the card except its buttons.
 2. Window follows mouse movement (using `DragToMoveArea` widget).
-3. On release, position saved to `SharedPreferences`, next wake appears at this position.
+3. On release, the dot position is saved to `SharedPreferences`, next wake appears at this position. Dragging the card is converted back to the dot position before expansion.
 
 ### 4.6 Engine Switch
 
@@ -255,57 +301,49 @@ Only when neither Fcitx5 nor the GNOME extension (IBus Panel → Main.inputMetho
 
 For development accuracy, here are specific Flutter animation parameters:
 
-### 5.1 Breathing Dot
+### 5.1 Flat Dot (Breathing Dot)
+
+Only replaces the 3D dot when the shader is unavailable.
 
 | Property | Value |
 | :--- | :--- |
-| Formula | `1.0 + 0.1 × sin(t)` |
+| Diameter | `0.4` of the canvas: `60` px, `30` px in the card; times `0.74` while warming up |
+| Scale Range | `1.0` ↔ `1.1`, sine |
 | Period | `2000ms` |
-| Scale Range | `1.0` ↔ `1.1` |
 | Glow Effect | Box shadow with radius `8 × scale`, opacity `0.6` |
+| Color Change | `250ms`, `Curves.easeOut` |
 
-Uses global `AnimationTickerService` for prewarming.
+### 5.2 3D Dot (Voice Orb)
 
-### 5.2 Ripple Effect
-
-| Property | Value |
-| :--- | :--- |
-| Duration | `1500ms` |
-| Curve | `Curves.easeOutQuad` (burst feel) |
-| Scale | `1.0` → `3.0` |
-| Opacity | `0.5` → `0.0` |
-| Layer Count | `2` (staggered) |
-| Repeat | Loop |
-
-### 5.3 Cursor Blink
+Drawn by the fragment shader `shaders/voice_orb.frag`; `OrbMotion` advances its values every frame. A radius of 1 equals `1/3.4` of the canvas side.
 
 | Property | Value |
 | :--- | :--- |
-| Duration | `800ms` |
-| Curve | `Curves.easeInOut` |
-| Opacity | `1.0` ↔ `0.0` |
-| Repeat | Reverse |
+| Body Radius | `0.66 + 0.06 × level`, surface displacement `0.05 + 0.17 × level` |
+| Ray Marching | At most `80` steps, ends early on a hit |
+| Level | RMS of −50 dB is 0, −10 dB is 1; rises fast (`16` per second), falls slowly (`6` per second) |
+| When Quiet | Level drifts as `0.08 + 0.05 × sin(2t)` |
+| Warming Up → Ready | Scale `0.74` → `1`, plus a bounce of `0.16 × e^(−7t) × sin(9t)` |
+| Brightening at Small Sizes | None at a canvas of `120` px and above, strongest at `80` px and below |
 
-### 5.4 Pulse Indicator (Processing)
+### 5.3 Waves
 
-| Property | Value |
+| Wave | Period | Radius | Strength |
+| :--- | :--- | :--- | :--- |
+| Outward, 2 staggered layers | about `2.4s` | `0.72` → `1.24` | `0.28 + 0.75 × level`; none while processing, times `0.45` in the other phases |
+| Inward arcs while warming up, 2 staggered layers | about `1.05s` | `1.24` → `0.62` | `0.75` |
+| Ready wave, once | `0.6s` | `0.62` → `1.22` | `0.95`, fading to 0 |
+
+### 5.4 Card
+
+| Animation | Value |
 | :--- | :--- |
-| Duration | `400ms` |
-| Scale Sequence | `1.0` → `1.2` → `1.0` |
-| Curve | `Curves.easeInOut` |
-| Repeat | Loop |
-
-### 5.5 Gradient Text Flow
-
-| Property | Value |
-| :--- | :--- |
-| Max Font Size | `18px` (newest text) |
-| Min Font Size | `11px` (oldest text) |
-| Max Opacity | `1.0` |
-| Min Opacity | `0.35` |
-| Visible Char Count | `25` |
-| Fade Mask Width | `20px` |
-| Text Alignment | Right (newest text anchored right) |
+| Open | `340ms`; flips open from 38° around the edge nearest the dot, fading in over the first `140ms` |
+| Dot Moves Left | Together with opening, canvas shrinks from `150` to `75` px |
+| New Row | `300ms`, unfolds from 55°, fading in over the first `200ms` |
+| Collapse to a Finished Row | `240ms`, `Curves.ease` |
+| Glow Color Change on the Card | `400ms` |
+| Close | No animation, the window is hidden directly |
 
 ## 6. State Machine
 
@@ -316,13 +354,15 @@ Uses global `AnimationTickerService` for prewarming.
 │                       CapsuleState                          │
 ├─────────────────────────────────────────────────────────────┤
 │  idle          │ Window hidden, no activity                 │
-│  listening     │ Recording active, breathing dot + ripples  │
-│  processing    │ VAD triggered, submitting text             │
-│  error         │ Error occurred, shows error indicator      │
+│  warmingUp     │ Mic warming up, small gray dot + arcs      │
+│  listening     │ Recording, red dot + waves, card with text │
+│  processing    │ Recording stopped, dark red dot, no waves  │
+│  polishing     │ Polishing or translating, card with steps  │
+│  error         │ Error occurred, card with message, buttons │
 │  initializing  │ First run model check                      │
 │  downloading   │ Model download in progress                 │
 │  extracting    │ Model extraction in progress               │
-│  copiedToClipboard │ Text copied, green checkmark shown     │
+│  copiedToClipboard │ Text copied, card with a green dot     │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -370,7 +410,7 @@ Uses global `AnimationTickerService` for prewarming.
 - **Primary Button**: Red background (`#FF4757`), white text.
 - **Secondary Button**: Text only, hint color (`#A4B0BE`).
 - **Max Buttons**: 3 per error state.
-- **Layout**: Horizontal row, centered.
+- **Layout**: One right-aligned row inside the card, wrapping when it does not fit.
 
 ### 7.3 Preserved Text Protection
 
@@ -378,7 +418,7 @@ When submission fails (socket error, device lost during recording):
 
 - Original text is preserved in `preservedText` field.
 - User can: Copy Text / Retry Submit / Discard.
-- Displayed in italic style with quotes.
+- Displayed above the buttons in small text, one line, with quotes.
 
 ## 8. Internationalization
 
@@ -398,7 +438,7 @@ When submission fails (socket error, device lost during recording):
 - All tray menu items
 - Init wizard text and buttons
 - Error messages
-- Hint text ("正在聆听..." / "Listening...")
+- Row labels and hints in the card ("原话" / "Original", "Esc 取消" / "Esc to cancel")
 - Action button labels
 - Notification messages
 
@@ -453,3 +493,5 @@ hotkey:
 
 - Window moved (drag released)
 - Window closed
+
+Moves caused by expanding and collapsing are not saved; the saved position is always that of the dot window.
