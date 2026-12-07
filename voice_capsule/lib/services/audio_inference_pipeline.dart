@@ -634,7 +634,7 @@ class AudioInferencePipeline {
       } catch (e) {
         if (enableDebugLog) {
           // ignore: avoid_print
-          print('[Pipeline] ⚠️ cancel 收尾失败: $e');
+          print('[Pipeline] ⚠️ cancel 收尾失败: ${e.runtimeType}');
         }
       }
     }
@@ -843,7 +843,7 @@ class AudioInferencePipeline {
       // 调试：只在有识别结果或端点检测时打印
       if (enableDebugLog && (result.text.isNotEmpty || isEndpointDetected)) {
         // ignore: avoid_print
-        print('[Pipeline] 识别: "${result.text}", endpoint: $isEndpointDetected');
+        print('[Pipeline] 识别: ${result.text.length} 字, endpoint: $isEndpointDetected');
       }
       if (isEndpointDetected && !_vadTriggeredStop) {
         await _handleEndpoint();
@@ -940,7 +940,7 @@ class AudioInferencePipeline {
       // 忽略解码错误，使用已有的文本
       if (enableDebugLog) {
         // ignore: avoid_print
-        print('[Pipeline] ⚠️ _handleDeviceLost 获取文本失败: $e');
+        print('[Pipeline] ⚠️ _handleDeviceLost 获取文本失败: ${e.runtimeType}');
       }
     }
 
@@ -961,7 +961,7 @@ class AudioInferencePipeline {
 
     if (enableDebugLog) {
       // ignore: avoid_print
-      print('[Pipeline] 🔌 设备丢失，已保存文本: "$preservedText"');
+      print('[Pipeline] 🔌 设备丢失，已保存文本: ${preservedText.length} 字');
     }
   }
 
@@ -1000,7 +1000,7 @@ class AudioInferencePipeline {
       if (enableDebugLog) {
         // ignore: avoid_print
         print(
-            '[Pipeline] 🎯 VAD 端点 (PTT累积=$isPttAccumulateMode): "${finalResult.text}"');
+            '[Pipeline] 🎯 VAD 端点 (PTT累积=$isPttAccumulateMode): ${finalResult.text.length} 字');
       }
 
       // 4. 根据配置决定后续行为
@@ -1019,7 +1019,7 @@ class AudioInferencePipeline {
       // FFI 层或其他异常处理
       if (enableDebugLog) {
         // ignore: avoid_print
-        print('[Pipeline] ⚠️ _handleEndpoint 异常: $e');
+        print('[Pipeline] ⚠️ _handleEndpoint 异常: ${e.runtimeType}');
       }
       // 即使出错也尝试停止，避免用户无感知
       _stopRequested = true;

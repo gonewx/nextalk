@@ -99,7 +99,20 @@ class HotkeyController {
   int _submissionId = 0;
   Timer? _cloudLimitTimer;
   Future<void>? _cancelOperation;
-  bool configurationOpen = false;
+
+  /// 还没返回的流水线启动；被取消时包括随后的释放
+  Future<void>? _pipelineStart;
+
+  /// 提示到时自动消失，任何新状态都会取消它
+  Timer? _noticeTimer;
+
+  bool _configurationOpen = false;
+  bool get configurationOpen => _configurationOpen;
+  set configurationOpen(bool open) {
+    _configurationOpen = open;
+    // 设置窗口和提示共用一个窗口，不能被提示的计时隐藏
+    if (open) _noticeTimer?.cancel();
+  }
 
   /// 设置窗口占用时，由界面层解释阻止录音的原因。
   Future<void> Function()? onRecordingBlocked;
@@ -209,10 +222,7 @@ class HotkeyController {
       print('[HotkeyController] 正在提交中，忽略 hide');
     } else {
       // idle 状态，直接隐藏窗口
-      if (WindowService.instance.isVisible) {
-        await WindowService.instance.hide();
-        _updateState(CapsuleStateData.idle());
-      }
+      if (WindowService.instance.isVisible) await _hideAndBecomeIdle();
     }
   }
 
@@ -289,59 +299,33 @@ class HotkeyController {
   /// Story 3-7: 重试提交保存的文本 (AC15)
   /// SCP-002: 同样支持剪贴板模式
   Future<void> retrySubmit() async {
-    if (_lastRecognizedText == null || _lastRecognizedText!.isEmpty) return;
+    final text = _lastRecognizedText;
+    if (text == null || text.isEmpty || _state != HotkeyState.idle) return;
 
-    final text = _lastRecognizedText!;
+    final submission = ++_submissionId;
     _state = HotkeyState.submitting;
-    _submitInterrupted = false; // 重置中断标志 (GNOME 路径会检查此标志)
+    _submitInterrupted = false;
+    _submitCancelled = false;
     _updateState(CapsuleStateData.processing());
+    await _commit(text, submission);
+  }
 
-    // 三级注入链决策：fcitx5 → GNOME 扩展 → 剪贴板
-    final backend = await decideInjectBackend(
-      text: text,
-      fcitxAvailable: _fcitxClient!.isAvailable,
-      gnomeAvailable: _gnomeClient!.isAvailable,
-    );
-
-    if (backend != InjectBackend.fcitx) {
-      // GNOME 扩展或剪贴板模式
-      await _submitViaGnomeOrClipboard(text, backend);
-      TrayService.instance.updateStatus(TrayStatus.normal);
-      return;
-    }
-
-    // Fcitx5 模式：先隐藏窗口
-    await WindowService.instance.hide();
-    await Future.delayed(const Duration(milliseconds: 100));
-
-    await _submitTextToFcitx(text);
-
-    // 如果提交成功，重置状态
-    if (_lastRecognizedText == null) {
-      _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.idle());
-      TrayService.instance.updateStatus(TrayStatus.normal);
-    }
+  /// 复制保存的文本，在卡片里提示；失败时文本和按钮仍留在屏幕上
+  Future<void> copyPreservedText() async {
+    final text = _lastRecognizedText;
+    if (text == null || text.isEmpty || _state != HotkeyState.idle) return;
+    await _copyToClipboardWithPrompt(text, session: ++_submissionId);
   }
 
   /// Story 3-7: 放弃保存的文本并隐藏窗口
-  Future<void> discardPreservedText() async {
-    _lastRecognizedText = null;
-    await WindowService.instance.hide();
-    _state = HotkeyState.idle;
-    _updateState(CapsuleStateData.idle());
-    // 恢复托盘图标为正常状态
-    TrayService.instance.updateStatus(TrayStatus.normal);
-  }
+  Future<void> discardPreservedText() => dismissError();
 
   /// Story 3-7: 清除错误状态并隐藏窗口
   Future<void> dismissError() async {
     _lastRecognizedText = null;
-    await WindowService.instance.hide();
-    _state = HotkeyState.idle;
-    _updateState(CapsuleStateData.idle());
     // 恢复托盘图标为正常状态
     TrayService.instance.updateStatus(TrayStatus.normal);
+    await _hideAndBecomeIdle();
   }
 
   /// Story 3-7: 重试录音 (AC10: 错误状态下的恢复操作)
@@ -466,7 +450,7 @@ class HotkeyController {
       TrayService.instance.onShowDeepSeekSettings?.call();
       return;
     }
-    _submissionId++;
+    final session = ++_submissionId;
     _cloudLimitTimer?.cancel();
     _state = HotkeyState.recording;
     _submitCancelled = false;
@@ -480,18 +464,22 @@ class HotkeyController {
     // 2. 显示窗口 (AC1: 瞬间出现)
     await WindowService.instance.show();
 
-    // 3. 启动录音流水线 (AC2)
-    final error = await _pipeline!.start();
+    // 以下每次等待期间都可能已被取消，或又开始了新的录音
+    bool abandoned() =>
+        session != _submissionId || _state != HotkeyState.recording;
+    if (abandoned()) return;
+
+    // 3. 启动录音流水线 (AC2)；上一次启动被取消后可能还没返回，两次不能重叠
+    if (_pipelineStart != null) {
+      await _pipelineStart;
+      if (abandoned()) return;
+    }
+    final error = await _startPipeline(abandoned);
+    if (error == null) return;
 
     if (error != PipelineError.none) {
       // 录音启动失败，显示错误
       _handleError(error);
-      return;
-    }
-
-    // 启动期间已被取消 (如 nextalk --cancel)：立即释放麦克风
-    if (_state != HotkeyState.recording) {
-      await _pipeline!.cancel();
       return;
     }
 
@@ -505,10 +493,25 @@ class HotkeyController {
     CancelKeyService.instance.arm();
 
     // 麦克风稳定后切到"正在聆听" (不阻塞; 热麦克风时通常已就绪)
-    _switchToListeningWhenMicReady(_submissionId);
+    _switchToListeningWhenMicReady(session);
 
     // ignore: avoid_print
     print('[HotkeyController] 🎤 开始录音');
+  }
+
+  /// 启动流水线；期间录音已被取消时立即释放麦克风，返回 null
+  Future<PipelineError?> _startPipeline(bool Function() abandoned) async {
+    final done = Completer<void>();
+    _pipelineStart = done.future;
+    try {
+      final error = await _pipeline!.start();
+      if (!abandoned()) return error;
+      if (error == PipelineError.none) await _pipeline!.cancel();
+      return null;
+    } finally {
+      _pipelineStart = null;
+      done.complete();
+    }
   }
 
   Future<void> _switchToListeningWhenMicReady(int submissionId) async {
@@ -562,7 +565,7 @@ class HotkeyController {
     _lastPreviewText = '';
 
     // ignore: avoid_print
-    print('[HotkeyController] 📝 最终文本: "$finalText" (原始: "$rawText")');
+    print('[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
 
     // 用户在收尾期间按了 Esc：丢弃文本 (收尾期间 Esc 仍保持捕获)
     if (submission != _submissionId) return;
@@ -594,7 +597,7 @@ class HotkeyController {
       if (finalText.isNotEmpty) {
         _lastRecognizedText = finalText;
         // ignore: avoid_print
-        print('[HotkeyController] 💾 已保存被中断的文本: "$finalText"');
+        print('[HotkeyController] 💾 已保存被中断的文本: ${finalText.length} 字');
       }
       return;
     }
@@ -612,9 +615,17 @@ class HotkeyController {
       }
     }
 
+    await _commit(commitText, submission);
+  }
+
+  /// 把文本交给可用的后端 (停止录音后和用户重试时共用)
+  ///
+  /// 最终状态由得出结果的分支写：失败和“已复制”的提示要留在屏幕上，
+  /// 调用方返回后不能再写。Fcitx5 可能已经收到文本才报告失败，这里绝不自动重发。
+  Future<void> _commit(String text, int submission) async {
     // 4. SCP-002: 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)
     final backend = await decideInjectBackend(
-      text: commitText,
+      text: text,
       fcitxAvailable: _fcitxClient!.isAvailable,
       gnomeAvailable: _gnomeClient!.isAvailable,
     );
@@ -624,8 +635,7 @@ class HotkeyController {
       // GNOME 扩展或剪贴板模式
       // ignore: avoid_print
       print('[HotkeyController] Fcitx5 不可用，注入后端: $backend');
-      await _submitViaGnomeOrClipboard(commitText, backend,
-          session: submission);
+      await _submitViaGnomeOrClipboard(text, backend, session: submission);
       return;
     }
 
@@ -644,19 +654,14 @@ class HotkeyController {
     if (_submitInterrupted) {
       // ignore: avoid_print
       print('[HotkeyController] ⚡ 提交在焦点等待期间被中断');
-      if (commitText.isNotEmpty) {
-        _lastRecognizedText = commitText;
+      if (text.isNotEmpty) {
+        _lastRecognizedText = text;
       }
       return;
     }
 
     // 8. 提交文本到 Fcitx5 (AC4)
-    await _submitTextToFcitx(commitText, session: submission);
-
-    if (submission != _submissionId) return;
-    // 9. 重置状态
-    _state = HotkeyState.idle;
-    _updateState(CapsuleStateData.idle());
+    await _submitTextToFcitx(text, session: submission);
   }
 
   /// 润色中时取消润色 (最终上屏原文)，返回 true 表示本次操作已被处理
@@ -698,7 +703,7 @@ class HotkeyController {
       ]);
     } catch (e) {
       // ignore: avoid_print
-      print('[HotkeyController] ⚠️ 润色异常，使用原文: $e');
+      print('[HotkeyController] ⚠️ 润色异常，使用原文: ${e.runtimeType}');
       outcome =
           PolishOutcome(text: original, usedOriginal: true, reason: 'error');
     }
@@ -725,7 +730,7 @@ class HotkeyController {
       onPolishFallback?.call(outcome);
     } catch (e) {
       // ignore: avoid_print
-      print('[HotkeyController] ⚠️ onPolishFallback 异常: $e');
+      print('[HotkeyController] ⚠️ onPolishFallback 异常: ${e.runtimeType}');
     }
   }
 
@@ -765,11 +770,9 @@ class HotkeyController {
     final committed = await _gnomeClient!.commitText(text);
     if (submission != _submissionId) return;
     if (committed) {
-      _lastRecognizedText = null; // 成功后清空
       // ignore: avoid_print
       print('[HotkeyController] ✅ 文本已通过 GNOME 扩展提交');
-      _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.idle());
+      _onCommitted();
       return;
     }
 
@@ -787,9 +790,7 @@ class HotkeyController {
     CancelKeyService.instance.disarm();
     // ignore: avoid_print
     print('[HotkeyController] 🚫 提交已被用户取消');
-    await WindowService.instance.hide();
-    _state = HotkeyState.idle;
-    _updateState(CapsuleStateData.idle());
+    await _hideAndBecomeIdle();
     return true;
   }
 
@@ -814,9 +815,27 @@ class HotkeyController {
       return settings.textPostProcessor.process(punctuated);
     } catch (e) {
       // ignore: avoid_print
-      print('[HotkeyController] ⚠️ 文本后处理失败，使用原文: $e');
+      print('[HotkeyController] ⚠️ 文本后处理失败，使用原文: ${e.runtimeType}');
       return text;
     }
+  }
+
+  void _becomeIdle() {
+    _state = HotkeyState.idle;
+    _updateState(CapsuleStateData.idle());
+  }
+
+  /// 隐藏窗口并回到空闲；隐藏期间已开始新会话时，状态归新会话所有
+  Future<void> _hideAndBecomeIdle() async {
+    final session = _submissionId;
+    await WindowService.instance.hide();
+    if (session == _submissionId) _becomeIdle();
+  }
+
+  void _onCommitted() {
+    _lastRecognizedText = null;
+    TrayService.instance.updateStatus(TrayStatus.normal);
+    _becomeIdle();
   }
 
   /// 提交文本到 Fcitx5 (仅用于 Fcitx5 可用时)
@@ -824,14 +843,17 @@ class HotkeyController {
   Future<void> _submitTextToFcitx(String text, {int? session}) async {
     final submission = session ?? _submissionId;
     if (submission != _submissionId) return;
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      _becomeIdle();
+      return;
+    }
 
     try {
       await _fcitxClient!.sendText(text);
       if (submission != _submissionId) return;
-      _lastRecognizedText = null; // 成功后清空
       // ignore: avoid_print
       print('[HotkeyController] ✅ 文本已提交');
+      _onCommitted();
     } on FcitxError catch (e) {
       if (submission != _submissionId) return;
       // 连接失败时先尝试 GNOME 扩展，再降级剪贴板 (三级注入链)
@@ -844,9 +866,9 @@ class HotkeyController {
         final committed = available && await _gnomeClient!.commitText(text);
         if (submission != _submissionId) return;
         if (committed) {
-          _lastRecognizedText = null; // 成功后清空
           // ignore: avoid_print
           print('[HotkeyController] ✅ 文本已通过 GNOME 扩展提交 (fcitx5 fallback)');
+          _onCommitted();
           return;
         }
         // 重新显示窗口（已隐藏），使用剪贴板模式
@@ -888,10 +910,7 @@ class HotkeyController {
     if (submission != _submissionId) return;
     if (text.isEmpty) {
       // 没有文本，直接隐藏窗口
-      await WindowService.instance.hide();
-      if (submission != _submissionId) return;
-      _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.idle());
+      await _hideAndBecomeIdle();
       return;
     }
 
@@ -899,29 +918,20 @@ class HotkeyController {
       await Clipboard.setData(ClipboardData(text: text));
       if (submission != _submissionId) return;
       _lastRecognizedText = null; // 成功复制后清空
+      TrayService.instance.updateStatus(TrayStatus.normal);
 
       // ignore: avoid_print
-      print('[HotkeyController] 📋 文本已复制到剪贴板: "$text"');
+      print('[HotkeyController] 📋 文本已复制到剪贴板: ${text.length} 字');
 
-      // 窗口保持显示，更新状态显示提示
+      // 窗口保持显示，更新状态显示提示，到时自动隐藏 (见 _noticeDuration)
       _state = HotkeyState.idle;
       _updateState(CapsuleStateData.copiedToClipboard(text: text));
-
-      // 2秒后自动隐藏窗口
-      Future.delayed(const Duration(seconds: 2), () {
-        if (submission == _submissionId &&
-            _state == HotkeyState.idle &&
-            !configurationOpen) {
-          WindowService.instance.hide();
-          _updateState(CapsuleStateData.idle());
-        }
-      });
     } catch (e) {
       if (submission != _submissionId) return;
       // 剪贴板也失败，保存文本显示错误
       _lastRecognizedText = text;
       // ignore: avoid_print
-      print('[HotkeyController] ❌ 复制到剪贴板失败: $e');
+      print('[HotkeyController] ❌ 复制到剪贴板失败: ${e.runtimeType}');
       _updateState(CapsuleStateData.error(
         CapsuleErrorType.socketError,
         preservedText: text,
@@ -937,7 +947,7 @@ class HotkeyController {
   void _onEndpoint(EndpointEvent event) {
     // ignore: avoid_print
     print('[HotkeyController] 🔔 VAD 端点: isVad=${event.isVadTriggered}, '
-        'text="${event.finalText}", duration=${event.durationMs}ms, '
+        'text=${event.finalText.length} 字, duration=${event.durationMs}ms, '
         'deviceLost=${event.isDeviceLost}');
 
     // Story 3-7 AC13: 设备断开时保存文本并显示警告
@@ -969,43 +979,7 @@ class HotkeyController {
     TrayService.instance.updateStatus(TrayStatus.warning);
 
     // ignore: avoid_print
-    print('[HotkeyController] 🔌 设备丢失，已保存文本: "$preservedText"');
-  }
-
-  /// VAD 触发的提交 (无需再次 stop)
-  /// SCP-002: 同样支持剪贴板模式
-  Future<void> _submitFromVad(String finalText) async {
-    _state = HotkeyState.submitting;
-    _submitInterrupted = false; // 重置中断标志 (GNOME 路径会检查此标志)
-
-    // 1. 更新 UI 状态
-    _updateState(CapsuleStateData.processing());
-
-    // 2. 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)
-    final backend = await decideInjectBackend(
-      text: finalText,
-      fcitxAvailable: _fcitxClient!.isAvailable,
-      gnomeAvailable: _gnomeClient!.isAvailable,
-    );
-
-    if (backend != InjectBackend.fcitx) {
-      // GNOME 扩展或剪贴板模式
-      await _submitViaGnomeOrClipboard(finalText, backend);
-      return;
-    }
-
-    // 3. Fcitx5 模式：先隐藏窗口 (Wayland 焦点修复)
-    await WindowService.instance.hide();
-
-    // 4. 等待焦点恢复
-    await Future.delayed(const Duration(milliseconds: 100));
-
-    // 5. 提交文本
-    await _submitTextToFcitx(finalText);
-
-    // 6. 重置状态
-    _state = HotkeyState.idle;
-    _updateState(CapsuleStateData.idle());
+    print('[HotkeyController] 🔌 设备丢失，已保存文本: ${preservedText.length} 字');
   }
 
   /// 识别结果处理 (更新 UI 文本)
@@ -1101,8 +1075,22 @@ class HotkeyController {
     };
   }
 
+  /// 提示停留多久后自动消失；null 表示不自动消失
+  static Duration? _noticeDuration(CapsuleStateData data) {
+    if (data.state == CapsuleState.copiedToClipboard) {
+      return const Duration(seconds: 2);
+    }
+    if (data.state == CapsuleState.error && !data.hasErrorActions) {
+      return const Duration(seconds: 8);
+    }
+    return null;
+  }
+
   /// 更新 UI 状态
   void _updateState(CapsuleStateData stateData) {
+    _noticeTimer?.cancel();
+    final duration = _noticeDuration(stateData);
+    if (duration != null) _noticeTimer = Timer(duration, dismissError);
     if (_stateController != null && !_stateController!.isClosed) {
       _stateController!.add(stateData);
     }
@@ -1111,6 +1099,7 @@ class HotkeyController {
   /// 释放资源
   Future<void> dispose() async {
     _cloudLimitTimer?.cancel();
+    _noticeTimer?.cancel();
     _submissionId++;
     await _endpointSubscription?.cancel();
     await _resultSubscription?.cancel();

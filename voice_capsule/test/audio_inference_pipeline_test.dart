@@ -1504,4 +1504,36 @@ void main() {
       await pipeline.dispose();
     });
   });
+
+  test('打开调试输出时也不打印识别的文字', () async {
+    const spoken = '明天下午三点开会';
+    final printed = <String>[];
+    await runZoned(() async {
+      for (final lost in [false, true]) {
+        final capture = MockAudioCapture();
+        final engine = MockASREngine()
+          ..setReady(true)
+          ..setResultText(spoken)
+          ..triggerEndpointAfterCalls = lost ? 0 : 1;
+        final pipeline = AudioInferencePipeline(
+          audioCapture: capture,
+          asrEngine: engine,
+          modelManager: MockModelManager(),
+          enableDebugLog: true,
+        );
+        await pipeline.start();
+        if (lost) capture.setReadError(AudioCaptureError.deviceUnavailable);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await pipeline.stop();
+        await pipeline.dispose();
+      }
+    }, zoneSpecification: ZoneSpecification(
+      print: (self, parent, zone, line) => printed.add(line),
+    ));
+    for (final event in ['识别:', 'VAD 端点', '设备丢失']) {
+      expect(printed.where((line) => line.contains(event)), isNotEmpty,
+          reason: '没有走到要检查的输出: $event');
+    }
+    expect(printed.where((line) => line.contains(spoken)), isEmpty);
+  });
 }

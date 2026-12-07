@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../constants/settings_constants.dart';
@@ -469,7 +468,7 @@ class _NextalkAppState extends State<NextalkApp> {
           data: waiting ? _dotData : _data,
           translateTarget: SettingsService.instance.translateTarget,
           expandUpward: window.cardUpward.value,
-          actions: _hasErrorActions(_data)
+          actions: _data.hasErrorActions
               ? _buildErrorActions(context, _data)
               : null,
           onRegionChanged: (region) {
@@ -485,38 +484,13 @@ class _NextalkAppState extends State<NextalkApp> {
     );
   }
 
-  bool _hasErrorActions(CapsuleStateData data) =>
-      data.state == CapsuleState.error &&
-      _shouldShowErrorActions(data.errorType);
-
   /// 显示错误操作按钮时，阻止快捷键自动隐藏窗口
   void _updateAutoHide() {
-    final needed = _hasErrorActions(_data);
+    final needed = _data.hasErrorActions;
     if (needed == _errorActions) return;
     _errorActions = needed;
     if (_settingsOpen || _windowTransition) return;
     WindowService.instance.preventAutoHide = needed;
-  }
-
-  /// 判断是否应该显示错误操作按钮
-  /// Story 3-7 AC10: 错误状态下提供可操作的恢复按钮
-  bool _shouldShowErrorActions(CapsuleErrorType? errorType) {
-    if (errorType == null) return false;
-    return switch (errorType) {
-      // 音频相关
-      CapsuleErrorType.audioNoDevice => true,
-      CapsuleErrorType.audioDeviceBusy => true,
-      CapsuleErrorType.audioDeviceLost => true,
-      CapsuleErrorType.audioInitFailed => true,
-      // 模型相关 (AC8-AC10)
-      CapsuleErrorType.modelNotFound => true,
-      CapsuleErrorType.modelIncomplete => true,
-      CapsuleErrorType.modelCorrupted => true,
-      CapsuleErrorType.modelLoadFailed => true,
-      // Socket 相关
-      CapsuleErrorType.socketError => true,
-      _ => false,
-    };
   }
 
   /// 根据错误类型构建操作按钮
@@ -560,8 +534,7 @@ class _NextalkAppState extends State<NextalkApp> {
           if (hasPreservedText)
             ErrorAction(
               label: l10n?.actionCopyText ?? '复制文本',
-              onPressed: () =>
-                  _copyPreservedText(context, state.preservedText!),
+              onPressed: () => HotkeyController.instance.copyPreservedText(),
             ),
           ErrorAction(
             label: l10n?.actionClose ?? '关闭',
@@ -577,8 +550,7 @@ class _NextalkAppState extends State<NextalkApp> {
           if (hasPreservedText) ...[
             ErrorAction(
               label: l10n?.actionCopyText ?? '复制文本',
-              onPressed: () =>
-                  _copyPreservedText(context, state.preservedText!),
+              onPressed: () => HotkeyController.instance.copyPreservedText(),
             ),
             ErrorAction(
               label: l10n?.actionRetrySubmit ?? '重试提交',
@@ -671,21 +643,6 @@ class _NextalkAppState extends State<NextalkApp> {
             isPrimary: true,
           ),
         ];
-    }
-  }
-
-  /// 复制保护的文本到剪贴板
-  /// Story 3-8: 使用国际化的 SnackBar 提示
-  Future<void> _copyPreservedText(BuildContext context, String text) async {
-    await Clipboard.setData(ClipboardData(text: text));
-    if (context.mounted) {
-      final l10n = AppLocalizations.of(context);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n?.notifyTextCopied ?? '文本已复制到剪贴板'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     }
   }
 }

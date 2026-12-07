@@ -141,6 +141,9 @@ class FlutterWindowBackend with WindowListener {
   /// 最近一次 show()/hide() 的意图，等待期间可能已经改变
   bool _shouldShow = false;
 
+  /// 还没返回的映射；期间只记下显示或隐藏的意图，返回后照 [_shouldShow] 处理
+  Future<void>? _mapping;
+
   /// 未完成的隐藏和随后的收起
   Future<void>? _hiding;
 
@@ -236,7 +239,9 @@ class FlutterWindowBackend with WindowListener {
       }
     }
 
-    final mapping = _mapCapsule();
+    final pending = _mapping;
+    if (pending != null) return pending;
+    final mapping = _mapping = _mapCapsule();
     _geometryChain = mapping.then((_) {}, onError: (Object _) {});
     await mapping;
   }
@@ -252,15 +257,25 @@ class FlutterWindowBackend with WindowListener {
         // (实测首次按键多等约 50ms)，推迟录音开始
         // 位置随映射一起提交，否则会先在上次卡片的位置出现约 50ms
         final dot = _card?.dotPosition ?? _placedPosition;
-        await Future.wait([
-          _channel.invokeMethod<void>(
-              'showCapsule',
-              dot == null
-                  ? null
-                  : _boundsArguments(dot & WindowConstants.defaultWindowSize)),
-          windowManager.setSkipTaskbar(true),
-        ]);
+        try {
+          await Future.wait([
+            _channel.invokeMethod<void>(
+                'showCapsule',
+                dot == null
+                    ? null
+                    : _boundsArguments(
+                        dot & WindowConstants.defaultWindowSize)),
+            windowManager.setSkipTaskbar(true),
+          ]);
+        } finally {
+          _mapping = null;
+        }
         _isVisible = true;
+        if (!_shouldShow) {
+          // 映射期间已要求隐藏。不等它：被取消的录音不能卡在这里
+          unawaited(hide().catchError((Object _) {}));
+          return;
+        }
 
         // 在窗口可见后再设置位置
         await Future.delayed(const Duration(milliseconds: 50));
@@ -290,6 +305,7 @@ class FlutterWindowBackend with WindowListener {
     if (!_isInitialized) return;
     _shouldShow = false;
     _showAfterHide = false;
+    // 映射还没返回时，现在隐藏会被它盖掉，由 _mapCapsule 在返回后隐藏
     if (!_isVisible) return;
 
     _session++;

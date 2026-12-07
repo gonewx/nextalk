@@ -703,7 +703,7 @@ class SenseVoiceEngine implements ASREngine {
       if (enableDebugLog && result.isNotEmpty) {
         // ignore: avoid_print
         print(
-            '[SenseVoiceEngine] 识别结果: "${result.text}" (lang=${result.lang}, emotion=${result.emotion})');
+            '[SenseVoiceEngine] 识别结果: ${result.text.length} 字 (lang=${result.lang}, emotion=${result.emotion})');
       }
 
       return result;
@@ -711,7 +711,7 @@ class SenseVoiceEngine implements ASREngine {
       SherpaOnnxOfflineBindings.destroyOfflineStream(stream);
       if (enableDebugLog) {
         // ignore: avoid_print
-        print('[SenseVoiceEngine] ❌ 识别异常: $e');
+        print('[SenseVoiceEngine] ❌ 识别异常: ${e.runtimeType}');
       }
       return ASRResult.empty();
     }
@@ -775,7 +775,7 @@ class SenseVoiceEngine implements ASREngine {
       SherpaOnnxOfflineBindings.destroyOfflineRecognizerResult(resultPtr);
       if (enableDebugLog) {
         // ignore: avoid_print
-        print('[SenseVoiceEngine] ❌ 结果解析异常: $e');
+        print('[SenseVoiceEngine] ❌ 结果解析异常: ${e.runtimeType}');
       }
       return ASRResult.empty();
     }

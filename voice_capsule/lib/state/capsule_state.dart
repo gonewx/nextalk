@@ -128,6 +128,18 @@ class CapsuleStateData {
   /// 润色中：当前阶段，非润色状态为 null
   final PolishStage? polishStage;
 
+  /// 错误卡片上是否有操作按钮
+  /// Story 3-7 AC10: 有按钮的错误等用户处理，没有按钮的到时自动消失
+  bool get hasErrorActions =>
+      state == CapsuleState.error &&
+      switch (errorType) {
+        CapsuleErrorType.audioPermissionDenied ||
+        CapsuleErrorType.unknown ||
+        null =>
+          false,
+        _ => true,
+      };
+
   /// 错误消息映射
   /// Story 3-8: 使用 LanguageService 国际化
   String get displayMessage {

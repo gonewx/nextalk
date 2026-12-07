@@ -163,7 +163,7 @@ class GnomeInjectClient {
       print('[GnomeInjectClient] ❌ CommitText 返回失败: $result');
     } catch (e) {
       // ignore: avoid_print
-      print('[GnomeInjectClient] ❌ CommitText 调用异常: $e');
+      print('[GnomeInjectClient] ❌ CommitText 调用异常: ${e.runtimeType}');
     }
     _availableCache = null; // 失败使缓存失效，下次提交重新探测
     return false;

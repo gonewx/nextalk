@@ -927,6 +927,126 @@ void main() {
       expect(backend.isVisible, isFalse);
     });
 
+    group('映射还没返回', () {
+      late Completer<void> mapGate;
+      late Future<void> showing;
+
+      /// 卡住映射并要求显示，等请求发到原生一侧
+      Future<void> startMapping() async {
+        await createBackend(saved(bottom));
+        mapPseudoPosition = const Offset(58, 0);
+        onMapConfigureEvent = () => backend.onWindowMove();
+        mapGate = Completer();
+        intercept = (call) async {
+          if (call.method == 'show') await mapGate.future;
+        };
+        showing = backend.show();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(nativeVisible, isFalse);
+      }
+
+      test('要求隐藏：hide() 马上返回，映射完成后窗口消失，不写入位置', () async {
+        await startMapping();
+        await backend.hide().timeout(const Duration(milliseconds: 100));
+        mapGate.complete();
+        await showing;
+        await settleDebounce();
+        expect(nativeVisible, isFalse);
+        expect(backend.isVisible, isFalse);
+        expect(backend.contentVisible.value, isFalse);
+        expect(await readStored(), (bottom.dx, bottom.dy));
+
+        await backend.show();
+        expect(nativeVisible, isTrue);
+        expect(backend.contentVisible.value, isTrue);
+        expect(bounds, bottom & dotSize);
+      });
+
+      test('随后的隐藏卡住也不拖住 show()', () async {
+        await startMapping();
+        await backend.hide();
+        final hideGate = Completer<void>();
+        intercept = (call) async {
+          if (call.method == 'show') await mapGate.future;
+          if (call.method == 'hide') await hideGate.future;
+        };
+        mapGate.complete();
+        await showing.timeout(const Duration(milliseconds: 200));
+        hideGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(nativeVisible, isFalse);
+        expect(backend.isVisible, isFalse);
+      });
+
+      test('隐藏后又要求显示：只映射一次，窗口留下', () async {
+        await startMapping();
+        await backend.hide();
+        final again = backend.show();
+        mapGate.complete();
+        await Future.wait([showing, again]);
+        await settleCollapse();
+        expect(nativeVisible, isTrue);
+        expect(backend.isVisible, isTrue);
+        expect(backend.contentVisible.value, isTrue);
+        expect(mappedAt, hasLength(1));
+        expect(bounds, bottom & dotSize);
+        await backend.hide();
+        expect(nativeVisible, isFalse);
+      });
+
+      test('显示、隐藏交替多次：以最后一次为准', () async {
+        for (final visible in [true, false]) {
+          await startMapping();
+          final requests = <Future<void>>[showing];
+          for (var i = 0; i < 3; i++) {
+            requests
+              ..add(backend.hide())
+              ..add(backend.show());
+          }
+          if (!visible) requests.add(backend.hide());
+          mapGate.complete();
+          await Future.wait(requests);
+          await settleCollapse();
+          expect(nativeVisible, visible);
+          expect(backend.isVisible, visible);
+          expect(backend.contentVisible.value, visible);
+          await backend.dispose();
+        }
+      });
+
+      test('正要展开时隐藏：不会放大隐藏的窗口', () async {
+        await startMapping();
+        final expanding = backend.expandCard();
+        await backend.hide();
+        mapGate.complete();
+        await Future.wait([showing, expanding]);
+        await settleCollapse();
+        expect(nativeVisible, isFalse);
+        expect(bounds.size, dotSize);
+      });
+
+      test('映射完成后的隐藏期间又要求显示，窗口最终可见', () async {
+        await startMapping();
+        await backend.hide();
+        mapGate.complete();
+        await showing;
+        await backend.show();
+        await settleCollapse();
+        expect(nativeVisible, isTrue);
+        expect(backend.isVisible, isTrue);
+        expect(backend.contentVisible.value, isTrue);
+      });
+
+      test('映射失败后仍能再次显示', () async {
+        await startMapping();
+        mapGate.completeError(PlatformException(code: 'x'));
+        await expectLater(showing, throwsA(isA<PlatformException>()));
+        intercept = null;
+        await backend.show();
+        expect(nativeVisible, isTrue);
+      });
+    });
+
     test('放大由一个原生请求同时改变位置和大小', () async {
       await showDot(bottom);
       calls.clear();

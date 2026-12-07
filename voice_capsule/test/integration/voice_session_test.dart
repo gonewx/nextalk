@@ -1,0 +1,983 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:voice_capsule/app/nextalk_app.dart';
+import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/constants/window_constants.dart';
+import 'package:voice_capsule/services/asr/deepseek_asr_client.dart';
+import 'package:voice_capsule/services/asr/deepseek_asr_engine.dart';
+import 'package:voice_capsule/services/audio_capture.dart';
+import 'package:voice_capsule/services/audio_inference_pipeline.dart';
+import 'package:voice_capsule/services/cancel_key_service.dart';
+import 'package:voice_capsule/services/fcitx_client.dart';
+import 'package:voice_capsule/services/gnome_inject_client.dart';
+import 'package:voice_capsule/services/hotkey_controller.dart';
+import 'package:voice_capsule/services/language_service.dart';
+import 'package:voice_capsule/services/model_manager.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/tray_service.dart';
+import 'package:voice_capsule/services/window_service.dart';
+import 'package:voice_capsule/state/capsule_state.dart';
+import 'package:voice_capsule/ui/settings/settings_window.dart';
+import 'package:voice_capsule/ui/voice_card.dart';
+import 'package:voice_capsule/ui/voice_orb.dart';
+
+const original = '明天下午三点开会';
+const polished = '明天下午三点，开会。';
+const translated = 'Meeting at three tomorrow.';
+
+class _ReadyModelManager extends ModelManager {
+  @override
+  bool isEngineReady(EngineType engineType) => true;
+}
+
+/// 假麦克风和识别引擎：每一步都可以卡住
+class _Pipeline extends AudioInferencePipeline {
+  _Pipeline()
+      : super(
+            audioCapture: AudioCapture(),
+            asrEngine: DeepSeekAsrEngine(),
+            modelManager: ModelManager());
+
+  final results = StreamController<String>.broadcast();
+  final endpoints = StreamController<EndpointEvent>.broadcast();
+  bool cloud = false;
+  String transcript = original;
+  Object? stopError;
+  PipelineError startError = PipelineError.none;
+  Completer<void>? startGate;
+  Completer<void>? stopGate;
+  Completer<void> ready = Completer();
+
+  /// 麦克风是否开着，以及是否有两次启动重叠
+  bool running = false;
+  bool starting = false;
+  bool overlapped = false;
+  int starts = 0;
+
+  @override
+  bool get isCloud => cloud;
+  @override
+  Stream<String> get resultStream => results.stream;
+  @override
+  Stream<EndpointEvent> get endpointStream => endpoints.stream;
+  @override
+  Future<void> get micReady => ready.future;
+
+  @override
+  Future<PipelineError> start() async {
+    starts++;
+    overlapped |= starting || running;
+    starting = true;
+    ready = Completer();
+    await startGate?.future;
+    starting = false;
+    if (startError == PipelineError.none) running = true;
+    return startError;
+  }
+
+  @override
+  Future<String> stop() async {
+    if (!running) return '';
+    await stopGate?.future;
+    running = false;
+    if (stopError != null) throw stopError!;
+    return transcript;
+  }
+
+  @override
+  Future<void> cancel() async {
+    if (stopGate?.isCompleted == false) stopGate!.complete();
+    running = false;
+  }
+}
+
+class _Fcitx extends FcitxClient {
+  bool available = true;
+
+  /// 文字已经发出之后报告的失败
+  Object? error;
+  Completer<void>? gate;
+  final sent = <String>[];
+
+  /// 每次发送时窗口是否还挡着目标应用
+  final mappedWhenSent = <bool>[];
+  late bool Function() isMapped;
+
+  @override
+  Future<bool> isAvailable() async => available;
+
+  @override
+  Future<void> sendText(String text) async {
+    sent.add(text);
+    mappedWhenSent.add(isMapped());
+    await gate?.future;
+    if (error != null) throw error!;
+  }
+}
+
+/// 绝不能用默认的后端：它会往用户当前的窗口上屏
+class _Gnome implements GnomeInjectBackend {
+  bool available = false;
+  String reply = 'OK';
+  final sent = <String>[];
+
+  @override
+  Future<bool> probe() async => available;
+  @override
+  Future<String> commitText(String text) async {
+    sent.add(text);
+    return reply;
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _Polisher implements Polisher {
+  Completer<PolishOutcome>? gate;
+  late void Function(PolishStage stage, String partial) onPartial;
+
+  @override
+  bool get modelReady => true;
+  @override
+  Future<void> prewarm() async {}
+  @override
+  Future<PolishOutcome> run(
+    String original,
+    SubmitMode mode, {
+    void Function(PolishStage stage, String partial)? onPartial,
+    PolishCancel? cancel,
+  }) {
+    this.onPartial = onPartial!;
+    return (gate = Completer()).future;
+  }
+}
+
+/// 真实的 HotkeyController、NextalkApp 和窗口后端连在一起；
+/// 只有平台通道、录音流水线和上屏客户端是假的。
+/// 显示、隐藏和大小以假的原生窗口为准，不看程序内部的状态
+void main() {
+  const workArea = Rect.fromLTWH(0, 0, 1920, 1080);
+  const dotSize = WindowConstants.defaultWindowSize;
+  const cardSize = WindowConstants.cardWindowSize;
+  const at = Offset(700, 300);
+
+  final controller = HotkeyController.instance;
+  final service = WindowService.instance;
+  final card = find.byKey(VoicePanel.cardKey);
+  final orb = find.byType(VoiceOrb);
+  final copied = find.text('已复制到剪贴板，请粘贴');
+
+  late StreamController<CapsuleStateData> states;
+  late _Pipeline pipeline;
+  late _Fcitx fcitx;
+  late _Gnome gnome;
+  late _Polisher polisher;
+  late Rect bounds;
+  late bool mapped;
+  late Completer<void>? mapGate;
+  late Completer<void>? hideGate;
+  late List<String> clipboard;
+  late bool clipboardFails;
+  late List<String> printed;
+
+  Future<void> run(WidgetTester tester, int ms) async {
+    for (var i = 0; i < ms; i += 10) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> start(WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      WindowConstants.positionXKey: at.dx,
+      WindowConstants.positionYKey: at.dy,
+    });
+    bounds = Offset.zero & dotSize;
+    mapped = false;
+    mapGate = null;
+    hideGate = null;
+    clipboard = [];
+    clipboardFails = false;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = dotSize;
+
+    void setBounds(Map<String, dynamic> a) {
+      bounds = Rect.fromLTWH(
+          (a['x'] as num?)?.toDouble() ?? bounds.left,
+          (a['y'] as num?)?.toDouble() ?? bounds.top,
+          (a['width'] as num?)?.toDouble() ?? bounds.width,
+          (a['height'] as num?)?.toDouble() ?? bounds.height);
+      tester.view.physicalSize = bounds.size;
+    }
+
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('window_manager'),
+        (call) async {
+      switch (call.method) {
+        case 'getBounds':
+          return {
+            'x': bounds.left,
+            'y': bounds.top,
+            'width': bounds.width,
+            'height': bounds.height
+          };
+        case 'setBounds':
+          setBounds((call.arguments as Map).cast<String, dynamic>());
+        case 'show':
+          mapped = true;
+        case 'hide':
+          await hideGate?.future;
+          mapped = false;
+      }
+      return call.method.startsWith('is') ? false : null;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('nextalk/window'),
+        (call) async {
+      switch (call.method) {
+        case 'showCapsule':
+          await mapGate?.future;
+          if (call.arguments != null) {
+            setBounds((call.arguments as Map).cast<String, dynamic>());
+          }
+          mapped = true;
+        case 'setBounds':
+          setBounds((call.arguments as Map).cast<String, dynamic>());
+        case 'getPosition':
+          return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
+      }
+      return null;
+    });
+    final display = {
+      'id': '1',
+      'name': '1',
+      'size': {'width': workArea.width, 'height': workArea.height},
+      'visiblePosition': {'dx': 0.0, 'dy': 0.0},
+      'visibleSize': {'width': workArea.width, 'height': workArea.height},
+      'scaleFactor': 1.0
+    };
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('dev.leanflutter.plugins/screen_retriever'),
+        (call) async => switch (call.method) {
+              'getCursorScreenPoint' => {'dx': 0.0, 'dy': 0.0},
+              'getAllDisplays' => {
+                  'displays': [display]
+                },
+              _ => display,
+            });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (clipboardFails) {
+          throw PlatformException(
+              code: 'clipboard', message: '${call.arguments}');
+        }
+        clipboard.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+
+    states = StreamController.broadcast();
+    pipeline = _Pipeline();
+    fcitx = _Fcitx()..isMapped = () => mapped;
+    gnome = _Gnome();
+    polisher = _Polisher();
+    await service.initialize();
+    await controller.initialize(
+      pipeline: pipeline,
+      fcitxClient: fcitx,
+      stateController: states,
+      gnomeInjectClient:
+          GnomeInjectClient(backend: gnome, negativeCacheTtl: Duration.zero),
+      polisher: polisher,
+    );
+    // 读取着色器是真实 I/O，完成和通知都要在 runAsync 里等
+    await tester.runAsync(VoiceOrb.preload);
+    await tester.pumpWidget(NextalkApp(
+        stateController: states, modelManager: _ReadyModelManager()));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await run(tester, 200);
+  }
+
+  /// 在用例自己的假时钟里收拾，中途失败也不会卡住后面的用例
+  Future<void> finish(WidgetTester tester) async {
+    for (final gate in [
+      mapGate,
+      hideGate,
+      pipeline.startGate,
+      pipeline.stopGate,
+      fcitx.gate
+    ]) {
+      if (gate?.isCompleted == false) gate!.complete();
+    }
+    await run(tester, 1000);
+    // 取消订阅的 Future 不在假时钟里完成，等它会卡住
+    unawaited(controller.dispose());
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpWidget(const SizedBox());
+    await run(tester, 1000);
+    await service.dispose();
+    await states.close();
+    service.preventAutoHide = false;
+    tester.view.reset();
+  }
+
+  late Directory dir;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('voice-session-test');
+    CancelKeyService.markerPathOverride = '${dir.path}/recording';
+    CancelKeyService.gnomeEnabled = false;
+    controller.rebuildTrayMenu = () async {};
+  });
+  tearDown(() {
+    CancelKeyService.markerPathOverride = null;
+    CancelKeyService.gnomeEnabled = true;
+    controller.rebuildTrayMenu = () => TrayService.instance.rebuildMenu();
+    dir.deleteSync(recursive: true);
+  });
+
+  /// 每个用例都检查：识别、润色、翻译的文字没有进入标准输出
+  void sessionTest(String name, Future<void> Function(WidgetTester) body) {
+    testWidgets(name, (tester) async {
+      printed = [];
+      await runZoned(() async {
+        await start(tester);
+        try {
+          await body(tester);
+        } finally {
+          await finish(tester);
+        }
+      }, zoneSpecification: ZoneSpecification(
+        print: (self, parent, zone, line) => printed.add(line),
+      ));
+      for (final text in [original, polished, translated]) {
+        expect(printed.where((line) => line.contains(text)), isEmpty,
+            reason: '输出里有用户说的话');
+      }
+    });
+  }
+
+  void expectHidden() {
+    expect(mapped, isFalse, reason: '窗口应该隐藏');
+    expect(bounds, at & dotSize, reason: '隐藏后恢复圆点的大小和位置');
+    expect(card, findsNothing);
+    expect(orb, findsNothing);
+  }
+
+  void expectDot(WidgetTester tester, OrbPhase phase) {
+    expect(mapped, isTrue, reason: '窗口应该显示');
+    expect(card, findsNothing);
+    expect(tester.widget<VoiceOrb>(orb).phase, phase);
+  }
+
+  void expectCard(Finder content) {
+    expect(mapped, isTrue, reason: '窗口应该显示');
+    expect(bounds.size, cardSize);
+    expect(find.descendant(of: card, matching: content), findsOneWidget);
+  }
+
+  /// 按一次快捷键，等窗口和流水线有反应
+  Future<void> press(WidgetTester tester,
+      [SubmitMode mode = SubmitMode.plain]) async {
+    unawaited(controller.toggle(mode: mode));
+    await run(tester, 100);
+  }
+
+  /// 按键、麦克风就绪、说话，直到卡片上出现文字
+  Future<void> speak(WidgetTester tester, [String text = original]) async {
+    await press(tester);
+    expectDot(tester, OrbPhase.preparing);
+    pipeline.ready.complete();
+    await run(tester, 20);
+    expectDot(tester, OrbPhase.recording);
+    pipeline.results.add(text);
+    await run(tester, 100);
+    expectCard(find.text(text));
+  }
+
+  /// 说完一句，上屏失败，停在错误卡片
+  Future<void> failCommit(WidgetTester tester,
+      [FcitxError error = FcitxError.sendFailed]) async {
+    await speak(tester);
+    fcitx.error = error;
+    await press(tester);
+    await run(tester, 600);
+    expectCard(find.text('重试提交'));
+    expect(fcitx.sent, [original]);
+  }
+
+  Future<void> failDeepSeek(WidgetTester tester) async {
+    pipeline.cloud = true;
+    pipeline.stopError = const DeepSeekException('timeout');
+    await speak(tester);
+    await press(tester);
+    await run(tester, 100);
+    expectCard(find.text(const DeepSeekException('timeout').message(true)));
+  }
+
+  group('完整会话', () {
+    sessionTest('普通：圆点、卡片、上屏一次、消失', (tester) async {
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expect(fcitx.mappedWhenSent, [false], reason: '先隐藏再上屏');
+      expectHidden();
+      expect(clipboard, isEmpty);
+    });
+
+    sessionTest('润色：卡片显示原话和润色结果，上屏润色结果', (tester) async {
+      await speak(tester);
+      await press(tester, SubmitMode.polish);
+      expectCard(find.text('正在润色…'));
+      expectCard(find.text(original));
+      polisher.onPartial(PolishStage.polishing, polished);
+      await run(tester, 50);
+      expectCard(find.text(polished));
+      polisher.gate!
+          .complete(const PolishOutcome(text: polished, usedOriginal: false));
+      await run(tester, 250);
+      expect(fcitx.sent, [polished]);
+      expect(fcitx.mappedWhenSent, [false]);
+      expectHidden();
+    });
+
+    sessionTest('翻译：卡片同时显示原话、润色和译文，上屏译文', (tester) async {
+      await speak(tester);
+      await press(tester, SubmitMode.translate);
+      polisher.onPartial(PolishStage.polishing, polished);
+      polisher.onPartial(PolishStage.translating, translated);
+      await run(tester, 50);
+      for (final text in [original, polished, translated]) {
+        expectCard(find.text(text));
+      }
+      polisher.gate!
+          .complete(const PolishOutcome(text: translated, usedOriginal: false));
+      await run(tester, 250);
+      expect(fcitx.sent, [translated]);
+      expectHidden();
+    });
+
+    sessionTest('润色出错：上屏原话，异常里的文字不进输出', (tester) async {
+      await speak(tester);
+      await press(tester, SubmitMode.polish);
+      polisher.gate!.completeError(const FormatException('bad', original));
+      await run(tester, 250);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
+    sessionTest('没有说话：不上屏，窗口消失', (tester) async {
+      for (final available in [true, false]) {
+        fcitx.available = available;
+        pipeline.transcript = '';
+        await press(tester);
+        await press(tester);
+        await run(tester, 200);
+        expect(fcitx.sent, isEmpty);
+        expect(clipboard, isEmpty);
+        expectHidden();
+      }
+    });
+
+    sessionTest('连续按键：每一次都从圆点开始，各上屏一次', (tester) async {
+      for (final text in ['第一句', '第二句', '第三句']) {
+        pipeline.transcript = text;
+        await speak(tester, text);
+        await press(tester);
+        await run(tester, 100);
+      }
+      expect(fcitx.sent, ['第一句', '第二句', '第三句']);
+      expect(pipeline.overlapped, isFalse);
+      expectHidden();
+    });
+
+    sessionTest('准备期间反复按键：只开始一次录音', (tester) async {
+      for (var i = 0; i < 4; i++) {
+        unawaited(controller.toggle());
+      }
+      await run(tester, 100);
+      expect(pipeline.starts, 1);
+      expectDot(tester, OrbPhase.preparing);
+    });
+  });
+
+  group('Esc', () {
+    sessionTest('麦克风还没就绪：整段作废', (tester) async {
+      await press(tester);
+      unawaited(controller.cancel());
+      await run(tester, 100);
+      expectHidden();
+      expect(pipeline.running, isFalse);
+      pipeline.ready.complete();
+      await run(tester, 100);
+      expectHidden();
+      expect(fcitx.sent, isEmpty);
+    });
+
+    sessionTest('录音中：整段作废，可以再录', (tester) async {
+      await speak(tester);
+      unawaited(controller.cancel());
+      await run(tester, 100);
+      expectHidden();
+      expect(pipeline.running, isFalse);
+      expect(fcitx.sent, isEmpty);
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
+    for (final cloud in [false, true]) {
+      sessionTest('收尾识别中：整段作废 (${cloud ? '云端' : '本地'})', (tester) async {
+        pipeline.cloud = cloud;
+        pipeline.stopGate = Completer();
+        await speak(tester);
+        await press(tester);
+        unawaited(controller.cancel());
+        await run(tester, 50);
+        if (!cloud) pipeline.stopGate!.complete();
+        await run(tester, 200);
+        expectHidden();
+        expect(fcitx.sent, isEmpty);
+        expect(clipboard, isEmpty);
+      });
+    }
+
+    sessionTest('润色中：上屏原话', (tester) async {
+      await speak(tester);
+      await press(tester, SubmitMode.polish);
+      expectCard(find.text('正在润色…'));
+      unawaited(controller.cancel());
+      await run(tester, 250);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
+    sessionTest('窗口还没映射完：映射完成后窗口消失，不打开麦克风', (tester) async {
+      mapGate = Completer();
+      await press(tester);
+      expect(mapped, isFalse);
+      unawaited(controller.cancel());
+      await run(tester, 50);
+      mapGate!.complete();
+      await run(tester, 300);
+      expectHidden();
+      expect(pipeline.starts, 0);
+
+      mapGate = null;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
+    sessionTest('窗口还没映射完就取消并重新开始：新录音正常', (tester) async {
+      mapGate = Completer();
+      unawaited(controller.show());
+      await run(tester, 50);
+      unawaited(controller.cancel());
+      await run(tester, 50);
+      unawaited(controller.show());
+      await run(tester, 50);
+      mapGate!.complete();
+      await run(tester, 300);
+      expectDot(tester, OrbPhase.preparing);
+      expect(pipeline.starts, 1);
+      expect(pipeline.running, isTrue);
+      unawaited(controller.cancel());
+      await run(tester, 200);
+      expectHidden();
+    });
+
+    sessionTest('流水线还在启动就取消并重新开始：两次启动不重叠', (tester) async {
+      pipeline.startGate = Completer();
+      unawaited(controller.show());
+      await run(tester, 200);
+      expect(pipeline.starts, 1);
+      unawaited(controller.cancel());
+      await run(tester, 200);
+      expectHidden();
+      unawaited(controller.show());
+      await run(tester, 200);
+      expectDot(tester, OrbPhase.preparing);
+      pipeline.startGate!.complete();
+      await run(tester, 200);
+      expect(pipeline.overlapped, isFalse);
+      expect(pipeline.starts, 2);
+      expect(pipeline.running, isTrue);
+      expectDot(tester, OrbPhase.preparing);
+    });
+
+    sessionTest('取消之后启动才失败：不再弹出错误', (tester) async {
+      pipeline.startGate = Completer();
+      pipeline.startError = PipelineError.audioInitFailed;
+      await press(tester);
+      unawaited(controller.cancel());
+      await run(tester, 100);
+      pipeline.startGate!.complete();
+      final seen = <CapsuleStateData>[];
+      final sub = states.stream.listen(seen.add);
+      await run(tester, 200);
+      unawaited(sub.cancel());
+      expect(seen, isEmpty);
+      expectHidden();
+    });
+  });
+
+  group('上屏失败', () {
+    for (final error in [FcitxError.sendFailed, FcitxError.connectionTimeout]) {
+      sessionTest('Fcitx5 可能已经收到 (${error.name})：提示一直在，只有用户能重试',
+          (tester) async {
+        await failCommit(tester, error);
+        await run(tester, 12000);
+        expectCard(find.text('重试提交'));
+        expectCard(find.text('放弃'));
+        expectCard(find.text('"$original"'));
+        expect(fcitx.sent, [original], reason: '不能自动再提交');
+        expect(gnome.sent, isEmpty);
+        expect(clipboard, isEmpty);
+
+        fcitx.error = null;
+        await tester.tap(find.text('重试提交'));
+        await run(tester, 300);
+        expect(fcitx.sent, [original, original]);
+        expect(fcitx.mappedWhenSent.last, isFalse);
+        expectHidden();
+      });
+    }
+
+    sessionTest('重试又失败：提示再次出现', (tester) async {
+      await failCommit(tester);
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 800);
+      expectCard(find.text('重试提交'));
+      await run(tester, 3000);
+      expectCard(find.text('重试提交'));
+      expect(fcitx.sent, hasLength(2));
+    });
+
+    sessionTest('连点两次重试：只提交一次', (tester) async {
+      await failCommit(tester);
+      fcitx.error = null;
+      unawaited(controller.retrySubmit());
+      unawaited(controller.retrySubmit());
+      await run(tester, 400);
+      expect(fcitx.sent, [original, original]);
+      expectHidden();
+    });
+
+    for (final (name, setUp) in [
+      ('插件已退出', () => fcitx.available = false),
+      ('连接不上', () => fcitx.error = FcitxError.reconnectFailed),
+    ]) {
+      sessionTest('重试时降级到剪贴板 ($name)：已复制显示 2 秒后消失', (tester) async {
+        await failCommit(tester);
+        setUp();
+        await tester.tap(find.text('重试提交'));
+        await run(tester, 500);
+        expectCard(copied);
+        expect(clipboard, [original]);
+        await run(tester, 1300);
+        expectCard(copied);
+        await run(tester, 500);
+        expectHidden();
+      });
+    }
+
+    sessionTest('上屏途中按过 Esc 又失败：之后重试不会把文字丢掉', (tester) async {
+      await speak(tester);
+      fcitx.gate = Completer();
+      fcitx.error = FcitxError.sendFailed;
+      await press(tester);
+      await run(tester, 100);
+      unawaited(controller.cancel());
+      await run(tester, 20);
+      fcitx.gate!.complete();
+      await run(tester, 600);
+      expectCard(find.text('重试提交'));
+      fcitx.available = false;
+      gnome.available = true;
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 400);
+      expect(gnome.sent, [original]);
+      expectHidden();
+    });
+
+    sessionTest('放弃：窗口消失，不再上屏', (tester) async {
+      await failCommit(tester);
+      await tester.tap(find.text('放弃'));
+      await run(tester, 300);
+      expectHidden();
+      expect(fcitx.sent, [original]);
+    });
+
+    sessionTest('复制文本：卡片里提示已复制，没有盖住按钮的横条，2 秒后消失', (tester) async {
+      await failCommit(tester);
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 100);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(clipboard, [original]);
+      expectCard(copied);
+      expectCard(find.text(original));
+      await run(tester, 2200);
+      expectHidden();
+      expect(fcitx.sent, [original]);
+    });
+
+    sessionTest('复制文本失败：文字和按钮还在', (tester) async {
+      await failCommit(tester);
+      clipboardFails = true;
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 3000);
+      expectCard(find.text('"$original"'));
+      expectCard(find.text('重试提交'));
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    sessionTest('麦克风断开后复制文本：同样在卡片里提示', (tester) async {
+      await speak(tester);
+      pipeline.running = false;
+      pipeline.endpoints.add(EndpointEvent(
+        finalText: original,
+        isVadTriggered: false,
+        durationMs: 1000,
+        latencyStats: LatencyStats.empty(),
+        isDeviceLost: true,
+      ));
+      await run(tester, 100);
+      await tester.tap(find.text('复制文本'));
+      await run(tester, 100);
+      expectCard(copied);
+      expect(clipboard, [original]);
+      await run(tester, 2200);
+      expectHidden();
+    });
+
+    sessionTest('连接不上，没有 GNOME 扩展：已复制显示 2 秒后消失', (tester) async {
+      await speak(tester);
+      fcitx.error = FcitxError.reconnectFailed;
+      await press(tester);
+      await run(tester, 600);
+      expectCard(copied);
+      expect(clipboard, [original]);
+      await run(tester, 1000);
+      expectCard(copied);
+      await run(tester, 800);
+      expectHidden();
+    });
+
+    sessionTest('连接不上，GNOME 扩展可用：由它上屏一次', (tester) async {
+      await speak(tester);
+      fcitx.error = FcitxError.reconnectFailed;
+      gnome.available = true;
+      await press(tester);
+      await run(tester, 300);
+      expect(gnome.sent, [original]);
+      expect(clipboard, isEmpty);
+      expectHidden();
+    });
+
+    sessionTest('GNOME 扩展没有确认：已复制，不再提交第二次', (tester) async {
+      fcitx.available = false;
+      gnome.available = true;
+      gnome.reply = 'ERR: no focused window';
+      await speak(tester);
+      await press(tester);
+      await run(tester, 600);
+      expectCard(copied);
+      expect(gnome.sent, [original]);
+      expect(clipboard, [original]);
+      await run(tester, 2200);
+      expectHidden();
+    });
+
+    sessionTest('剪贴板也失败：错误和文字留在屏幕上', (tester) async {
+      fcitx.available = false;
+      clipboardFails = true;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 12000);
+      expectCard(find.text('"$original"'));
+      expectCard(find.text('重试提交'));
+    });
+
+    sessionTest('提示显示期间打开再关闭设置：窗口消失，下一次从圆点开始', (tester) async {
+      await failCommit(tester);
+      TrayService.instance.onShowSettings!();
+      await run(tester, 1000);
+      expect(find.byType(SettingsWindow), findsOneWidget);
+      expect(mapped, isTrue);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      expect(mapped, isFalse);
+      expect(bounds.size, dotSize);
+      expect(fcitx.sent, [original]);
+      fcitx.error = null;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original, original]);
+      expect(mapped, isFalse);
+      expect(bounds.size, dotSize);
+    });
+  });
+
+  group('隐藏期间开始新录音', () {
+    /// 隐藏卡住时执行 [close]，再开始录音；放行后新录音不受影响
+    Future<void> restartWhile(
+        WidgetTester tester, Future<void> Function() close) async {
+      final starts = pipeline.starts;
+      hideGate = Completer();
+      unawaited(close());
+      await run(tester, 50);
+      unawaited(controller.show());
+      await run(tester, 50);
+      hideGate!.complete();
+      await run(tester, 500);
+      expect(pipeline.starts, starts + 1);
+      expectDot(tester, OrbPhase.preparing);
+      pipeline.ready.complete();
+      await run(tester, 20);
+      expectDot(tester, OrbPhase.recording);
+      pipeline.results.add('新的一句');
+      await run(tester, 100);
+      expectCard(find.text('新的一句'));
+      fcitx.error = null;
+      pipeline.transcript = '新的一句';
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent.last, '新的一句');
+      expectHidden();
+    }
+
+    sessionTest('放弃', (tester) async {
+      await failCommit(tester);
+      await restartWhile(tester, controller.discardPreservedText);
+    });
+
+    sessionTest('关闭错误', (tester) async {
+      await failCommit(tester);
+      await restartWhile(tester, controller.dismissError);
+    });
+
+    sessionTest('收尾时按 Esc', (tester) async {
+      pipeline.stopGate = Completer();
+      await speak(tester);
+      await press(tester);
+      await restartWhile(tester, () async {
+        unawaited(controller.cancel());
+        pipeline.stopGate!.complete();
+      });
+      expect(fcitx.sent, ['新的一句']);
+    });
+
+    sessionTest('空闲时收到隐藏命令', (tester) async {
+      fcitx.available = false;
+      await speak(tester);
+      await press(tester);
+      expectCard(copied);
+      await run(tester, 500);
+      fcitx.available = true;
+      await restartWhile(tester, controller.hide);
+    });
+
+    sessionTest('重试提交等待期间：旧文字不会混进新录音', (tester) async {
+      await failCommit(tester);
+      fcitx.error = null;
+      await restartWhile(tester, controller.retrySubmit);
+      expect(fcitx.sent, [original, '新的一句']);
+    });
+  });
+
+  group('没有按钮的错误', () {
+    sessionTest('8 秒后消失，之后可以正常录音', (tester) async {
+      await failDeepSeek(tester);
+      await run(tester, 7500);
+      expectCard(find.text(const DeepSeekException('timeout').message(true)));
+      await run(tester, 600);
+      expectHidden();
+      pipeline.stopError = null;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
+    sessionTest('快要消失时按键：新录音的圆点不被隐藏', (tester) async {
+      await failDeepSeek(tester);
+      await run(tester, 7650);
+      pipeline.stopError = null;
+      await press(tester);
+      expectDot(tester, OrbPhase.preparing);
+      await run(tester, 9000);
+      expectDot(tester, OrbPhase.preparing);
+      expect(pipeline.running, isTrue);
+    });
+
+    sessionTest('正在自动隐藏时按键：新录音不受影响', (tester) async {
+      await failDeepSeek(tester);
+      pipeline.stopError = null;
+      hideGate = Completer();
+      await run(tester, 8100);
+      await press(tester);
+      hideGate!.complete();
+      await run(tester, 500);
+      expectDot(tester, OrbPhase.preparing);
+      pipeline.ready.complete();
+      await run(tester, 20);
+      expectDot(tester, OrbPhase.recording);
+    });
+
+    sessionTest('期间打开设置：设置窗口不会被隐藏', (tester) async {
+      await failDeepSeek(tester);
+      await run(tester, 5000);
+      TrayService.instance.onShowSettings!();
+      await run(tester, 9000);
+      expect(find.byType(SettingsWindow), findsOneWidget);
+      expect(mapped, isTrue);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      expect(mapped, isFalse);
+    });
+
+    sessionTest('Esc 马上关闭', (tester) async {
+      await failDeepSeek(tester);
+      unawaited(controller.cancel());
+      await run(tester, 100);
+      expectHidden();
+    });
+
+    sessionTest('英文界面同样消失', (tester) async {
+      LanguageService.instance.localeNotifier.value = const Locale('en');
+      addTearDown(() => LanguageService.instance.localeNotifier.value =
+          const Locale('zh'));
+      pipeline.cloud = true;
+      pipeline.stopError = const DeepSeekException('auth');
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expectCard(find.text(const DeepSeekException('auth').message(false)));
+      await run(tester, 8100);
+      expectHidden();
+    });
+
+    for (final (error, button) in [
+      (PipelineError.audioInitFailed, '刷新检测'),
+      (PipelineError.modelNotReady, '重新下载'),
+    ]) {
+      sessionTest('有按钮的错误一直等用户 (${error.name})', (tester) async {
+        pipeline.startError = error;
+        await press(tester);
+        await run(tester, 12000);
+        expectCard(find.text(button));
+      });
+    }
+  });
+}
