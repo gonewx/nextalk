@@ -536,7 +536,7 @@ class PortalHotkeyService {
           HotkeyController.instance.configurationOpen
               ? event.activationToken
               : null;
-      // 交给唯一业务入口，复用其 _isProcessing 重入保护（AC6）。
+      // 交给唯一业务入口，复用其 _keyOperation 重入保护（AC6）。
       // fire-and-forget：显式吞掉并记录异常，避免逃逸为未处理的异步错误。
       unawaited(spec.first.onActivated().catchError((Object e) {
         DiagnosticLogger.instance

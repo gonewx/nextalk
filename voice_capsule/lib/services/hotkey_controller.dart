@@ -485,17 +485,28 @@ class HotkeyController {
     //    等流水线确认稳定后再切到"正在聆听"，引导用户在可用时开口
     _updateState(CapsuleStateData.warmingUp());
 
-    // 2. 显示窗口 (AC1: 瞬间出现)
-    await WindowService.instance.show();
-
     // 以下每次等待期间都可能已被取消，或又开始了新的录音
     bool abandoned() =>
         session != _submissionId || _state != HotkeyState.recording;
-    if (abandoned()) return;
+
+    // 2. 显示窗口 (AC1: 瞬间出现)
+    final shown = WindowService.instance.show();
 
     // 录音期间允许 Esc 取消 (由 Fcitx5 插件 / GNOME 扩展代为捕获)。
-    // 启动可能很慢，要在启动之前；没有录成时由取消、停止或出错的分支放开
+    // 映射和启动都可能很慢，不等它们；显示请求已经发出，也不推迟圆点。
+    // 没有录成时由取消、停止或出错的分支放开
     CancelKeyService.instance.arm();
+    try {
+      await shown;
+    } catch (_) {
+      // 窗口出不来时不能悄悄录音
+      if (!abandoned()) {
+        CancelKeyService.instance.disarm();
+        _becomeIdle();
+      }
+      rethrow;
+    }
+    if (abandoned()) return;
 
     // 3. 启动录音流水线 (AC2)；上一次启动被取消后可能还没返回，两次不能重叠
     if (_pipelineStart != null) {

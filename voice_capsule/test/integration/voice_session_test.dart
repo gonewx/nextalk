@@ -193,6 +193,9 @@ void main() {
   late List<String> clipboard;
   late bool clipboardFails;
   late bool showFails;
+
+  /// 会取得键盘焦点的窗口调用
+  late List<String> focusing;
   late bool hideFails;
   late List<String> printed;
 
@@ -214,6 +217,7 @@ void main() {
     clipboard = [];
     clipboardFails = false;
     showFails = false;
+    focusing = [];
     hideFails = false;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = dotSize;
@@ -230,6 +234,9 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(const MethodChannel('window_manager'),
         (call) async {
+      if (const ['show', 'focus'].contains(call.method)) {
+        focusing.add(call.method);
+      }
       switch (call.method) {
         case 'getBounds':
           return {
@@ -847,8 +854,10 @@ void main() {
     }
 
     Future<void> closeSettings(WidgetTester tester) async {
+      focusing.clear();
       service.onConfigurationClose!();
       await run(tester, 1000);
+      expect(focusing, isEmpty, reason: '卡片不能抢键盘焦点');
       expect(find.byType(SettingsWindow), findsNothing);
     }
 
@@ -1101,6 +1110,39 @@ void main() {
       expect(pipeline.armedAtStart, [true]);
       await press(tester);
       await run(tester, 100);
+      expectHidden();
+    });
+
+    sessionTest('窗口还在映射就捕获 Esc，取消后放开', (tester) async {
+      mapGate = Completer();
+      await press(tester);
+      expect(mapped, isFalse);
+      expect(CancelKeyService.instance.isArmed, isTrue);
+      unawaited(controller.cancel());
+      await run(tester, 20);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      mapGate!.complete();
+      await run(tester, 300);
+      expect(pipeline.starts, 0);
+      expectHidden();
+    });
+
+    sessionTest('圆点显示不出来：不录音，放开 Esc，下一次按键正常', (tester) async {
+      showFails = true;
+      Object? error;
+      unawaited(controller.toggle().catchError((Object e) {
+        error = e;
+      }));
+      await run(tester, 200);
+      expect(error, isA<PlatformException>());
+      expect(pipeline.starts, 0);
+      expect(controller.state, HotkeyState.idle);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      showFails = false;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
       expectHidden();
     });
 
