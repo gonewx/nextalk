@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 /// 模型类型枚举 (版本选择)
 enum ModelType {
   /// int8 量化版本 (更快，内存占用更小)
@@ -63,8 +65,8 @@ class SettingsConstants {
   /// 默认模型类型 (Zipformer 版本)
   static const ModelType defaultModelType = ModelType.standard;
 
-  /// 默认引擎类型 (默认推荐 Qwen3-ASR 0.6B 离线引擎)
-  static const EngineType defaultEngineType = EngineType.qwen3Asr;
+  /// 默认引擎类型 (默认推荐 Zipformer 流式引擎)
+  static const EngineType defaultEngineType = EngineType.zipformer;
 
   /// SenseVoice 默认配置: 是否启用逆文本正则化 (ITN)
   static const bool defaultSenseVoiceUseItn = true;
@@ -88,8 +90,11 @@ class SettingsConstants {
   }
 
   /// 获取当前语言环境的配置文件模板
-  static String get defaultSettingsYaml =>
-      isChineseLocale ? _settingsYamlZh : _settingsYamlEn;
+  static String get defaultSettingsYaml => settingsYaml(zh: isChineseLocale);
+
+  @visibleForTesting
+  static String settingsYaml({required bool zh}) =>
+      zh ? _settingsYamlZh : _settingsYamlEn;
 
   /// 中文配置文件模板
   static const String _settingsYamlZh = '''# Nextalk 设置文件
@@ -97,10 +102,10 @@ class SettingsConstants {
 
 model:
   # ASR 引擎类型: zipformer | sensevoice | qwen3_asr | deepseek
-  # zipformer: 流式识别，边听边识别，低延迟 (<200ms)
+  # zipformer: 流式识别 (默认推荐)，边听边识别，低延迟 (<200ms)
   # sensevoice: 离线识别，VAD 分段后识别，高精度，自动标点
-  # qwen3_asr: 离线识别 (默认推荐)，Qwen3-ASR 0.6B，精度最高，多语言
-  engine: qwen3_asr
+  # qwen3_asr: 离线识别，Qwen3-ASR 0.6B，精度最高，多语言
+  engine: zipformer
 
   # DeepSeek 云端：也可在托盘“DeepSeek 配置…”中设置并测试
   deepseek:
@@ -205,10 +210,10 @@ polish:
 
 model:
   # ASR engine type: zipformer | sensevoice | qwen3_asr | deepseek
-  # zipformer: Streaming recognition, real-time, low latency (<200ms)
+  # zipformer: Streaming recognition (recommended), real-time, low latency (<200ms)
   # sensevoice: Offline recognition, VAD segmented, high accuracy, auto punctuation
-  # qwen3_asr: Offline recognition (recommended), Qwen3-ASR 0.6B, best accuracy, multilingual
-  engine: qwen3_asr
+  # qwen3_asr: Offline recognition, Qwen3-ASR 0.6B, best accuracy, multilingual
+  engine: zipformer
 
   # DeepSeek cloud: configure and test using the tray settings window
   deepseek:

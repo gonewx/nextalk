@@ -167,7 +167,7 @@ class ModelManager {
   static const String _expectedSha256 =
       '27ffbd9ee24ad186d99acc2f6354d7992b27bcab490812510665fa8f9389c5f8';
 
-  /// Story 3-7: 下载取消令牌
+  /// Story 3-7: 下载取消令牌，只用于下载页上的下载
   CancelToken? _cancelToken;
 
   // === Story 3-7: 新增公开静态属性 ===
@@ -901,6 +901,7 @@ models/vad/
     required String tempPath,
     ProgressCallback? onProgress,
     int maxRetries = 3,
+    bool cancellable = true,
   }) async {
     // 确保目录存在
     final baseDir = Directory('$_xdgDataHome/nextalk');
@@ -911,9 +912,11 @@ models/vad/
     final tempFile = File(tempPath);
     Object lastException = Exception('下载失败');
 
-    _cancelToken = CancelToken();
     bool isCancelled = false;
-    _cancelToken!.whenCancel.then((_) => isCancelled = true);
+    if (cancellable) {
+      _cancelToken = CancelToken();
+      _cancelToken!.whenCancel.then((_) => isCancelled = true);
+    }
 
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
       HttpClient? client;
@@ -1328,7 +1331,9 @@ models/vad/
 
   /// 确保标点模型就绪 (下载 → 校验 → 解压，剥离顶层目录)
   Future<ModelError> ensurePunctuationModelReady(
-      {ProgressCallback? onProgress}) async {
+      {ProgressCallback? onProgress,
+      @visibleForTesting String? urlOverride,
+      @visibleForTesting String? sha256Override}) async {
     final config = ModelConfigs.punctuation;
     if (isPunctuationModelReady) {
       onProgress?.call(1.0, '${config.displayName} 模型已就绪',
@@ -1339,12 +1344,15 @@ models/vad/
     final tempFile = File(tempPath);
     try {
       await _downloadFile(
-        url: config.defaultUrl,
+        url: urlOverride ?? config.defaultUrl,
         tempPath: tempPath,
+        // 在后台进行，离开或取消别的模型的下载页不能影响它
+        cancellable: false,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(p * 0.8, s, downloaded: downloaded, total: total),
       );
-      if (!await _verifyChecksumForFile(tempPath, config.sha256!)) {
+      if (!await _verifyChecksumForFile(
+          tempPath, sha256Override ?? config.sha256!)) {
         tempFile.deleteSync();
         return ModelError.checksumMismatch;
       }

@@ -49,6 +49,9 @@ class SettingsService {
   /// 在设置里打开自动补标点后调用 (由 main.dart 注入，后台装配标点器，无需重启)
   void Function()? onAutoPunctuationEnabled;
 
+  /// 下载或检测确认模型装好后调用 (由 main.dart 注入，当前引擎无需重启即可用)
+  Future<void> Function()? onModelInstalled;
+
   /// 是否已初始化
   bool get isInitialized => _isInitialized;
 
@@ -216,29 +219,17 @@ class SettingsService {
   // ===== Story 2-7: 引擎类型 =====
 
   /// 获取当前引擎类型
-  EngineType get engineType {
-    if (_prefs == null) return SettingsConstants.defaultEngineType;
+  EngineType get engineType =>
+      savedEngineType ?? SettingsConstants.defaultEngineType;
 
-    final typeStr = _prefs!.getString(SettingsConstants.keyEngineType);
-    if (typeStr == null) {
-      // 尝试从 YAML 读取
-      final yamlEngine = _yamlConfig?['model']?['engine'] as String?;
-      if (yamlEngine != null) {
-        final parsed = EngineType.values.where((e) =>
-            e.name == yamlEngine ||
-            (e == EngineType.qwen3Asr && yamlEngine == 'qwen3_asr'));
-        if (parsed.isNotEmpty) return parsed.first;
-      }
-      return SettingsConstants.defaultEngineType;
-    }
-
-    // 解析 SharedPreferences 中的值
+  /// 保存过的引擎，SharedPreferences 优先于 YAML；没有保存或写法无效时为 null
+  EngineType? get savedEngineType {
+    if (_prefs == null) return null;
+    final saved = _prefs!.getString(SettingsConstants.keyEngineType) ??
+        _yamlConfig?['model']?['engine'] as String?;
     final parsed = EngineType.values.where((e) =>
-        e.name == typeStr ||
-        (e == EngineType.qwen3Asr && typeStr == 'qwen3_asr'));
-    return parsed.isNotEmpty
-        ? parsed.first
-        : SettingsConstants.defaultEngineType;
+        e.name == saved || (e == EngineType.qwen3Asr && saved == 'qwen3_asr'));
+    return parsed.isEmpty ? null : parsed.first;
   }
 
   /// 设置引擎类型

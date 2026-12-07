@@ -272,19 +272,23 @@ Future<void> _preInitializeEngine(ModelManager modelManager) async {
   }
 }
 
-/// Zipformer 引擎就绪后在后台确保标点模型并创建标点器，不阻塞启动和上屏
-void _setUpPunctuatorIfZipformer(ModelManager modelManager) {
-  if (SettingsService.instance.actualEngineType != EngineType.zipformer ||
-      !SettingsService.instance.autoPunctuation) {
+/// Zipformer 模型装好后在后台确保标点模型并创建标点器，不阻塞启动和上屏。
+/// 失败时只是不补标点，下次调用再试
+@visibleForTesting
+Future<void> setUpPunctuatorIfZipformer(ModelManager modelManager) async {
+  if (PunctuationService.current != null ||
+      SettingsService.instance.actualEngineType != EngineType.zipformer ||
+      !SettingsService.instance.autoPunctuation ||
+      !modelManager.isEngineReady(EngineType.zipformer)) {
     return;
   }
-  unawaited(PunctuationService.setUp(() async {
+  await PunctuationService.setUp(() async {
     final error = await modelManager.ensurePunctuationModelReady();
     if (error != ModelError.none) {
       DiagnosticLogger.instance.warn('main', '⚠️ 标点模型准备失败: $error');
     }
     return error == ModelError.none;
-  }, modelManager.punctuationModelFilePath));
+  }, modelManager.punctuationModelFilePath);
 }
 
 /// 用静音数据跑一轮真实推理，触发 onnxruntime 的懒初始化
@@ -580,7 +584,11 @@ Future<void> main(List<String> args) async {
 
     // Story 2-7: 使用 EngineInitializer 初始化引擎 (带回退逻辑)
     _logStage('创建识别引擎');
-    final engineInitializer = EngineInitializer(modelManager);
+    final engineInitializer = EngineInitializer(modelManager,
+        // 没有选过引擎时用已装的模型不算切换失败，不通知
+        notify: SettingsService.instance.savedEngineType == null
+            ? (_) async {}
+            : null);
     final configuredEngineType = SettingsService.instance.engineType;
 
     try {
@@ -632,10 +640,23 @@ Future<void> main(List<String> args) async {
     // 7.1 预初始化 ASR 引擎 (触发 onnxruntime JIT 编译，避免第一次录音延迟)
     _logStage('加载识别模型');
     await _preInitializeEngine(modelManager);
-    _setUpPunctuatorIfZipformer(modelManager);
+    unawaited(setUpPunctuatorIfZipformer(modelManager));
     // 运行时在设置里打开自动补标点：后台装配标点器，下次录音即生效
     SettingsService.instance.onAutoPunctuationEnabled =
-        () => _setUpPunctuatorIfZipformer(modelManager);
+        () => unawaited(setUpPunctuatorIfZipformer(modelManager));
+    // 上次没有下载成功，或模型是自己放进目录的：每次录音结束后再试
+    _stateController.stream
+        .where((data) => data.state == CapsuleState.idle)
+        .listen((_) => unawaited(setUpPunctuatorIfZipformer(modelManager)));
+    // 当前引擎的模型刚装好：补做启动时的加载，不用重启或重新选择
+    SettingsService.instance.onModelInstalled = () async {
+      if (!modelManager
+          .isEngineReady(SettingsService.instance.actualEngineType)) {
+        return;
+      }
+      await _preInitializeEngine(modelManager);
+      unawaited(setUpPunctuatorIfZipformer(modelManager));
+    };
 
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();
@@ -792,7 +813,7 @@ Future<void> main(List<String> args) async {
         // 切换后重新预初始化+预热 (switchEngine 换入的新引擎未初始化，
         // 此处立即预热，首次按键不付模型加载代价)
         await _preInitializeEngine(modelManager);
-        _setUpPunctuatorIfZipformer(modelManager);
+        unawaited(setUpPunctuatorIfZipformer(modelManager));
 
         DiagnosticLogger.instance.info('main', 'ASR 引擎切换完成: $newEngineType');
       }

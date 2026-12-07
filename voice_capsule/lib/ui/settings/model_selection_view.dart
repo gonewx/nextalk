@@ -41,9 +41,9 @@ class ModelSelectionView extends StatelessWidget {
               style: const TextStyle(color: Colors.white60)),
           const SizedBox(height: 24),
           for (final type in [
+            EngineType.zipformer,
             EngineType.qwen3Asr,
             EngineType.deepseek,
-            EngineType.zipformer,
             EngineType.sensevoice
           ])
             _row(context, type),
@@ -114,12 +114,24 @@ class ModelSelectionView extends StatelessWidget {
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                            Text(modelName(type),
-                                style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    color:
-                                        ready ? Colors.white : Colors.white38)),
+                            Wrap(
+                                spacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(modelName(type),
+                                      style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: ready
+                                              ? Colors.white
+                                              : Colors.white38)),
+                                  if (type ==
+                                      SettingsConstants.defaultEngineType)
+                                    Text(tr('推荐', 'Recommended'),
+                                        style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFFEF9A9A))),
+                                ]),
                             const SizedBox(height: 5),
                             Text(description,
                                 style: TextStyle(

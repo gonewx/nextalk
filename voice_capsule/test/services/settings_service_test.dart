@@ -48,10 +48,10 @@ void main() {
       expect(SettingsConstants.defaultSettingsYaml, contains('engine:'));
     });
 
-    test('defaultSettingsYaml 默认引擎为 qwen3_asr', () {
-      // 默认推荐 Qwen3-ASR 引擎
+    test('defaultSettingsYaml 默认引擎为 zipformer', () {
+      // 默认推荐 Zipformer 引擎
       expect(
-          SettingsConstants.defaultSettingsYaml, contains('engine: qwen3_asr'));
+          SettingsConstants.defaultSettingsYaml, contains('engine: zipformer'));
     });
 
     test('defaultSettingsYaml 包含 zipformer 配置块', () {
@@ -70,8 +70,8 @@ void main() {
       expect(SettingsConstants.defaultSettingsYaml, contains('language:'));
     });
 
-    test('defaultEngineType 为 qwen3Asr', () {
-      expect(SettingsConstants.defaultEngineType, equals(EngineType.qwen3Asr));
+    test('defaultEngineType 为 zipformer', () {
+      expect(SettingsConstants.defaultEngineType, equals(EngineType.zipformer));
     });
 
     test('keyEngineType 键名正确', () {
@@ -86,14 +86,14 @@ void main() {
       SharedPreferences.setMockInitialValues({});
     });
 
-    test('engineType 默认返回 qwen3Asr', () async {
+    test('engineType 默认返回 zipformer', () async {
       // 使用 mock SharedPreferences，不初始化实际服务
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
 
       // 由于 SettingsService 是单例，我们只测试默认值逻辑
       // engineType getter 在没有存储值时应返回默认值
-      expect(SettingsConstants.defaultEngineType, equals(EngineType.qwen3Asr));
+      expect(SettingsConstants.defaultEngineType, equals(EngineType.zipformer));
     });
 
     test('EngineType 可以通过 name 解析', () {
@@ -116,7 +116,7 @@ void main() {
       // 当解析失败时应使用默认值
       final result =
           parsed.isEmpty ? SettingsConstants.defaultEngineType : parsed.first;
-      expect(result, equals(EngineType.qwen3Asr));
+      expect(result, equals(EngineType.zipformer));
     });
   });
 

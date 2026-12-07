@@ -73,4 +73,29 @@ void main() {
     expect(selected, EngineType.deepseek);
     expect(managed, false);
   });
+
+  for (final (isZh, badge) in [(true, '推荐'), (false, 'Recommended')]) {
+    testWidgets('Zipformer 排第一，只有它标“$badge”', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: ModelSelectionView(
+        isZh: isZh,
+        selected: EngineType.qwen3Asr,
+        readiness: const {},
+        onSelect: (_) {},
+        onManage: (_) {},
+      ))));
+      final names = ['Zipformer', 'Qwen3-ASR', 'DeepSeek', 'SenseVoice'];
+      final tops = [
+        for (final name in names) tester.getTopLeft(find.text(name)).dy
+      ];
+      expect(tops, [...tops]..sort());
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey('select-zipformer')),
+              matching: find.text(badge)),
+          findsOneWidget);
+      expect(find.text(badge), findsOneWidget);
+    });
+  }
 }

@@ -160,7 +160,9 @@ class _NextalkAppState extends State<NextalkApp> {
     if (!window.contentVisible.value) unawaited(_prewarm());
     HotkeyController.instance.onRecordingBlocked = _explainRecordingBlocked;
     final settings = SettingsService.instance;
-    if (!widget.modelManager.isEngineReady(settings.engineType) ||
+    // 没有选过引擎的用户，已装的模型能用就不打扰
+    final engine = settings.savedEngineType ?? settings.actualEngineType;
+    if (!widget.modelManager.isEngineReady(engine) ||
         (widget.audioDeviceError != null &&
             widget.audioDeviceError != AudioCaptureError.none)) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openSettings());

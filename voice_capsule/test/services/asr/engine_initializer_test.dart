@@ -89,9 +89,9 @@ void main() {
       }
     });
 
-    test('默认引擎为 Qwen3-ASR', () {
-      // 默认推荐 Qwen3-ASR，不可用时按 SenseVoice → Zipformer 回退
-      expect(SettingsConstants.defaultEngineType, EngineType.qwen3Asr);
+    test('默认引擎为 Zipformer', () {
+      // 默认推荐 Zipformer，不可用时按 SenseVoice → Qwen3-ASR 回退
+      expect(SettingsConstants.defaultEngineType, EngineType.zipformer);
     });
 
     test('每个本地引擎类型都应该有有效的回退目标', () {

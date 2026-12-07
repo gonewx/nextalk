@@ -1,4 +1,5 @@
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -458,6 +459,40 @@ void main() {
           urlOverride: url, sha256Override: sha256.convert(bytes).toString());
       expect(retry, ModelError.none);
       expect(gets, 2);
+    });
+
+    test('离开模型下载页不会中断后台的标点模型下载', () async {
+      final config = ModelConfigs.punctuation;
+      final source = Directory('${dir.path}/${config.archiveTopDir}')
+        ..createSync();
+      File('${source.path}/model.int8.onnx').writeAsStringSync('punct');
+      final archive = File('${dir.path}/punct.tar.bz2');
+      final packed = await Process.run('tar',
+          ['-cjf', archive.path, '-C', dir.path, config.archiveTopDir]);
+      expect(packed.exitCode, 0);
+      final bytes = archive.readAsBytesSync();
+      final started = Completer<void>();
+      final gate = Completer<void>();
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server!.listen((req) async {
+        req.response.contentLength = bytes.length;
+        if (req.method != 'HEAD') {
+          req.response.add(bytes.sublist(0, 10));
+          await req.response.flush();
+          if (!started.isCompleted) started.complete();
+          await gate.future;
+          req.response.add(bytes.sublist(10));
+        }
+        await req.response.close();
+      });
+      final download = manager.ensurePunctuationModelReady(
+          urlOverride: 'http://127.0.0.1:${server!.port}/punct.tar.bz2',
+          sha256Override: sha256.convert(bytes).toString());
+      await started.future;
+      manager.cancelDownload();
+      gate.complete();
+      expect(await download, ModelError.none);
+      expect(manager.isPunctuationModelReady, isTrue);
     });
 
     test('校验通过后落盘并幂等', () async {

@@ -172,11 +172,7 @@ class _InitWizardState extends State<InitWizard> {
       if (!mounted) return;
 
       if (error == ModelError.none) {
-        setState(() {
-          _state = InitStateData.completed();
-        });
-        // 完成时确保托盘状态正常
-        TrayService.instance.updateStatus(TrayStatus.normal);
+        _complete();
       } else {
         setState(() {
           _state = InitStateData.error(error);
@@ -196,6 +192,19 @@ class _InitWizardState extends State<InitWizard> {
         TrayService.instance.updateStatus(TrayStatus.error);
       }
     }
+  }
+
+  /// 模型已装好：显示完成页，再通知加载
+  Future<void> _complete() async {
+    setState(() {
+      _state = InitStateData.completed();
+    });
+    // 完成时确保托盘状态正常
+    TrayService.instance.updateStatus(TrayStatus.normal);
+    // 加载模型会占住界面线程，先留时间画出完成页。
+    // 不等 endOfFrame：窗口最小化时不出帧，会一直等下去
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await SettingsService.instance.onModelInstalled?.call();
   }
 
   /// 确保窗口足够大以容纳内容
@@ -255,11 +264,7 @@ class _InitWizardState extends State<InitWizard> {
             : InitStateData.selectMode());
       } else if (error == ModelError.none) {
         // 下载完成，显示完成界面
-        setState(() {
-          _state = InitStateData.completed();
-        });
-        // 完成时确保托盘状态正常
-        TrayService.instance.updateStatus(TrayStatus.normal);
+        _complete();
       } else {
         // 下载失败
         setState(() {
@@ -374,11 +379,7 @@ class _InitWizardState extends State<InitWizard> {
     }
 
     if (asrStatus == ModelStatus.ready && vadReady) {
-      setState(() {
-        _state = InitStateData.completed();
-      });
-      // 完成时确保托盘状态正常
-      TrayService.instance.updateStatus(TrayStatus.normal);
+      _complete();
     } else {
       final l10n = AppLocalizations.of(context);
       String errorMsg = l10n?.wizardModelVerifyFailed ?? '未检测到有效模型，请确认文件已正确放置';
