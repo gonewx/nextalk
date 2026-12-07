@@ -4,6 +4,11 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 翻译目标语言的显示名称；[target] 是设置里保存的值，自定义语言原样返回
+String translateTargetLabel(String target, {required bool isZh}) =>
+    LanguageService._translations[isZh ? 'zh' : 'en']?['target_$target'] ??
+    target;
+
 /// Story 3-8: 语言服务 - 管理应用国际化
 ///
 /// 功能:
@@ -193,6 +198,17 @@ class LanguageService {
       // 通用
       'listening': '正在聆听...',
       'esc_cancel_hint': 'Esc 取消',
+      'esc_use_original_hint': 'Esc 用原话',
+      'card_original': '原话',
+      'card_polished': '润色',
+      'target_English': '英语',
+      'target_日本語': '日语',
+      'target_한국어': '韩语',
+      'target_Français': '法语',
+      'target_Deutsch': '德语',
+      'target_Español': '西班牙语',
+      'target_Русский': '俄语',
+      'target_繁體中文': '繁体中文',
       'mic_warming_up': '麦克风准备中…',
       'polishing_hint': '正在润色…',
       'translating_hint': '正在翻译…',
@@ -271,6 +287,17 @@ class LanguageService {
       // 通用
       'listening': 'Listening...',
       'esc_cancel_hint': 'Esc to cancel',
+      'esc_use_original_hint': 'Esc: use original',
+      'card_original': 'Original',
+      'card_polished': 'Polished',
+      'target_English': 'English',
+      'target_日本語': 'Japanese',
+      'target_한국어': 'Korean',
+      'target_Français': 'French',
+      'target_Deutsch': 'German',
+      'target_Español': 'Spanish',
+      'target_Русский': 'Russian',
+      'target_繁體中文': 'Trad. Chinese',
       'mic_warming_up': 'Preparing microphone…',
       'polishing_hint': 'Polishing…',
       'translating_hint': 'Translating…',

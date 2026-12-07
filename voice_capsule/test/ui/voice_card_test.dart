@@ -1,0 +1,616 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/fcitx_client.dart';
+import 'package:voice_capsule/services/language_service.dart';
+import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/voice_level.dart';
+import 'package:voice_capsule/state/capsule_state.dart';
+import 'package:voice_capsule/ui/error_action_widget.dart';
+import 'package:voice_capsule/ui/settings/polish_settings_section.dart';
+import 'package:voice_capsule/ui/voice_card.dart';
+import 'package:voice_capsule/ui/voice_orb.dart';
+
+const _dotWindow = Size(400, 120);
+const _cardWindow = Size(400, 280);
+
+Widget _host(
+  CapsuleStateData data, {
+  String target = 'English',
+  Widget? actions,
+  bool expandUpward = false,
+  bool reduceMotion = false,
+  double textScale = 1,
+}) {
+  return MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData.dark(),
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        disableAnimations: reduceMotion,
+        textScaler: TextScaler.linear(textScale),
+      ),
+      child: child!,
+    ),
+    home: Scaffold(
+      backgroundColor: Colors.transparent,
+      body: VoicePanel(
+        data: data,
+        translateTarget: target,
+        actions: actions,
+        expandUpward: expandUpward,
+      ),
+    ),
+  );
+}
+
+void _setWindow(WidgetTester tester, Size size) {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+}
+
+/// 圆点一直在动，不能用 pumpAndSettle
+Future<void> _run(WidgetTester tester, int ms) async {
+  for (var i = 0; i < ms; i += 20) {
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+Finder get _card => find.byKey(VoicePanel.cardKey);
+
+/// 第 [index] 个字所在的矩形是否完整处在文字的可见范围内
+bool _charVisible(WidgetTester tester, String text, int index, int length) {
+  final finder = find.text(text);
+  final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(of: finder, matching: find.byType(RichText)));
+  final box = paragraph
+      .getBoxesForSelection(
+          TextSelection(baseOffset: index, extentOffset: index + length))
+      .single
+      .toRect()
+      .shift(paragraph.localToGlobal(Offset.zero));
+  final clip = tester.getRect(
+      find.ancestor(of: finder, matching: find.byType(ClipRect)).first);
+  return box.center.dy > clip.top &&
+      box.center.dy < clip.bottom &&
+      box.left >= clip.left - 0.5 &&
+      box.right <= clip.right + 0.5;
+}
+
+Widget _actions(List<String> labels,
+        {String? preserved, void Function(String)? onTap}) =>
+    ErrorActionWidget(
+      errorType: CapsuleErrorType.socketError,
+      message: '',
+      preservedText: preserved,
+      actions: [
+        for (final (i, label) in labels.indexed)
+          ErrorAction(
+              label: label,
+              isPrimary: i == 0,
+              onPressed: () => onTap?.call(label)),
+      ],
+    );
+
+void main() {
+  setUp(() {
+    VoiceOrb.debugReset();
+    VoiceLevel.instance.reset();
+    LanguageService.instance.localeNotifier.value = const Locale('zh');
+  });
+  tearDown(() {
+    VoiceOrb.debugReset();
+    VoiceLevel.instance.reset();
+    LanguageService.instance.localeNotifier.value = const Locale('zh');
+  });
+
+  group('没有内容', () {
+    for (final data in [
+      CapsuleStateData.warmingUp(),
+      CapsuleStateData.listening(),
+      CapsuleStateData.listening(text: ' '),
+      CapsuleStateData.processing(),
+    ]) {
+      testWidgets('${data.state.name} 只有圆点', (tester) async {
+        _setWindow(tester, _dotWindow);
+        expect(hasCardContent(data), isFalse);
+        await tester.pumpWidget(_host(data));
+        expect(tester.takeException(), isNull);
+        expect(tester.widget<VoiceOrb>(find.byType(VoiceOrb)).size, 150);
+        expect(tester.getCenter(find.byType(VoiceOrb)), const Offset(200, 60));
+        expect(_card, findsNothing);
+        expect(find.byType(Text), findsNothing);
+      });
+    }
+
+    testWidgets('空闲时什么都没有', (tester) async {
+      await tester.pumpWidget(_host(CapsuleStateData.idle(text: '旧文字')));
+      expect(find.byType(VoiceOrb), findsNothing);
+      expect(find.byType(Text), findsNothing);
+      expect(_card, findsNothing);
+    });
+  });
+
+  group('说话中', () {
+    testWidgets('显示文字和取消提示，没有标签', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天开会')));
+      expect(find.text('明天开会'), findsOneWidget);
+      expect(find.text('Esc 取消'), findsOneWidget);
+      expect(find.text('原话'), findsNothing);
+      expect(tester.getSize(_card).width, 380);
+    });
+
+    testWidgets('收尾期间 Esc 仍能取消，提示保留', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.processing(text: '明天开会')));
+      expect(find.text('明天开会'), findsOneWidget);
+      expect(find.text('Esc 取消'), findsOneWidget);
+    });
+  });
+
+  group('润色和翻译', () {
+    testWidgets('只润色：两行，没有译文，出字前显示正在润色', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.polishing(original: '呃明天')));
+      for (final text in ['原话', '呃明天', '润色', '正在润色…', 'Esc 用原话']) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+      expect(find.text('英语'), findsNothing);
+      expect(find.byIcon(Icons.check_rounded), findsNothing);
+
+      await tester.pumpWidget(
+          _host(CapsuleStateData.polishing(original: '呃明天', partial: '明天。')));
+      expect(find.text('正在润色…'), findsNothing);
+      expect(find.text('明天。'), findsOneWidget);
+      expect(find.text('英语'), findsNothing);
+    });
+
+    testWidgets('翻译：三行同时存在，只有润色带勾', (tester) async {
+      _setWindow(tester, _cardWindow);
+      CapsuleStateData data(String partial) => CapsuleStateData.polishing(
+          original: '呃明天',
+          polished: '明天。',
+          partial: partial,
+          stage: PolishStage.translating);
+      await tester.pumpWidget(_host(data('')));
+      expect(find.text('正在翻译…'), findsOneWidget);
+      await tester.pumpWidget(_host(data('Tomorrow.')));
+      double y(String text) => tester.getTopLeft(find.text(text)).dy;
+      expect(y('原话'), lessThan(y('润色')));
+      expect(y('润色'), lessThan(y('英语')));
+      expect(find.text('呃明天'), findsOneWidget);
+      expect(find.text('明天。'), findsOneWidget);
+      expect(find.text('Tomorrow.'), findsOneWidget);
+      final tick = find.byIcon(Icons.check_rounded);
+      expect(tick, findsOneWidget);
+      expect(tester.getCenter(tick).dy,
+          closeTo(tester.getCenter(find.text('明天。')).dy, 2));
+    });
+
+    testWidgets('英文界面', (tester) async {
+      LanguageService.instance.localeNotifier.value = const Locale('en');
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(
+          CapsuleStateData.polishing(
+              original: '呃明天',
+              polished: '明天。',
+              stage: PolishStage.translating),
+          target: '日本語'));
+      for (final text in [
+        'Original',
+        'Polished',
+        'Japanese',
+        'Translating…',
+        'Esc: use original',
+      ]) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+    });
+
+    test('设置里的每种目标语言都有中英文名称，自定义语言原样显示', () {
+      expect(translateTargetLabel('English', isZh: true), '英语');
+      expect(translateTargetLabel('English', isZh: false), 'English');
+      for (final target in PolishSettingsSection.translateTargets) {
+        expect(translateTargetLabel(target, isZh: true),
+            matches(RegExp(r'^[一-鿿]+$')));
+        expect(translateTargetLabel(target, isZh: false),
+            matches(RegExp(r'^[A-Za-z. ]+$')));
+      }
+      expect(translateTargetLabel('Italiano', isZh: true), 'Italiano');
+    });
+
+    testWidgets('说话转润色：新行展开，原话收成一行', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final long = '明天下午三点开会' * 12;
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: long)));
+      final before = tester.getSize(_card).height;
+      await tester.pumpWidget(_host(CapsuleStateData.polishing(original: long)));
+      // 第一帧高度连续，不突然缩短
+      expect(tester.getSize(_card).height, closeTo(before, 1));
+      await _run(tester, 400);
+      expect(tester.getSize(_card).height, closeTo(before - 26, 1));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('最新三行', () {
+    testWidgets('200 个汉字只见最后三行', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final text = String.fromCharCodes(List.generate(200, (i) => 0x4e00 + i));
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: text)));
+      expect(tester.takeException(), isNull);
+      expect(_charVisible(tester, text, 199, 1), isTrue);
+      expect(_charVisible(tester, text, 0, 1), isFalse);
+      final clip = tester.getRect(find
+          .ancestor(of: find.text(text), matching: find.byType(ClipRect))
+          .first);
+      expect(clip.height, closeTo(78, 0.1));
+      // 裁切位置正好在行的边界上，没有半行字
+      final paragraph = tester.getRect(find.text(text));
+      expect((paragraph.height / 26 - (paragraph.height / 26).round()).abs(),
+          lessThan(0.01));
+      expect(paragraph.bottom, closeTo(clip.bottom, 0.1));
+    });
+
+    testWidgets('逐字增加时已有的字不换行位置', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final all = List.generate(120, (i) => i % 7 == 0 ? '👨‍👩‍👧' : '字');
+      Offset? last;
+      for (var n = 60; n < 120; n++) {
+        final text = all.take(n).join();
+        await tester.pumpWidget(_host(CapsuleStateData.listening(text: text)));
+        expect(tester.takeException(), isNull);
+        final p = tester.renderObject<RenderParagraph>(find.descendant(
+            of: find.text(text), matching: find.byType(RichText)));
+        final i = all.take(50).join().length;
+        final at = p
+            .getBoxesForSelection(
+                TextSelection(baseOffset: i, extentOffset: i + 1))
+            .first
+            .toRect()
+            .topLeft;
+        if (last != null) expect(at, last);
+        last = at;
+      }
+    });
+
+    testWidgets('无空格英文、末尾 emoji、很长的目标语言都不溢出', (tester) async {
+      _setWindow(tester, _cardWindow);
+      const family = '👨‍👩‍👧‍👦';
+      final word = '${'abcdefghij' * 30}$family';
+      final target = '自定义目标语言名称' * 2 + '很长';
+      expect(target.length, 20);
+      await tester.pumpWidget(_host(
+          CapsuleStateData.polishing(
+              original: word,
+              polished: word,
+              partial: word,
+              stage: PolishStage.translating),
+          target: target));
+      await _run(tester, 400);
+      expect(tester.takeException(), isNull);
+      expect(_charVisible(tester, word, 300, family.length), isTrue);
+      // 标签不挤掉译文
+      expect(tester.getSize(find.text(word)).width, greaterThan(190));
+    });
+
+    testWidgets('末尾换行不显示成空行', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(
+          _host(CapsuleStateData.polishing(original: '一', partial: '二\n\n')));
+      expect(tester.getSize(find.text('二')).height, closeTo(26, 0.1));
+    });
+  });
+
+  group('提示和错误', () {
+    final clipboard = <String>[];
+    setUp(() {
+      clipboard.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+    });
+    tearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    testWidgets('已复制', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(
+          _host(CapsuleStateData.copiedToClipboard(text: '明天开会')));
+      expect(find.text('明天开会'), findsOneWidget);
+      expect(find.text('已复制到剪贴板，请粘贴'), findsOneWidget);
+      expect(find.textContaining('Esc'), findsNothing);
+    });
+
+    testWidgets('错误：按钮在卡片内并立即响应，双击按钮不会最大化窗口', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final windowCalls = <String>[];
+      const channel = MethodChannel('window_manager');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+          (call) async {
+        windowCalls.add(call.method);
+        return false;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null));
+      final tapped = <String>[];
+      await tester.pumpWidget(_host(
+          CapsuleStateData.error(CapsuleErrorType.audioNoDevice),
+          actions: _actions(['刷新检测', '关闭'], onTap: tapped.add)));
+      expect(find.text('未检测到麦克风'), findsOneWidget);
+      expect(find.textContaining('Esc'), findsNothing);
+      final card = tester.getRect(_card);
+      for (final label in ['刷新检测', '关闭']) {
+        final rect = tester.getRect(find.text(label));
+        expect(card.contains(rect.topLeft) && card.contains(rect.bottomRight),
+            isTrue);
+      }
+      await tester.tap(find.text('刷新检测'));
+      expect(tapped, ['刷新检测']);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.text('刷新检测'));
+      await _run(tester, 400);
+      expect(tapped, ['刷新检测', '刷新检测']);
+      expect(windowCalls, isEmpty);
+    });
+
+    testWidgets('点击错误文字复制，换成新错误时不留旧提示', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.error(
+          CapsuleErrorType.socketError,
+          fcitxError: FcitxError.sendFailed)));
+      await tester.tap(find.text('文本发送失败'));
+      await _run(tester, 400);
+      expect(clipboard, ['文本发送失败']);
+      expect(find.text('已复制到剪贴板'), findsOneWidget);
+
+      await tester.pumpWidget(
+          _host(CapsuleStateData.error(CapsuleErrorType.audioDeviceLost)));
+      expect(find.text('已复制到剪贴板'), findsNothing);
+      await tester.tap(find.text('麦克风已断开'));
+      await _run(tester, 400);
+      expect(find.text('已复制到剪贴板'), findsOneWidget);
+      await _run(tester, 1600);
+      expect(find.text('已复制到剪贴板'), findsNothing);
+    });
+
+    testWidgets('卡片、文字、圆点都可以拖动窗口', (tester) async {
+      _setWindow(tester, _cardWindow);
+      var drags = 0;
+      const channel = MethodChannel('window_manager');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+          (call) async {
+        if (call.method == 'startDragging') drags++;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天开会')));
+      await tester.dragFrom(
+          tester.getCenter(find.text('明天开会')), const Offset(40, 0));
+      expect(drags, 1);
+      await tester.drag(find.byType(VoiceOrb), const Offset(40, 0));
+      expect(drags, 2);
+      await tester.dragFrom(
+          tester.getBottomLeft(_card) + const Offset(90, -8), const Offset(40, 0));
+      expect(drags, 3);
+      await tester.pumpWidget(
+          _host(CapsuleStateData.error(CapsuleErrorType.audioNoDevice)));
+      await tester.drag(find.text('未检测到麦克风'), const Offset(40, 0));
+      expect(drags, 4);
+      // 等双击判定的计时器结束
+      await _run(tester, 400);
+    });
+  });
+
+  group('窗口尺寸', () {
+    final long = '明天下午三点开会地点在三楼会议室' * 20;
+    final cases = <String, (CapsuleStateData, Widget?)>{
+      '三行加三行译文': (
+        CapsuleStateData.polishing(
+            original: long,
+            polished: long,
+            partial: long,
+            stage: PolishStage.translating),
+        null
+      ),
+      '长错误加三个按钮和保留文字': (
+        CapsuleStateData.error(CapsuleErrorType.unknown, message: long),
+        _actions(['重试提交', '复制文本', '放弃'], preserved: long)
+      ),
+      '已复制长文本': (CapsuleStateData.copiedToClipboard(text: long), null),
+    };
+    cases.forEach((name, value) {
+      for (final upward in [false, true]) {
+        testWidgets('$name 放得下，${upward ? '向上' : '向下'}', (tester) async {
+          _setWindow(tester, _cardWindow);
+          await tester.pumpWidget(
+              _host(value.$1, actions: value.$2, expandUpward: upward));
+          expect(tester.takeException(), isNull);
+          final card = tester.getRect(_card);
+          expect(card.left, 10);
+          expect(card.top, greaterThanOrEqualTo(8));
+          expect(card.bottom,
+              lessThanOrEqualTo(280 - VoicePanel.cardBottomMargin));
+
+          // 窗口还没放大时也不报溢出
+          tester.view.physicalSize = _dotWindow;
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        });
+      }
+    });
+
+    testWidgets('按钮一行放不下时换行', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(
+          CapsuleStateData.error(CapsuleErrorType.socketError),
+          actions: _actions(['Retry Submit', 'Copy Text', 'Discard'])));
+      expect(tester.takeException(), isNull);
+      final card = tester.getRect(_card);
+      for (final label in ['Retry Submit', 'Copy Text', 'Discard']) {
+        final rect = tester.getRect(find.text(label));
+        expect(card.contains(rect.topLeft) && card.contains(rect.bottomRight),
+            isTrue);
+      }
+    });
+
+    testWidgets('系统放大字体时仍放得下', (tester) async {
+      _setWindow(tester, _cardWindow);
+      for (final value in cases.values) {
+        await tester
+            .pumpWidget(_host(value.$1, actions: value.$2, textScale: 2));
+        expect(tester.takeException(), isNull);
+        expect(tester.getRect(_card).bottom, lessThanOrEqualTo(280));
+      }
+    });
+
+    testWidgets('展开后圆点高度基本不变', (tester) async {
+      _setWindow(tester, _cardWindow);
+      for (final (upward, y) in [(false, 60.0), (true, 220.0)]) {
+        await tester.pumpWidget(
+            _host(CapsuleStateData.listening(), expandUpward: upward));
+        expect(tester.getCenter(find.byType(VoiceOrb)), Offset(200, y));
+        await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天'),
+            expandUpward: upward));
+        await _run(tester, 400);
+        final orb = tester.getCenter(find.byType(VoiceOrb));
+        expect(orb.dx, 46);
+        expect((orb.dy - y).abs(), lessThanOrEqualTo(upward ? 12 : 0.1));
+        expect(orb.dy, closeTo(tester.getCenter(find.text('明天')).dy, 1));
+      }
+    });
+  });
+
+  group('动画', () {
+    OrbMotion motion(WidgetTester tester) => (tester
+            .widget<CustomPaint>(find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is VoiceOrbPainter))
+            .painter! as VoiceOrbPainter)
+        .motion;
+    double opacity(WidgetTester tester) => tester
+        .widget<FadeTransition>(
+            find.ancestor(of: _card, matching: find.byType(FadeTransition)).first)
+        .opacity
+        .value;
+    Matrix4 cardTransform(WidgetTester tester) =>
+        tester.renderObject(_card).getTransformTo(null);
+
+    testWidgets('圆点移到卡片左侧时是同一个实例，动画不重启', (tester) async {
+      await tester.runAsync(VoiceOrb.preload);
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.listening()));
+      await _run(tester, 800);
+      final state = tester.state(find.byType(VoiceOrb));
+      final time = motion(tester).time;
+
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明')));
+      await _run(tester, 100);
+      expect(tester.getSize(find.byType(VoiceOrb)).width,
+          inExclusiveRange(75, 150));
+      await _run(tester, 300);
+      expect(tester.widget<VoiceOrb>(find.byType(VoiceOrb)).size, 75);
+      for (var i = 0; i < 5; i++) {
+        await tester.pumpWidget(
+            _host(CapsuleStateData.listening(text: '明天' * (i + 1))));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(tester.state(find.byType(VoiceOrb)), same(state));
+      expect(motion(tester).time, greaterThan(time + 0.4));
+      expect(motion(tester).burst, 1);
+    });
+
+    testWidgets('展开时翻转加淡入，结束后没有残留变换', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.listening()));
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明')));
+      expect(opacity(tester), 0);
+      expect(cardTransform(tester).entry(3, 1), isNot(0));
+      await _run(tester, 400);
+      expect(opacity(tester), 1);
+      expect(cardTransform(tester),
+          Matrix4.translationValues(10, tester.getTopLeft(_card).dy, 0));
+    });
+
+    testWidgets('减少动画时只有淡入', (tester) async {
+      _setWindow(tester, _cardWindow);
+      await tester
+          .pumpWidget(_host(CapsuleStateData.listening(), reduceMotion: true));
+      await tester.pumpWidget(
+          _host(CapsuleStateData.listening(text: '明'), reduceMotion: true));
+      expect(opacity(tester), 0);
+      final still = cardTransform(tester);
+      expect(tester.getSize(find.byType(VoiceOrb)).width, 75);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(tester), inExclusiveRange(0, 1));
+      expect(cardTransform(tester), still);
+      await _run(tester, 400);
+      expect(opacity(tester), 1);
+
+      await tester.pumpWidget(
+          _host(CapsuleStateData.polishing(original: '明'), reduceMotion: true));
+      final height = tester.getSize(_card).height;
+      final label = tester.getRect(find.text('润色'));
+      await _run(tester, 100);
+      expect(tester.getSize(_card).height, height);
+      expect(tester.getRect(find.text('润色')), label);
+    });
+
+    testWidgets('回到圆点或空闲的第一帧就没有旧文字', (tester) async {
+      _setWindow(tester, _cardWindow);
+      final old = CapsuleStateData.polishing(
+          original: '旧话', polished: '旧润色', partial: 'old', stage: PolishStage.translating);
+      for (final next in [
+        CapsuleStateData.idle(),
+        CapsuleStateData.warmingUp(),
+        CapsuleStateData.listening(),
+        CapsuleStateData.listening(text: '新'),
+      ]) {
+        await tester.pumpWidget(_host(old));
+        await tester.pumpWidget(_host(next));
+        for (final text in ['旧话', '旧润色', 'old']) {
+          expect(find.text(text), findsNothing, reason: '$next');
+        }
+        if (!hasCardContent(next)) expect(find.byType(Text), findsNothing);
+        if (next.state == CapsuleState.warmingUp) {
+          expect(tester.getCenter(find.byType(VoiceOrb)), const Offset(200, 60));
+        }
+      }
+    });
+
+    testWidgets('圆点逐帧绘制不重绘文字和底板，文字更新不重绘底板', (tester) async {
+      await tester.runAsync(VoiceOrb.preload);
+      _setWindow(tester, _cardWindow);
+      await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天')));
+      await _run(tester, 400);
+      final painted = <RenderObject>[];
+      debugOnProfilePaint = painted.add;
+      try {
+        await _run(tester, 200);
+        final orb = painted.whereType<RenderCustomPaint>().toList();
+        expect(orb, isNotEmpty);
+        expect(orb.every((o) => o.painter is VoiceOrbPainter), isTrue);
+        expect(painted.whereType<RenderParagraph>(), isEmpty);
+
+        painted.clear();
+        await tester.pumpWidget(_host(CapsuleStateData.listening(text: '明天下')));
+        expect(painted.whereType<RenderParagraph>(), isNotEmpty);
+        expect(
+            painted
+                .whereType<RenderCustomPaint>()
+                .every((o) => o.painter is VoiceOrbPainter),
+            isTrue);
+      } finally {
+        debugOnProfilePaint = null;
+      }
+    });
+  });
+}

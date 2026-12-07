@@ -53,15 +53,16 @@ class ErrorActionWidget extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 错误消息
-        Text(
-          message,
-          style: const TextStyle(
-            color: CapsuleColors.textWhite,
-            fontSize: 14,
+        // 错误消息 (已在别处显示时传空字符串，不留空行)
+        if (message.isNotEmpty)
+          Text(
+            message,
+            style: const TextStyle(
+              color: CapsuleColors.textWhite,
+              fontSize: 14,
+            ),
+            textAlign: TextAlign.center,
           ),
-          textAlign: TextAlign.center,
-        ),
 
         // 保护的文本 (AC15)
         if (preservedText != null && preservedText!.isNotEmpty) ...[
@@ -81,9 +82,10 @@ class ErrorActionWidget extends StatelessWidget {
         // 操作按钮行 (最多 3 个)
         if (actions.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
+          // 放不下时换行，不溢出
+          Wrap(
+            alignment: WrapAlignment.center,
+            runSpacing: 6,
             children: actions.take(3).map((action) {
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
