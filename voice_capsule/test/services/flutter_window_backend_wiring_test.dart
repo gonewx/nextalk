@@ -269,6 +269,18 @@ void main() {
     backend.onWindowMove();
   }
 
+  /// 模拟原生层的通知
+  Future<void> notify(String method) async {
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage('nextalk/window',
+            const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+            (_) {});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+
+  /// 拖动期间应用收不到鼠标事件，松开后鼠标重新进入窗口
+  Future<void> releaseMouse() => notify('pointerEntered');
+
   /// 模拟用户拖动，但事件**经 window_manager 插件的真实分发路径**投递
   ///
   /// 走 `window_manager` 通道的入站 `onEvent`，由插件自己遍历已注册监听者。
@@ -660,6 +672,7 @@ void main() {
       await backend.show();
       await backend.startDragging();
       simulateUserDrag(backend, const Offset(3000, 600));
+      await releaseMouse();
       await settleDebounce();
       expect(await readStored(), (3000.0, 600.0));
       resizeInducedShift = const Offset(2980, 400);
@@ -675,12 +688,40 @@ void main() {
       await backend.show();
       await settleSuppression();
       await backend.startDragging();
+      await releaseMouse();
       resizeInducedShift = const Offset(2980, 400);
       await backend.expandCard();
       backend.onWindowMove();
       await backend.hide();
       expect(await readStored(), (null, null));
     });
+
+    for (final upward in [false, true]) {
+      for (final pause in [false, true]) {
+        for (final hideAtOnce in [false, true]) {
+          test(
+              '拖动${pause ? '停顿后' : '途中'}窗口向${upward ? '上' : '下'}放大，'
+              '继续拖动后松开${hideAtOnce ? '又马上隐藏' : ''}：记住最后的位置', () async {
+            await createBackend({});
+            await backend.show();
+            await backend.startDragging();
+            final from = Offset(3000, upward ? 1200 : 600);
+            simulateUserDrag(backend, from);
+            if (pause) await settleDebounce();
+            await backend.expandCard();
+            expect(backend.cardUpward.value, upward);
+            simulateUserDrag(backend, bounds.topLeft + const Offset(-200, -100));
+            await releaseMouse();
+            if (hideAtOnce) {
+              await backend.hide();
+            } else {
+              await settleDebounce();
+            }
+            expect(await readStored(), (from.dx - 200, from.dy - 100));
+          });
+        }
+      }
+    }
 
     test('没有拖动过：显示再久再隐藏也不写入位置', () async {
       await createBackend({});
@@ -1081,13 +1122,7 @@ void main() {
     group('显示器变化', () {
       Future<void> change(List<Rect> areas) async {
         workAreas = areas;
-        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .handlePlatformMessage(
-                'nextalk/window',
-                const StandardMethodCodec()
-                    .encodeMethodCall(const MethodCall('displaysChanged')),
-                (_) {});
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await notify('displaysChanged');
       }
 
       const onSecondary = Offset(1000, 900);
@@ -1134,6 +1169,41 @@ void main() {
           expect(mappedAt, [onSecondary & dotSize]);
         });
       }
+
+      for (final (released, movedFirst) in [
+        (true, true),
+        (true, false),
+        // 松开时鼠标不在窗口上，收不到通知
+        (false, false),
+      ]) {
+        test(
+            '按住圆点没有移动就松开${released ? '' : '，没有收到鼠标回来的通知'}，再拔掉显示器，'
+            '窗口管理器${movedFirst ? '先' : '后'}移动窗口：不当成用户拖动', () async {
+          await showDot(onSecondary);
+          await backend.startDragging();
+          if (released) await releaseMouse();
+          await settleSuppression();
+          const relocated = Offset(2700, 800);
+          if (movedFirst) simulateUserDrag(backend, relocated);
+          await change([primaryWorkArea]);
+          if (!movedFirst) simulateUserDrag(backend, relocated);
+          await settleSuppression();
+          await settleDebounce();
+          await backend.hide();
+          expect(await readStored(), (onSecondary.dx, onSecondary.dy));
+        });
+      }
+
+      test('正在拖动时显示器变化：仍记住松开的位置', () async {
+        await showDot(onSecondary);
+        await backend.startDragging();
+        simulateUserDrag(backend, const Offset(2600, 700));
+        await change([primaryWorkArea]);
+        simulateUserDrag(backend, const Offset(2800, 600));
+        await releaseMouse();
+        await backend.hide();
+        expect(await readStored(), (2800.0, 600.0));
+      });
 
       test('拔掉显示器后用户拖动过：记住新位置，接回后不回原位', () async {
         await showDot(onSecondary);

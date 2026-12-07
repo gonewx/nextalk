@@ -449,6 +449,14 @@ static void nextalk_monitors_changed(FlMethodChannel* channel) {
                                   nullptr, nullptr);
 }
 
+// 鼠标进入窗口。拖动窗口期间应用收不到鼠标事件，松开后会再进入一次，
+// Dart 靠它知道拖动结束了
+static gboolean nextalk_pointer_entered(FlMethodChannel* channel) {
+  fl_method_channel_invoke_method(channel, "pointerEntered", nullptr, nullptr,
+                                  nullptr, nullptr);
+  return GDK_EVENT_PROPAGATE;
+}
+
 #ifdef GDK_WINDOWING_X11
 static guint work_area_check = 0;
 
@@ -502,7 +510,9 @@ static gboolean nextalk_becomes_main_instance(char** arguments) {
   return !running;
 }
 
-// main.dart 也看这个变量。只在不会成为主实例的进程里设置，不会传给应用的子进程
+// main.dart 也看这个变量。探测到已有实例或不启动应用的命令时设置。已有实例恰好在
+// 探测之后退出时，这个进程会接替它：main.dart 恢复写日志，变量仍会传给子进程，
+// 它们不看它。不在那时清除：引擎的线程已经在运行，改环境变量不安全
 constexpr char kNoStartupLog[] = "NEXTALK_NO_STARTUP_LOG";
 
 // 启动阶段写进 Dart 用的同一个诊断日志。Dart 开始运行之前卡住时，只有这里有记录
@@ -585,6 +595,9 @@ static void my_application_activate(GApplication* application) {
                    nullptr);
   g_signal_connect_object(screen, "monitors-changed",
                           G_CALLBACK(nextalk_monitors_changed), window_channel,
+                          G_CONNECT_SWAPPED);
+  g_signal_connect_object(window, "enter-notify-event",
+                          G_CALLBACK(nextalk_pointer_entered), window_channel,
                           G_CONNECT_SWAPPED);
 #ifdef GDK_WINDOWING_X11
   if (GDK_IS_X11_SCREEN(screen)) {

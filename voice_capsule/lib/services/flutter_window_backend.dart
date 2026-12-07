@@ -114,7 +114,11 @@ class FlutterWindowBackend with WindowListener {
   /// 还在等防抖的用户移动；不为 null 才有新位置要存
   Timer? _saveDebounceTimer;
 
-  /// 用户正在拖圆点或卡片，这时的移动即使在静置窗口内也要存
+  /// 用户正在拖圆点或卡片，这时的移动即使在静置窗口内也要存，包括拖动途中放大。
+  ///
+  /// 窗口管理器不说什么时候松开。拖动期间应用收不到鼠标事件，松开后鼠标重新进入窗口
+  /// (`pointerEntered`)，以此为准，所以中途停顿不算结束。松开时鼠标不在窗口上就收不到，
+  /// 这时到隐藏或显示器变化为止
   bool _dragging = false;
 
   /// 保存串行化链：避免防抖回调与 `hide()` 的保存交叠后用旧读值覆盖新坐标
@@ -196,11 +200,14 @@ class FlutterWindowBackend with WindowListener {
     _prefs = await SharedPreferences.getInstance();
     _hasGlobalPosition = await _channel.invokeMethod('getPosition') != null;
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'pointerEntered') _dragging = false;
       if (call.method != 'displaysChanged') return;
       _displaysChanged = true;
       // 正显示时等隐藏后再算
       if (!_isVisible) return _refreshPlacement();
-      if (configurationMode || _dragging) return;
+      if (configurationMode) return;
+      // 刚刚还在拖，位置听用户的
+      if (_dragging && _saveDebounceTimer != null) return;
       // 窗口管理器会把窗口移到还有的显示器上，通知前后都可能到，不是用户拖动。
       // 原来的位置可能已经不在屏幕上，展开卡片时要读窗口现在的位置
       _cancelPendingSave();
@@ -354,6 +361,7 @@ class FlutterWindowBackend with WindowListener {
       await _saveConfigurationSize();
       // 趁窗口仍可见把最新坐标落盘；之后 _isVisible 为 false，保存路径会被守卫挡掉
       await flushPendingSave();
+      _dragging = false;
       await windowManager.hide();
       _isVisible = false;
       contentVisible.value = false;
@@ -545,7 +553,8 @@ class FlutterWindowBackend with WindowListener {
   /// 串行化：多个来源（防抖回调 / `hide()` / 退出 flush）并发调用时按序执行，
   /// 避免后发起者用更早的读值覆盖更新的坐标。内部吞掉异常，永不抛出。
   Future<void> _savePosition() {
-    _cancelPendingSave();
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
     final next = _saveChain.then((_) => _persistCurrentPosition());
     // 兜底：_persistCurrentPosition() 目前已把所有 await 包在 try 里、抛不出来，
     // 但一旦将来在 try 之外多写一行，未捕获的错误会永久毒化这条链，
@@ -700,7 +709,7 @@ class FlutterWindowBackend with WindowListener {
     await _setDefaultPosition();
   }
 
-  /// 用户开始拖圆点或卡片。窗口管理器不说什么时候松开，防抖到时就算结束
+  /// 用户开始拖圆点或卡片，到什么时候为止见 [_dragging]
   Future<void> startDragging() async {
     if (!_isInitialized) return;
     _dragging = true;
@@ -712,11 +721,8 @@ class FlutterWindowBackend with WindowListener {
   /// 退出路径必须真正等到写入完成：拖动后 400ms 内退出应用时，这是唯一的落盘机会。
   /// 没有挂起就没有用户拖动：当前坐标可能是窗口管理器平移的，或者显示器拔掉后
   /// 临时钳制的，不能写，只等已经开始的写入。
-  Future<void> flushPendingSave() {
-    if (_saveDebounceTimer != null) return _savePosition();
-    _dragging = false;
-    return _saveChain;
-  }
+  Future<void> flushPendingSave() =>
+      _saveDebounceTimer != null ? _savePosition() : _saveChain;
 
   void _cancelPendingSave() {
     _saveDebounceTimer?.cancel();
