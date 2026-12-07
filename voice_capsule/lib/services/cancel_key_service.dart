@@ -37,6 +37,14 @@ class CancelKeyService {
   @visibleForTesting
   static DBusClient Function() connectGnome = DBusClient.session;
 
+  /// 等待扩展回复的时间，测试可以改短或改长
+  @visibleForTesting
+  static Duration gnomeReplyTimeout = const Duration(milliseconds: 500);
+
+  /// 测试专用：已经发起的抢占和归还都有了结果 (包括超时)
+  @visibleForTesting
+  Future<void> get gnomeSettled async => _gnome?._chain;
+
   /// GNOME 扩展报告 Esc 被按下时的回调 (由 main.dart 注入)
   void Function()? onCancelRequested;
 
@@ -149,20 +157,26 @@ class _GnomeCancelKeyGrab {
     // 冷却只用来省掉抢占，抢占过就一定要归还
     if (grab ? coolingDown : !_grabSent) return;
 
+    Future<void>? reply;
     try {
       final object = _ensureObject();
       if (grab) _ensureSignal(object);
       _grabSent = grab;
       // 同一个连接上先后发出的请求按顺序到达，不用等抢占的回复
-      await object
-          .callMethod(
-            GnomeInjectConstants.interfaceName,
-            'GrabCancelKey',
-            [DBusBoolean(grab)],
-            replySignature: DBusSignature('b'),
-          )
-          .timeout(const Duration(milliseconds: 500));
+      reply = object.callMethod(
+        GnomeInjectConstants.interfaceName,
+        'GrabCancelKey',
+        [DBusBoolean(grab)],
+        replySignature: DBusSignature('b'),
+      );
+      await reply.timeout(CancelKeyService.gnomeReplyTimeout);
       _failedAt = null;
+    } on TimeoutException {
+      final failedAt = _failedAt = DateTime.now();
+      // 迟到的回复说明 Shell 恢复了，不用等冷却期过完
+      reply?.then((_) {
+        if (identical(_failedAt, failedAt)) _failedAt = null;
+      }, onError: (_) {}).ignore();
     } catch (e) {
       // 非 GNOME 桌面 / 扩展未安装或为旧版：静默降级
       _failedAt = DateTime.now();

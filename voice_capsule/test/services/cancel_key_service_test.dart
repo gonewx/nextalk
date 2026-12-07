@@ -14,6 +14,7 @@ class _Shell extends DBusObject {
   final received = <bool>[];
   bool grabbed = false;
   bool supported = true;
+  int replied = 0;
   Completer<void>? gate;
 
   @override
@@ -24,6 +25,7 @@ class _Shell extends DBusObject {
     // 卡住期间到达的请求都排着队，放行后按顺序生效
     await gate?.future;
     grabbed = grab;
+    replied++;
     return DBusMethodSuccessResponse([const DBusBoolean(true)]);
   }
 }
@@ -113,55 +115,98 @@ void main() {
       await server.close();
     });
 
-    Future<void> wait(int ms) =>
-        Future<void>.delayed(Duration(milliseconds: ms));
+    tearDown(() =>
+        CancelKeyService.gnomeReplyTimeout = const Duration(milliseconds: 500));
+
+    const soon = Duration(milliseconds: 20);
+    const never = Duration(minutes: 1);
+    void replyWithin(Duration limit) =>
+        CancelKeyService.gnomeReplyTimeout = limit;
+
+    Future<void> arm() {
+      service.arm();
+      return service.gnomeSettled;
+    }
+
+    Future<void> disarm() {
+      service.disarm();
+      return service.gnomeSettled;
+    }
+
+    Future<void> until(bool Function() done) async {
+      while (!done()) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
 
     test('正常：抢占一次，归还一次', () async {
-      service.arm();
-      await wait(200);
+      replyWithin(never);
+      await arm();
       expect(shell.grabbed, isTrue);
-      service.disarm();
-      await wait(100);
+      await disarm();
       expect(shell.received, [true, false]);
       expect(shell.grabbed, isFalse);
     });
 
-    for (final held in [50, 700]) {
-      test('抢占超过 500ms 才处理，录音 $held ms 后结束：仍然归还', () async {
-        shell.gate = Completer();
-        service.arm();
-        await wait(held);
-        service.disarm();
-        await wait(700);
-        shell.gate!.complete();
-        await wait(200);
-        expect(shell.received, [true, false], reason: '先抢占后归还');
-        expect(shell.grabbed, isFalse, reason: 'Esc 不能一直被吞掉');
+    test('抢占超时后才处理，归还得到回复：仍然归还，下次照常', () async {
+      shell.gate = Completer();
+      replyWithin(soon);
+      await arm();
+      replyWithin(never);
+      final released = disarm();
+      shell.gate!.complete();
+      await released;
+      expect(shell.received, [true, false], reason: '先抢占后归还');
+      expect(shell.grabbed, isFalse, reason: 'Esc 不能一直被吞掉');
 
-        // 归还得到回复就结束冷却；归还也超时则冷却期内不抢占，两种都不能残留
-        service.arm();
-        await wait(100);
-        expect(shell.grabbed, held == 50);
-        service.disarm();
-        await wait(100);
-        expect(shell.grabbed, isFalse);
-      });
-    }
+      await arm();
+      expect(shell.grabbed, isTrue);
+      await disarm();
+      expect(shell.grabbed, isFalse);
+    });
+
+    test('抢占和归还都超时：卡住期间不再请求，恢复后马上能用', () async {
+      shell.gate = Completer();
+      replyWithin(soon);
+      await arm();
+      await disarm();
+      await until(() => shell.received.length == 2);
+      for (var i = 0; i < 3; i++) {
+        await arm();
+        await disarm();
+      }
+      expect(shell.received, [true, false], reason: '卡住时不能每次按键都请求');
+
+      replyWithin(never);
+      shell.gate!.complete();
+      await until(() => shell.replied == 2);
+      expect(shell.grabbed, isFalse);
+      // 回复还要经过总线才到达，期间的按键不会发请求
+      await until(() {
+        if (!shell.grabbed) {
+          service.disarm();
+          service.arm();
+        }
+        return shell.grabbed;
+      }).timeout(const Duration(seconds: 5), onTimeout: () => fail('还在冷却'));
+      await disarm();
+      expect(shell.received.last, isFalse);
+      expect(shell.grabbed, isFalse);
+    });
 
     test('抢占报错：也归还一次，冷却期内不再尝试', () async {
+      replyWithin(never);
       shell.supported = false;
       for (var i = 0; i < 3; i++) {
-        service.arm();
-        await wait(100);
-        service.disarm();
-        await wait(100);
+        await arm();
+        await disarm();
       }
       expect(shell.received, [true, false]);
     });
 
     test('录音中收到退出信号：归还后才退出', () async {
-      service.arm();
-      await wait(100);
+      replyWithin(never);
+      await arm();
       expect(shell.grabbed, isTrue);
       await cleanUpOnSignal();
       expect(shell.received, [true, false]);
@@ -170,11 +215,12 @@ void main() {
 
     test('退出时抢占还没处理：归还已经发出', () async {
       shell.gate = Completer();
+      replyWithin(soon);
       service.arm();
-      await wait(50);
+      await until(() => shell.received.length == 1);
       await service.dispose();
       shell.gate!.complete();
-      await wait(100);
+      await until(() => shell.replied == 2);
       expect(shell.received, [true, false]);
       expect(shell.grabbed, isFalse);
     });
