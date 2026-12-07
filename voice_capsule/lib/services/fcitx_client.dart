@@ -83,6 +83,7 @@ class FcitxClient {
   final String? _customSocketPath;
 
   static const _connectTimeout = Duration(seconds: 5);
+  static const _flushTimeout = Duration(seconds: 5);
   static const _maxRetries = 3;
   static const _retryDelay = Duration(seconds: 1);
 
@@ -145,7 +146,9 @@ class FcitxClient {
       return;
     }
 
-    _connectCompleter = Completer<void>();
+    final connecting = _connectCompleter = Completer<void>();
+    // 没有别人在等时，失败只由本次调用报告
+    connecting.future.ignore();
     _setState(FcitxConnectionState.connecting);
 
     try {
@@ -167,14 +170,17 @@ class FcitxClient {
 
       _inDegradedMode = false;
       _setState(FcitxConnectionState.connected);
-      _connectCompleter!.complete();
+      connecting.complete();
     } on TimeoutException {
       _setState(FcitxConnectionState.error);
       _connectCompleter = null; // 重置 Completer，允许下次重试
+      connecting.completeError(FcitxError.connectionTimeout);
       throw FcitxError.connectionTimeout;
     } catch (e) {
       _setState(FcitxConnectionState.error);
       _connectCompleter = null; // 重置 Completer，允许下次重试
+      connecting
+          .completeError(e is FcitxError ? e : FcitxError.connectionFailed);
       if (e is FcitxError) {
         rethrow;
       }
@@ -216,11 +222,13 @@ class FcitxClient {
 
       final message = _encodeMessage(text);
       socket.add(message);
-      await socket.flush();
+      await socket.flush().timeout(_flushTimeout);
     } catch (e) {
       if (e is FcitxError) {
         rethrow;
       }
+      // 丢掉还没写出去的部分，否则可能在用户重试之后又送达
+      _socket?.destroy();
       _handleSocketClosed();
       throw FcitxError.sendFailed;
     } finally {

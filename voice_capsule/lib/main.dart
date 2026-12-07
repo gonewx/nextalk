@@ -616,8 +616,14 @@ Future<void> main(List<String> args) async {
         () => HotkeyController.instance.lastOriginalText;
     HotkeyController.instance.onPolishFallback =
         (outcome) => _onPolishFallback(outcome, modelManager);
-    // SIGTERM/SIGINT：先结束 llama-server 子进程 (最多 3 秒) 再退出
-    watchExitSignals(cleanup: () async => _llamaServer?.stop());
+    // SIGTERM/SIGINT：先结束 llama-server 子进程、归还 Esc (最多 3 秒) 再退出
+    watchExitSignals(cleanup: () async {
+      HotkeyController.instance.dropPendingStart();
+      await Future.wait([
+        CancelKeyService.instance.dispose(),
+        if (_llamaServer != null) _llamaServer!.stop(),
+      ]);
+    });
 
     // 9.1 设置单实例命令回调 (SCP-002: 系统快捷键 + --toggle 参数支持)
     SingleInstance.instance.onCommand = (command) {
@@ -653,6 +659,8 @@ Future<void> main(List<String> args) async {
     // 10. 设置托盘回调 (AC12: 释放所有资源, AC16: 重连 Fcitx5)
     TrayService.instance.onBeforeExit = () async {
       DiagnosticLogger.instance.info('main', '开始清理资源...');
+      // 下面要等别的服务，期间提交结束也不能再开始录音
+      HotkeyController.instance.dropPendingStart();
 
       // 停止单实例服务
       await SingleInstance.instance.dispose();

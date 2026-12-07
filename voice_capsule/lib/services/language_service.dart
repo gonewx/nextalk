@@ -187,6 +187,8 @@ class LanguageService {
       'error_fcitx_perm': 'Socket 权限不安全',
       'error_fcitx_general': 'Fcitx5 连接错误',
       'error_unknown': '未知错误',
+      'error_recognition': '识别出错，请重试',
+      'error_recognition_text_kept': '识别出错，已保留识别出的文字',
 
       // 通知 (AC10)
       'notify_model_switched': '模型已切换',
@@ -275,6 +277,8 @@ class LanguageService {
       'error_fcitx_perm': 'Socket Permission Insecure',
       'error_fcitx_general': 'Fcitx5 Connection Error',
       'error_unknown': 'Unknown Error',
+      'error_recognition': 'Recognition failed. Try again',
+      'error_recognition_text_kept': 'Recognition failed. Recognized text was kept',
 
       // 通知 (AC10)
       'notify_model_switched': 'Model Switched',

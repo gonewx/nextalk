@@ -307,6 +307,8 @@ class _NextalkAppState extends State<NextalkApp> {
       await windowManager.focus();
       return;
     }
+    // 正在提交时不打开，但也不再接着录音
+    HotkeyController.instance.dropPendingStart();
     if (HotkeyController.instance.state != HotkeyState.idle) return;
     _windowTransition = true;
     HotkeyController.instance.configurationOpen = true;

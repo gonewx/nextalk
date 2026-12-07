@@ -327,6 +327,54 @@ void main() {
       });
     });
 
+    group('一直不返回', () {
+      test('插件不读数据：限时报告发送失败，旧数据不会在之后送达', () async {
+        final dir = await Directory.systemTemp.createTemp('fcitx-stuck-');
+        final path = '${dir.path}/s';
+        final clients = <Socket>[];
+        final stuck = await ServerSocket.bind(
+            InternetAddress(path, type: InternetAddressType.unix), 0);
+        stuck.listen(clients.add);
+        final sender = FcitxClient(socketPath: path);
+        addTearDown(() async {
+          await sender.dispose();
+          for (final c in clients) {
+            c.destroy();
+          }
+          await stuck.close();
+          await dir.delete(recursive: true);
+        });
+
+        final long = 'a' * (1024 * 1024);
+        await expectLater(
+            sender.sendText(long).timeout(const Duration(seconds: 8)),
+            throwsA(FcitxError.sendFailed));
+
+        // 插件恢复：旧连接上只有半条消息，插件会丢弃
+        var received = 0;
+        await clients.single
+            .forEach((d) => received += d.length)
+            .timeout(const Duration(seconds: 2));
+        expect(received, lessThan(long.length));
+
+        // 用户重试走新的连接
+        await sender.sendText('重试');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(clients, hasLength(2));
+        expect(await clients.last.first, hasLength(4 + 6));
+      });
+
+      test('正在连接时又要连接，连接失败：两个都得到结果', () async {
+        final nowhere = FcitxClient(socketPath: '/nonexistent/nextalk.sock');
+        addTearDown(nowhere.dispose);
+        final results = await Future.wait([
+          for (var i = 0; i < 2; i++)
+            nowhere.connect().then<Object?>((_) => null, onError: (e) => e)
+        ]).timeout(const Duration(seconds: 2));
+        expect(results, everyElement(FcitxError.connectionFailed));
+      });
+    });
+
     group('并发安全', () {
       test('并发 sendText 调用应该正确序列化', () async {
         // Arrange

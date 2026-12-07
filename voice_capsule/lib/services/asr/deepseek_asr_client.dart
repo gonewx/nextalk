@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
@@ -57,6 +58,10 @@ class DeepSeekAsrClient {
   DeepSeekAsrClient({Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(connectTimeout: const Duration(seconds: 15)));
+
+  /// 整个请求的上限。dio 的 receiveTimeout 只管响应头和正文各块之间的间隔，
+  /// 响应头之后正文一直不来时没有上限
+  static const _totalTimeout = Duration(seconds: 120);
   static const endpoint = 'https://api.deepseek.com/v1/tools/asr';
 
   Future<String> transcribe(Uint8List wav, String apiKey,
@@ -67,8 +72,10 @@ class DeepSeekAsrClient {
       throw const DeepSeekException('auth');
     }
     if (wav.length > 8 * 1024 * 1024) throw const DeepSeekException('audio');
+    final token = cancelToken ?? CancelToken();
     try {
-      final response = await _dio.post<Object?>(
+      final response = await _dio
+          .post<Object?>(
         endpoint,
         data: FormData.fromMap({
           'file': MultipartFile.fromBytes(wav,
@@ -80,8 +87,9 @@ class DeepSeekAsrClient {
             receiveTimeout: const Duration(seconds: 60),
             followRedirects: false,
             responseType: ResponseType.json),
-        cancelToken: cancelToken,
-      );
+        cancelToken: token,
+      )
+          .timeout(_totalTimeout);
       final body = response.data;
       if (response.statusCode != 200 ||
           body is! Map ||
@@ -109,6 +117,9 @@ class DeepSeekAsrClient {
         _ => 'network',
       };
       throw DeepSeekException(code);
+    } on TimeoutException {
+      token.cancel();
+      throw const DeepSeekException('timeout');
     } on FormatException {
       throw const DeepSeekException('response');
     }

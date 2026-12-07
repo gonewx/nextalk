@@ -16,8 +16,13 @@ class BackloggedCapture extends MockAudioCapture {
   final readEntered = Completer<void>();
   bool reading = false;
   bool overlapped = false;
+  bool failPending = false;
   @override
-  Future<int?> pendingFrames() async => reportedFrames;
+  Future<int?> pendingFrames() async {
+    if (failPending) throw StateError('native');
+    return reportedFrames;
+  }
+
   @override
   Future<int> readAsync(Pointer<Float> buffer, int samples) async {
     if (reading) overlapped = true;
@@ -38,14 +43,17 @@ class BackloggedCapture extends MockAudioCapture {
 
 class TailEngine extends MockASREngine {
   bool receivedTail = false;
+  bool failFinalize = false;
   @override
   void acceptWaveform(int rate, Pointer<Float> samples, int n) {
     if (n > 0 && samples[0] == 0.75) receivedTail = true;
   }
 
   @override
-  ASRResult finalizeUtterance() =>
-      ASRResult(text: receivedTail ? '包含尾字' : '缺少尾字');
+  ASRResult finalizeUtterance() {
+    if (failFinalize) throw StateError('native');
+    return ASRResult(text: receivedTail ? '包含尾字' : '缺少尾字');
+  }
 }
 
 void main() {
@@ -118,4 +126,32 @@ void main() {
     expect(await pipeline.stop(), '缺少尾字');
     expect(pipeline.state, PipelineState.idle);
   });
+  for (final type in ASREngineType.values) {
+    for (final step in ['读取尾音', '收尾识别']) {
+      test('$type $step抛异常：关掉麦克风，下一次录音正常', () async {
+        final capture = BackloggedCapture();
+        final engine = TailEngine()..setEngineType(type);
+        final pipeline = AudioInferencePipeline(
+            audioCapture: capture,
+            asrEngine: engine,
+            modelManager: MockModelManager());
+        addTearDown(pipeline.dispose);
+        await pipeline.start();
+        if (step == '读取尾音') {
+          capture.failPending = true;
+          expect(await pipeline.stop(), '缺少尾字', reason: '前面说的话还在');
+        } else {
+          engine.failFinalize = true;
+          await expectLater(pipeline.stop(), throwsStateError);
+        }
+        expect(pipeline.state, PipelineState.idle);
+        expect(capture.isCapturing, isFalse);
+
+        capture.failPending = engine.failFinalize = false;
+        expect(await pipeline.start(), PipelineError.none);
+        capture.remaining = 11200;
+        expect(await pipeline.stop(), '包含尾字');
+      });
+    }
+  }
 }

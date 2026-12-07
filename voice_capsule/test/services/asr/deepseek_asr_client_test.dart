@@ -98,4 +98,33 @@ void main() {
     await client.testConnection('secret');
     client.close();
   });
+  for (final trickle in [false, true]) {
+    testWidgets('只返回响应头，正文${trickle ? '一直传不完' : '不来'}：限时报告超时',
+        (tester) async {
+      final body = StreamController<Uint8List>();
+      final dripping = trickle
+          ? Timer.periodic(const Duration(seconds: 30),
+              (_) => body.add(Uint8List.fromList([0x20])))
+          : null;
+      final dio = Dio()
+        ..httpClientAdapter = TestAdapter((_, __) async =>
+            ResponseBody(body.stream, 200, headers: {
+              Headers.contentTypeHeader: ['application/json']
+            }));
+      final client = DeepSeekAsrClient(dio: dio);
+      final token = CancelToken();
+      Object? error;
+      unawaited(client
+          .transcribe(Uint8List(44), 'secret', cancelToken: token)
+          .then<void>((_) {}, onError: (Object e) => error = e));
+      for (var i = 0; i < 13; i++) {
+        await tester.pump(const Duration(seconds: 10));
+      }
+      dripping?.cancel();
+      expect(error,
+          isA<DeepSeekException>().having((e) => e.code, 'code', 'timeout'));
+      expect(token.isCancelled, isTrue, reason: '放弃之后不再占用连接');
+      client.close();
+    });
+  }
 }

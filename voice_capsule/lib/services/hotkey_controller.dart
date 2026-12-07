@@ -93,13 +93,12 @@ class HotkeyController {
   DateTime? _lastHotkeyTime; // 防抖：记录上次按键时间
   static const _debounceMs = 300; // 防抖间隔（毫秒）
 
-  /// 提交流程中断标志：用于支持用户快速重按时打断正在进行的提交
-  bool _submitInterrupted = false;
-
-  /// 提交流程取消标志：用户按 Esc 放弃本次输入 (与 _submitInterrupted 不同，
-  /// 取消后文本直接丢弃，不保存、不上屏)
+  /// 提交流程取消标志：用户按 Esc 放弃本次输入，文本直接丢弃，不保存、不上屏
   bool _submitCancelled = false;
   int _submissionId = 0;
+
+  /// 待开始的录音：记下它在等哪个会话结束，那个会话被取代后自动失效
+  int? _pendingStart;
   Timer? _cloudLimitTimer;
   Future<void>? _cancelOperation;
 
@@ -116,6 +115,7 @@ class HotkeyController {
   bool get configurationOpen => _configurationOpen;
   set configurationOpen(bool open) {
     _configurationOpen = open;
+    if (open) dropPendingStart();
     // 设置窗口和提示共用一个窗口，不能被提示的计时隐藏
     if (open) _noticeTimer?.cancel();
   }
@@ -172,9 +172,18 @@ class HotkeyController {
     await _onHotkeyPressed(mode: mode);
   }
 
-  /// 显示窗口并开始录音
+  /// 显示窗口并开始录音；正在提交时等它结束再开始，不打断它
   Future<void> show() async {
-    await _cancelOperation;
+    final cancelling = _cancelOperation;
+    if (cancelling != null) {
+      // 取消完成之前又松开或按了 Esc，就不再开始
+      final session = _submissionId;
+      if (_pendingStart == session) return;
+      _pendingStart = session;
+      await cancelling;
+      if (_pendingStart != session) return;
+      _pendingStart = null;
+    }
     // 润色中：取消润色、上屏原文，不打断提交、不开始新录音
     if (_cancelPolish()) return;
     if (configurationOpen) {
@@ -187,24 +196,23 @@ class HotkeyController {
     if (_state == HotkeyState.idle) {
       await _startRecording();
     } else if (_state == HotkeyState.submitting) {
-      // 用户快速重按：打断正在进行的提交流程，优先开始新的录音
-      // ignore: avoid_print
-      print('[HotkeyController] 用户快速重按，打断提交流程');
-      _submitInterrupted = true;
-      if (_pipeline?.isCloud == true) {
-        final restartingSession = ++_submissionId;
-        await _pipeline?.cancel();
-        if (restartingSession != _submissionId) return;
-      }
-      // 立即开始新的录音（不等待 submitting 完成）
-      await _startRecording();
+      // 由 _endSubmission 开始。只记下来，不在这里等，避免和提交互相等待
+      _pendingStart = _submissionId;
+      // 等待期间 Esc 也要能取消
+      CancelKeyService.instance.arm();
     }
   }
+
+  /// 放弃待开始的录音，正在提交的文字不受影响 (打开设置、退出应用时调用)
+  void dropPendingStart() => _pendingStart = null;
 
   /// 隐藏窗口
   Future<void> hide() async {
     // ignore: avoid_print
     print('[HotkeyController] hide() 调用，当前状态: $_state');
+
+    // 按住说话时松开了按键：还没开始的录音不再开始
+    dropPendingStart();
 
     // 初始化向导模式下，不响应快捷键隐藏
     if (WindowService.instance.isInInitWizardMode) {
@@ -238,6 +246,7 @@ class HotkeyController {
   /// - 提交中：在上屏前拦截，丢弃文本
   /// - 空闲但胶囊仍显示 (错误提示/剪贴板提示)：关闭胶囊
   Future<void> cancel() async {
+    dropPendingStart();
     if (_cancelOperation != null) return _cancelOperation!;
     final pending = _cancelCurrent();
     _cancelOperation = pending;
@@ -312,10 +321,13 @@ class HotkeyController {
 
     final submission = ++_submissionId;
     _state = HotkeyState.submitting;
-    _submitInterrupted = false;
     _submitCancelled = false;
     _updateState(CapsuleStateData.processing());
-    await _commit(text, submission);
+    try {
+      await _commit(text, submission);
+    } finally {
+      _endSubmission(submission);
+    }
   }
 
   /// 复制保存的文本，在卡片里提示；失败时文本和按钮仍留在屏幕上
@@ -346,6 +358,8 @@ class HotkeyController {
     if (text.isEmpty || text != _lastRecognizedText) return dismissError();
     // 先发状态再显示：显示期间按键开始的新录音不会被旧卡片覆盖
     _updateState(notice);
+    // 在设置里切换识别引擎会把托盘恢复正常
+    TrayService.instance.updateStatus(TrayStatus.warning);
     await _showWindow();
   }
 
@@ -571,16 +585,34 @@ class HotkeyController {
   /// AC4: 提交文本到活动窗口
   /// AC5: 提交后主窗口瞬间隐藏
   ///
-  /// 注意：此方法支持被 show() 中断
-  /// 如果用户在提交过程中快速重按，会设置 _submitInterrupted 标志，
-  /// 此时会跳过文本提交，让新的录音流程接管。
-  ///
   /// SCP-002: 剪贴板模式时保持窗口显示，复制完成后显示提示
   Future<void> _stopAndSubmit({SubmitMode mode = SubmitMode.plain}) async {
-    _cloudLimitTimer?.cancel();
     final submission = _submissionId;
+    try {
+      await _recognizeAndCommit(mode, submission);
+    } finally {
+      _endSubmission(submission);
+    }
+  }
+
+  /// 提交有了结果之后：放开 Esc，开始等待中的录音
+  ///
+  /// 错误要先让用户看到，出错后不开始。不等待新录音：调用方还占着 _keyOperation。
+  void _endSubmission(int submission) {
+    if (submission != _submissionId) return;
+    CancelKeyService.instance.disarm();
+    final pending = _pendingStart == submission;
+    _pendingStart = null;
+    if (!pending || _lastState.state == CapsuleState.error) return;
+    unawaited(_startRecording().catchError((Object e) {
+      // ignore: avoid_print
+      print('[HotkeyController] ❌ 等待后开始录音失败: ${e.runtimeType}');
+    }));
+  }
+
+  Future<void> _recognizeAndCommit(SubmitMode mode, int submission) async {
+    _cloudLimitTimer?.cancel();
     _state = HotkeyState.submitting;
-    _submitInterrupted = false; // 重置中断标志
     _submitCancelled = false;
 
     // 1. 更新 UI 状态为处理中 (保留已识别文本，避免胶囊文字突然清空)
@@ -591,13 +623,10 @@ class HotkeyController {
     String rawText;
     try {
       rawText = await _pipeline!.stop();
-    } on DeepSeekException catch (e) {
+    } catch (e) {
       if (submission != _submissionId) return;
-      CancelKeyService.instance.disarm();
-      _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.error(CapsuleErrorType.unknown,
-          message: e.message(LanguageService.instance.isZh)));
-      TrayService.instance.updateStatus(TrayStatus.warning);
+      if (await _finishIfCancelled()) return;
+      _handleStopError(e);
       return;
     }
     if (submission != _submissionId) return;
@@ -617,30 +646,13 @@ class HotkeyController {
     final polisher = _polisher;
     if (mode != SubmitMode.plain &&
         polisher != null &&
-        finalText.isNotEmpty &&
-        !_submitInterrupted) {
+        finalText.isNotEmpty) {
       commitText = await _polish(polisher, finalText, mode, submission);
       if (submission != _submissionId) return;
     }
 
-    // 即将上屏，把 Esc 还给应用；若已被快速重按打断，新的录音仍需要它
-    if (_state != HotkeyState.recording) {
-      CancelKeyService.instance.disarm();
-    }
-
-    // 3. 检查是否被中断（用户快速重按）
-    if (_submitInterrupted) {
-      // ignore: avoid_print
-      print('[HotkeyController] ⚡ 提交被中断，用户开始新的录音');
-      // 不隐藏窗口，不提交文字，新的录音流程已经接管
-      // 但要保存文字以防丢失（如果有内容的话）
-      if (finalText.isNotEmpty) {
-        _lastRecognizedText = finalText;
-        // ignore: avoid_print
-        print('[HotkeyController] 💾 已保存被中断的文本: ${finalText.length} 字');
-      }
-      return;
-    }
+    // 即将上屏，把 Esc 还给应用；有待开始的录音时仍要能取消
+    if (_pendingStart == null) CancelKeyService.instance.disarm();
 
     // 记住本次上屏的原文 (供托盘"复制上一次原文")
     if (finalText.isNotEmpty) {
@@ -671,6 +683,7 @@ class HotkeyController {
     );
 
     if (submission != _submissionId) return;
+    if (await _finishIfCancelled()) return;
     if (backend != InjectBackend.fcitx) {
       // GNOME 扩展或剪贴板模式
       // ignore: avoid_print
@@ -687,18 +700,9 @@ class HotkeyController {
     // 6. 等待焦点恢复 (关键！)
     await Future.delayed(const Duration(milliseconds: 100));
 
-    // 7. 再次检查是否被中断（在等待焦点恢复期间可能被打断）
+    // 7. 等待焦点期间可能按了 Esc
     if (submission != _submissionId) return;
     if (await _finishIfCancelled()) return;
-    if (submission != _submissionId) return;
-    if (_submitInterrupted) {
-      // ignore: avoid_print
-      print('[HotkeyController] ⚡ 提交在焦点等待期间被中断');
-      if (text.isNotEmpty) {
-        _lastRecognizedText = text;
-      }
-      return;
-    }
 
     // 8. 提交文本到 Fcitx5 (AC4)
     await _submitTextToFcitx(text, session: submission);
@@ -776,7 +780,7 @@ class HotkeyController {
 
   /// GNOME 扩展或剪贴板提交 (fcitx5 不可用时的二级注入链)
   ///
-  /// GNOME 路径复用 fcitx5 的"隐藏窗口 → 等待焦点恢复 → 中断检查"流程
+  /// GNOME 路径复用 fcitx5 的"隐藏窗口 → 等待焦点恢复 → 取消检查"流程
   /// （焦点不在目标应用时 Main.inputMethod.commit 无效）；
   /// 任何失败恢复窗口并走剪贴板 fallback，保证文本不丢失。
   /// 剪贴板模式与现状一致：保持窗口显示，直接复制。
@@ -794,18 +798,9 @@ class HotkeyController {
     await _hideWindow();
     await Future.delayed(const Duration(milliseconds: 100));
 
-    // 焦点等待期间可能被用户快速重按打断或 Esc 取消
+    // 焦点等待期间可能按了 Esc
     if (submission != _submissionId) return;
     if (await _finishIfCancelled()) return;
-    if (submission != _submissionId) return;
-    if (_submitInterrupted) {
-      // ignore: avoid_print
-      print('[HotkeyController] ⚡ GNOME 提交在焦点等待期间被中断');
-      if (text.isNotEmpty) {
-        _lastRecognizedText = text;
-      }
-      return;
-    }
 
     final committed = await _gnomeClient!.commitText(text);
     if (submission != _submissionId) return;
@@ -815,12 +810,38 @@ class HotkeyController {
       _onCommitted();
       return;
     }
+    if (await _finishIfCancelled()) return;
 
     // 失败：恢复窗口，走剪贴板 fallback (文本不丢失)
     // ignore: avoid_print
     print('[HotkeyController] ❌ GNOME 扩展提交失败，降级剪贴板');
     await _showWindow();
     await _copyToClipboardWithPrompt(text, session: submission);
+  }
+
+  /// 收尾识别失败：已经识别出的文字留在卡片里，由用户决定是否上屏
+  void _handleStopError(Object error) {
+    // ignore: avoid_print
+    print('[HotkeyController] ❌ 收尾识别失败: ${error.runtimeType}');
+    final lang = LanguageService.instance;
+    final text = _lastPreviewText;
+    _lastPreviewText = '';
+    _state = HotkeyState.idle;
+    if (error is DeepSeekException) {
+      // 云端在上传之前没有文字
+      _updateState(CapsuleStateData.error(CapsuleErrorType.unknown,
+          message: error.message(lang.isZh)));
+    } else if (text.isNotEmpty) {
+      _lastRecognizedText = text;
+      // 这个类型的卡片有复制、重试提交和放弃
+      _updateState(CapsuleStateData.error(CapsuleErrorType.socketError,
+          message: lang.tr('error_recognition_text_kept'),
+          preservedText: text));
+    } else {
+      _updateState(CapsuleStateData.error(CapsuleErrorType.unknown,
+          message: lang.tr('error_recognition')));
+    }
+    TrayService.instance.updateStatus(TrayStatus.warning);
   }
 
   /// 若用户在提交流程中按了 Esc，则丢弃文本并回到 idle，返回 true
@@ -871,9 +892,12 @@ class HotkeyController {
   Future<void> _showWindow() => _ignoreWindowError(WindowService.instance.show);
   Future<void> _hideWindow() => _ignoreWindowError(WindowService.instance.hide);
 
+  /// 窗口和剪贴板的平台调用都很快，一直不返回时不能卡住提交
+  static const _platformTimeout = Duration(seconds: 2);
+
   Future<void> _ignoreWindowError(Future<void> Function() operation) async {
     try {
-      await operation();
+      await operation().timeout(_platformTimeout);
     } catch (e) {
       // ignore: avoid_print
       print('[HotkeyController] ⚠️ 窗口操作失败: ${e.runtimeType}');
@@ -918,6 +942,7 @@ class HotkeyController {
         // 此时窗口已隐藏、焦点已回到目标应用，可直接尝试 GNOME 提交
         final available = await _gnomeClient!.isAvailable();
         if (submission != _submissionId) return;
+        if (await _finishIfCancelled()) return;
         final committed = available && await _gnomeClient!.commitText(text);
         if (submission != _submissionId) return;
         if (committed) {
@@ -926,6 +951,7 @@ class HotkeyController {
           _onCommitted();
           return;
         }
+        if (await _finishIfCancelled()) return;
         // 重新显示窗口（已隐藏），使用剪贴板模式
         await _showWindow();
         if (submission != _submissionId) return;
@@ -970,7 +996,8 @@ class HotkeyController {
     }
 
     try {
-      await Clipboard.setData(ClipboardData(text: text));
+      await Clipboard.setData(ClipboardData(text: text))
+          .timeout(_platformTimeout);
       if (submission != _submissionId) return;
       _lastRecognizedText = null; // 成功复制后清空
       TrayService.instance.updateStatus(TrayStatus.normal);
@@ -1019,6 +1046,8 @@ class HotkeyController {
   /// Story 3-7: 处理设备丢失 (AC13)
   /// 保存已识别文本并显示警告，不自动隐藏窗口
   void _handleDeviceLost(String rawText) {
+    // 可能正在收尾：文字已经在这里，之后返回的空结果不能清掉卡片
+    _submissionId++;
     CancelKeyService.instance.disarm();
     final preservedText = _postProcess(rawText);
     _lastRecognizedText = preservedText;
@@ -1166,7 +1195,7 @@ class HotkeyController {
     _isInitialized = false;
     _keyOperation = null;
     _lastState = CapsuleStateData.idle();
-    _submitInterrupted = false;
+    _pendingStart = null;
     _submitCancelled = false;
     _polishCancel?.cancel();
     _polishCancel = null;

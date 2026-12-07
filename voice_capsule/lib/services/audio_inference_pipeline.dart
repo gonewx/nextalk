@@ -479,6 +479,29 @@ class AudioInferencePipeline {
     _setState(PipelineState.stopping);
     _stopRequested = true;
 
+    try {
+      return await _finishLocal();
+    } finally {
+      // 收尾抛异常也要关掉麦克风、回到空闲，否则之后每次录音都启动失败
+      try {
+        await _audioCapture.stop();
+      } finally {
+        // 注意: 不再调用 _asrEngine.reset() —— 会话隔离已由 finalizeUtterance()
+        // 内部的流重建承担。上游 Reset() 不清特征提取器，残留帧会串入下一次发话。
+        _resetVoiceLevel();
+        _markMicReady();
+        _stopRequested = false;
+        _lastEmittedText = '';
+        _loopCompleter = null;
+        _vadTriggeredStop = false; // Story 2-6: 重置标志
+        _recordingStartTime = null; // Story 2-6: 清空录音开始时间
+        _setState(PipelineState.idle);
+      }
+    }
+  }
+
+  /// 本地引擎收尾：读完尾音，取最终结果
+  Future<String> _finishLocal() async {
     // 必须等在飞读取结束，避免收尾与采集循环共用同一缓冲区。
     await _loopCompleter?.future;
     if (!_vadTriggeredStop) await _drainTailAudio();
@@ -510,27 +533,22 @@ class AudioInferencePipeline {
       _endpointController.add(event);
     }
 
-    // 停止音频采集
-    await _audioCapture.stop();
-
-    // 注意: 不再调用 _asrEngine.reset() —— 会话隔离已由 finalizeUtterance()
-    // 内部的流重建承担。上游 Reset() 不清特征提取器，残留帧会串入下一次发话。
-
-    // 重置状态
-    _markMicReady();
-    _stopRequested = false;
-    _lastEmittedText = '';
-    _loopCompleter = null;
-    _vadTriggeredStop = false; // Story 2-6: 重置标志
-    _recordingStartTime = null; // Story 2-6: 清空录音开始时间
-    _setState(PipelineState.idle);
-
     return finalResult.text;
+  }
+
+  /// 读取尾音；失败时用已经收到的声音继续识别，和读取返回错误一样
+  Future<void> _drainTailAudio() async {
+    try {
+      await _readTailAudio();
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Pipeline] ⚠️ 读取尾音失败: ${e.runtimeType}');
+    }
   }
 
   /// 固定停止时的待读量，避免持续录音让“排空”永远追不上末尾。
   /// 至少保留原来的 300ms 收尾余量；更长积压按设备快照读取。
-  Future<void> _drainTailAudio() async {
+  Future<void> _readTailAudio() async {
     final pending = await _audioCapture.pendingFrames();
     final minimum = AudioConfig.framesPerBuffer * 3;
     var remaining = pending != null && pending > minimum ? pending : minimum;
