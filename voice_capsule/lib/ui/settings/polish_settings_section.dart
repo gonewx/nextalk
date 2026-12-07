@@ -120,8 +120,8 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
     const commands = [
       'nextalk --toggle-polish',
       'nextalk --toggle-translate',
-      'nextalk-toggle.sh toggle-polish',
-      'nextalk-toggle.sh toggle-translate',
+      'nextalk-toggle toggle-polish',
+      'nextalk-toggle toggle-translate',
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(tr('在系统快捷键设置中为下面两条命令分别绑定按键：',
