@@ -94,6 +94,7 @@ The card background is drawn by `VoiceCardPainter` in `lib/ui/voice_card_painter
 | Available Area | Work area minus `32` px in width and `64` px in height | Leaves room for the title bar and screen edges |
 | Default Size | 75% of the available width (`640`–`960` px), 90% of the available height (`560`–`820` px) | Never larger than the available area |
 | Minimum Size | `420 × 360` px | The available area if that is smaller |
+| Title | "Nextalk — 设置" or "Nextalk — Settings" | Follows the interface language and changes immediately |
 | Position | Centered in the work area | Of the screen with the pointer; on native Wayland the size is based on the primary display and the desktop decides the position |
 | Remembered Size | Saved on close after the user resized it | Not saved otherwise, so a size reduced to fit a small screen does not replace the old one |
 
@@ -127,7 +128,7 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 - **Dot**: shrinks to 0.85 of its size while recording, a darker red (colors in 2.1), without waves; it does not follow the voice and only breathes calmly with a 2-second period, changing size by ±3.5%. Recording has stopped and recognition is being finished. Size, waves and color all differ, not color alone.
 - **Transition from recording**: the dot shrinks and the color darkens while the waves and the level movement fade smoothly to 0, without a jump (see 5.2); the glow on the card weakens at the same time.
-- **Content**: if there is text, the card and the recognized text stay. "Esc to cancel" still works until recognition has finished; once the commit begins, Esc is returned to the user's app (see [architecture 4.1.3](architecture.md#413-three-tier-text-injection-and-clipboard-fallback)); with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
+- **Content**: if there is text, the card and the recognized text stay. "Esc to cancel" still works until recognition has finished; once the commit begins, Esc is returned to the user's app and the hint disappears, leaving its space empty so that the card keeps its size (see [architecture 4.1.3](architecture.md#413-three-tier-text-injection-and-clipboard-fallback)); with no text yet (e.g. DeepSeek, which transcribes only after recording stops) there is only the dot.
 
 #### State D: Polishing and Translating
 
@@ -139,7 +140,7 @@ This is the interface users see 99% of the time. It has only two forms: a 3D liq
 
 - The dot is blue-violet while polishing and cyan while translating.
 - Before any output, the current row shows "Polishing…" or "Translating…". Steps that have not started are not shown.
-- "Esc: use original" is shown at the bottom right.
+- "Esc: use original" is shown at the bottom right. It disappears when the commit begins; the card keeps its size.
 
 #### State E: Error
 
@@ -247,7 +248,7 @@ Finishing a download or a check does not switch models. While downloading, the u
   - **设置** (Settings) - Opens the general settings in the settings window
   - **检查更新…** (Check for updates…) - Opens settings and checks; shows "Update available" and the version when there is one, and "Updated; restart Nextalk" after an upgrade
   - ---
-  - **复制上一次原文** (Copy last original) - Disabled when there is no original text to copy
+  - **复制上一次原文** (Copy last original) - The original text last committed or kept in an error card; disabled when there is none
   - **重新连接 Fcitx5** (Reconnect Fcitx5)
   - **关于 Nextalk** (About Nextalk) → Submenu: version (disabled), repository address (opens in the browser)
   - ---
@@ -447,7 +448,9 @@ When submission fails (socket error, device lost during recording):
 
 - The text to be committed is kept in the `preservedText` field and is never resent automatically.
 - Displayed above the buttons in small text, one line, with quotes, right-aligned; buttons are listed in 7.2.
+- When a key press starts a new recording, the card goes away. The text can still be retrieved with "Copy last original" in the tray until the next recording that has text.
 - After opening and closing Settings, unhandled text and its card come back; errors without text do not.
+- **Record key pressed while the settings window is closing**: recording starts once it has closed; if there is unhandled text, only its card comes back. Releasing the push-to-talk key or pressing Esc during the wait drops the recording.
 - **Recording interrupted**: when recording with the toggle key, "Press the hotkey again to insert the text" is shown above the buttons. The first press after that commits this text instead of starting a new recording. Push-to-talk does not do this: the next press starts a new recording.
 - **Text may be incomplete**: after an interrupted recording is committed, "Recording was interrupted. Text may be incomplete" is shown; if the text went to the clipboard instead, the notice also says that it was copied and should be pasted.
 - **Record key pressed before copying has finished**: the app first waits for the copy, 2 seconds at most; on success recording starts, on failure the card and the text stay. Esc during the wait only cancels that key press.

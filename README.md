@@ -133,7 +133,7 @@ A local LLM (Qwen3.5, run through a bundled `llama-server`) can tidy up what you
 
 - Pressing **Esc while polishing** (or any Nextalk hotkey) commits the **original text** immediately. Esc while recording still discards the recording.
 - If anything goes wrong (model missing, timeout, empty or suspicious output), the original text is committed; nothing is lost.
-- The tray menu has **Copy last original**, which puts the original text of the last commit on the clipboard.
+- The tray menu has **Copy last original**, which puts the original text last committed or kept in an error card on the clipboard.
 - Self-correction handling is **best effort**: simple "X, no, Y" cases work; omitted-marker or multiple corrections in one sentence may be wrong.
 
 **Model and cost:** the polish model (Qwen3.5-2B, about 1.3 GB) downloads on first use or from Settings; the first polish press before it is ready commits the original and starts the download. A lighter 0.8B model (about 530 MB, faster, weaker) is selectable in Settings. `llama-server` only starts when you begin recording with the polish or translate key, and exits after 10 idle minutes. Expect roughly 1 to 3 seconds of waiting after you stop (about 1 s for a short sentence, 2.6 s for a 93-character paragraph on a desktop CPU with 8 threads under typical desktop load; longer passages take proportionally longer, and slower on a heavily loaded machine; the timeout applies to the first token, so a long passage that keeps streaming is not cut off). The normal key is unaffected. Tune the `polish:` section of `settings.yaml` (threads, timeout, idle exit, target language).
@@ -166,7 +166,7 @@ The app supports system tray (on supported desktop environments), right-click me
 
 - **Models** — select a ready engine or configure/download it using its row button
 - **Settings** — UI language, audio input, hotkey information, Zipformer variant and advanced configuration
-- **Copy last original** — copy the original (unpolished) text of the last commit to the clipboard
+- **Copy last original** — copy the original (unpolished) text last committed or kept in an error card to the clipboard
 - **Reconnect Fcitx5** — reconnect the input-method channel
 - **About** — version and project URL
 - **Exit**
@@ -442,6 +442,8 @@ model:
   sensevoice:
     custom_url: "https://your-mirror/sensevoice-model.tar.bz2"
 ```
+
+HTTPS certificates are also verified when downloading through a proxy. If your proxy replaces certificates, make the system trust its root certificate first. If the app says that `tar` or `bzip2` was not found, install it and retry; nothing is downloaded again.
 
 ### Audio Device Issues
 
