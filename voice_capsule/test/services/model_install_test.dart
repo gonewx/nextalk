@@ -1,0 +1,285 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/services/model_manager.dart';
+
+const _z = EngineType.zipformer;
+const _files = ['encoder-1.onnx', 'decoder-1.onnx', 'joiner-1.onnx', 'tokens.txt'];
+
+/// 下载好的包就是 [archive]
+class _Models extends ModelManager {
+  File? archive;
+
+  @override
+  Future<String> downloadModelForEngine(EngineType engineType,
+      {ProgressCallback? onProgress,
+      int maxRetries = 3,
+      CancelToken? cancelToken}) async {
+    final path = '${ModelManager.dataHomeOverride}/nextalk/temp_zipformer.tar.bz2';
+    archive!.copySync(path);
+    return path;
+  }
+}
+
+/// 解压模型：失败、取消或中途被结束时，已装好的模型仍可用，也不留下临时文件
+void main() {
+  late Directory dir, home, base;
+  late _Models models;
+  late String target;
+  final top = ModelConfigs.zipformer.archiveTopDir;
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('nextalk_install_');
+    home = Directory('${dir.path}/home')..createSync();
+    ModelManager.dataHomeOverride = home.path;
+    base = Directory('${home.path}/nextalk/models')..createSync(recursive: true);
+    models = _Models();
+    target = models.getModelPathForEngine(_z);
+  });
+  tearDown(() {
+    ModelManager.dataHomeOverride = null;
+    ModelManager.tarCommand = 'tar';
+    dir.deleteSync(recursive: true);
+  });
+
+  void write(String path, String text) =>
+      (File(path)..createSync(recursive: true)).writeAsStringSync(text);
+
+  Future<File> pack(String root, List<String> args) async {
+    final archive = File('${dir.path}/${DateTime.now().microsecondsSinceEpoch}.tar.bz2');
+    final result = await Process.run('tar', ['-cjPf', archive.path, '-C', root, ...args]);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    return archive;
+  }
+
+  Future<File> packModel({List<String> files = _files, String text = '新'}) {
+    final root = Directory('${dir.path}/src')..createSync();
+    for (final name in [...files, 'test_wavs/0.wav']) {
+      write('${root.path}/$top/$name', text);
+    }
+    return pack(root.path, [top]);
+  }
+
+  void install([String text = '旧']) {
+    for (final name in _files) {
+      write('$target/$name', text);
+    }
+  }
+
+  /// 目录里只有模型，没有临时目录
+  void expectClean([List<String> names = const ['zipformer']]) => expect(
+      base.listSync().map((f) => f.path.split('/').last).toSet(), names.toSet());
+
+  void expectOldModel() {
+    expect(models.isModelReadyForEngine(_z), isTrue);
+    expect(File('$target/tokens.txt').readAsStringSync(), '旧');
+    expectClean();
+  }
+
+  test('解压后去掉顶层目录，整个替换原来的模型', () async {
+    install();
+    write('$target/多余.onnx', '旧');
+    await models.extractModelForEngine(_z, (await packModel()).path);
+    expect(models.isModelReadyForEngine(_z), isTrue);
+    expect(File('$target/tokens.txt').readAsStringSync(), '新');
+    expect(File('$target/test_wavs/0.wav').existsSync(), isTrue);
+    expect(File('$target/多余.onnx').existsSync(), isFalse);
+    expectClean();
+  });
+
+  test('自定义地址的包没有顶层目录，或名字带 ./，也能用', () async {
+    await packModel();
+    for (final archive in [
+      await pack('${dir.path}/src/$top', _files),
+      await pack('${dir.path}/src', ['./$top']),
+    ]) {
+      if (Directory(target).existsSync()) {
+        Directory(target).deleteSync(recursive: true);
+      }
+      await models.extractModelForEngine(_z, archive.path);
+      expect(models.isModelReadyForEngine(_z), isTrue);
+    }
+  });
+
+  test('包损坏或缺文件：原来的模型不变', () async {
+    install();
+    final whole = await packModel();
+    final half = File('${dir.path}/half.tar.bz2')
+      ..writeAsBytesSync(
+          whole.readAsBytesSync().sublist(0, whole.lengthSync() ~/ 2));
+    Directory('${dir.path}/src').deleteSync(recursive: true);
+    final missing = await packModel(files: _files.sublist(1));
+    for (final archive in [half, missing]) {
+      await expectLater(models.extractModelForEngine(_z, archive.path),
+          throwsFormatException);
+      expectOldModel();
+    }
+  });
+
+  test('包里的路径不能写到目录外面', () async {
+    install();
+    await packModel();
+    final outside = Directory('${dir.path}/outside')..createSync();
+    final evil = File('${dir.path}/evil.txt')..writeAsStringSync('坏');
+    final link = '${dir.path}/src/$top/link';
+    Link(link).createSync(outside.path);
+    final crafted = [
+      // 上级目录
+      await pack('${dir.path}/src', ['--transform', 's,^evil,$top/../../../evil,', top, '-C', dir.path, 'evil.txt']),
+      // 绝对路径
+      await pack('${dir.path}/src', ['--transform', 's,^evil.txt,${outside.path}/evil,', top, '-C', dir.path, 'evil.txt']),
+      // 先放一个指向外面的链接，再经过它写文件
+      await pack('${dir.path}/src', ['--transform', 's,^evil.txt,$top/link/evil,', top, '-C', dir.path, 'evil.txt']),
+      // 只有链接
+      await pack('${dir.path}/src', [top]),
+    ];
+    evil.deleteSync();
+    for (final (i, archive) in crafted.indexed) {
+      try {
+        await models.extractModelForEngine(_z, archive.path);
+      } on FormatException catch (_) {}
+      expect(outside.listSync(), isEmpty, reason: '第 $i 个包');
+      expect(
+          dir
+              .listSync(recursive: true, followLinks: false)
+              .whereType<File>()
+              .where((f) =>
+                  f.path.contains('evil') && !f.path.startsWith(target)),
+          isEmpty,
+          reason: '第 $i 个包');
+      expect(
+          Directory(target)
+              .listSync(recursive: true, followLinks: false)
+              .whereType<Link>(),
+          isEmpty,
+          reason: '第 $i 个包');
+      expect(models.isModelReadyForEngine(_z), isTrue);
+      expectClean();
+    }
+  });
+
+  /// 代替 tar 的脚本：在目标目录写一些东西，再执行 [body]
+  void fakeTar(String body) {
+    final script = File('${dir.path}/tar')
+      ..writeAsStringSync('#!/bin/bash\n'
+          'while [ \$# -gt 0 ]; do [ "\$1" = -C ] && cd "\$2"; shift; done\n'
+          'echo x > partial; echo \$\$ > ${dir.path}/pid\n$body\n');
+    Process.runSync('chmod', ['+x', script.path]);
+    ModelManager.tarCommand = script.path;
+  }
+
+  test('磁盘满：报磁盘空间不足，删除包和临时目录', () async {
+    models.archive = await packModel();
+    for (final (message, error) in [
+      ('No space left on device', ModelError.diskSpaceError),
+      ('Disk quota exceeded', ModelError.diskSpaceError),
+      ('Permission denied', ModelError.permissionDenied),
+      ('Unexpected EOF in archive', ModelError.extractionFailed),
+    ]) {
+      write('$target/tokens.txt', '不完整');
+      fakeTar('echo "tar: x: Cannot write: $message" >&2; exit 2');
+      expect(await _ensure(models), error, reason: message);
+      expect(File('$target/tokens.txt').readAsStringSync(), '不完整');
+      expectClean();
+      expect(Directory('${home.path}/nextalk').listSync(), hasLength(1));
+    }
+  });
+
+  test('解压中取消：结束 tar，删除临时目录，保留包下次接着用', () async {
+    models.archive = await packModel();
+    fakeTar('exec sleep 30');
+    final token = CancelToken();
+    final result = _ensure(models, token);
+    final pidFile = File('${dir.path}/pid');
+    while (!pidFile.existsSync() || pidFile.lengthSync() == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final sw = Stopwatch()..start();
+    token.cancel();
+    expect(await result, ModelError.downloadCancelled);
+    expect(sw.elapsedMilliseconds, lessThan(2000));
+    expect(Directory('/proc/${pidFile.readAsStringSync().trim()}').existsSync(),
+        isFalse);
+    expectClean([]);
+    expect(File('${home.path}/nextalk/temp_zipformer.tar.bz2').existsSync(),
+        isTrue);
+
+    ModelManager.tarCommand = 'tar';
+    expect(await _ensure(models), ModelError.none);
+    expectClean();
+  });
+
+  group('上次解压中途被结束', () {
+    test('替换到一半：恢复原来的模型，临时目录删除', () async {
+      install();
+      Directory(target).renameSync('$target.old');
+      write('${base.path}/zipformer.extract-Ab12/encoder.onnx', '新');
+      final cleaning = models.cleanUpInterruptedInstalls();
+      expect(models.isModelReadyForEngine(_z), isTrue,
+          reason: '同步恢复，之后选引擎时已经可用');
+      await cleaning;
+      expectOldModel();
+    });
+
+    test('已经替换完：只删除留下的；别的目录不动', () async {
+      install();
+      write('$target.old/tokens.txt', '更旧');
+      write('${base.path}/punct.extract-1/model.int8.onnx', '一半');
+      write('${base.path}/qwen3-asr.extract-1/encoder.int8.onnx', '一半');
+      write('${base.path}/我的模型/a.onnx', '我的');
+      await models.cleanUpInterruptedInstalls();
+      expect(File('$target/tokens.txt').readAsStringSync(), '旧');
+      expectClean(['zipformer', '我的模型']);
+    });
+
+    test('正在进行的解压不受影响', () async {
+      models.archive = await packModel();
+      fakeTar('sleep .5; exec tar -xjf ${models.archive!.path}');
+      final result = _ensure(models);
+      while (!File('${dir.path}/pid').existsSync()) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await models.cleanUpInterruptedInstalls();
+      expect(await result, ModelError.none);
+      expectClean();
+    });
+  });
+
+  test('标点模型也先解压到临时目录，中途失败不会留下一半的文件', () async {
+    final config = ModelConfigs.punctuation;
+    write('${dir.path}/p/${config.archiveTopDir}/model.int8.onnx', '标点');
+    final archive = await pack('${dir.path}/p', [config.archiveTopDir]);
+    final bytes = archive.readAsBytesSync();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      req.response.contentLength = bytes.length;
+      if (req.method != 'HEAD') req.response.add(bytes);
+      await req.response.close();
+    });
+    Future<ModelError> ensure() => models.ensurePunctuationModelReady(
+        urlOverride: 'http://127.0.0.1:${server.port}/',
+        sha256Override: sha256.convert(bytes).toString());
+
+    fakeTar('mkdir -p ${config.archiveTopDir}; echo 一半 > '
+        '${config.archiveTopDir}/model.int8.onnx; exit 2');
+    expect(await ensure(), ModelError.extractionFailed);
+    expect(models.isPunctuationModelReady, isFalse);
+    expectClean([]);
+    ModelManager.tarCommand = 'tar';
+    expect(await ensure(), ModelError.none);
+    expect(File(models.punctuationModelFilePath).readAsStringSync(), '标点');
+    expectClean(['punct']);
+  });
+}
+
+/// 跳过校验：包是用例自己打的
+Future<ModelError> _ensure(_Models models, [CancelToken? token]) =>
+    models.ensureModelReadyForEngine(_z,
+        cancelToken: token,
+        sha256Override:
+            sha256.convert(models.archive!.readAsBytesSync()).toString());

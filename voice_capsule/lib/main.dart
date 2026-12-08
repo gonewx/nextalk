@@ -548,6 +548,8 @@ Future<void> main(List<String> args) async {
     _logStage('设置');
     // 2. 初始化设置服务 (必须在托盘服务之前)
     final modelManager = ModelManager();
+    // 先恢复上次替换到一半的模型，再判断装了哪些；删除在后台进行
+    unawaited(modelManager.cleanUpInterruptedInstalls());
     await SettingsService.instance
         .initialize(isInstalled: modelManager.isEngineReady);
     DiagnosticLogger.instance.info('main', '设置服务初始化完成');

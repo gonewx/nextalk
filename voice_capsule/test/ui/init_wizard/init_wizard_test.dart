@@ -19,7 +19,7 @@ class _Models extends ModelManager {
 
   @override
   Future<ModelError> ensureModelReadyForEngine(EngineType engineType,
-      {ProgressCallback? onProgress, CancelToken? cancelToken}) {
+      {ProgressCallback? onProgress, CancelToken? cancelToken, String? sha256Override}) {
     token = cancelToken;
     requested = engineType;
     progress = onProgress;

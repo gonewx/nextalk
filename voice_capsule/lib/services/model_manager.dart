@@ -1,8 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
-import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -10,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../constants/polish_constants.dart';
 import '../constants/settings_constants.dart';
 import '../constants/qwen3_asr_constants.dart';
+import '../utils/diagnostic_logger.dart';
 import 'settings_service.dart';
 
 /// 模型状态枚举
@@ -195,6 +195,10 @@ class ModelManager {
       '$_archiveName.tar.bz2';
   static const String _expectedSha256 =
       '27ffbd9ee24ad186d99acc2f6354d7992b27bcab490812510665fa8f9389c5f8';
+
+  /// 解压用的 tar，测试可以替换
+  @visibleForTesting
+  static String tarCommand = 'tar';
 
   /// 下载时这么久没有收到数据就算网络错误，重试时接着下载
   @visibleForTesting
@@ -389,60 +393,15 @@ models/$_modelName/
     return true;
   }
 
-  /// 解压模型文件 (使用 Isolate 避免阻塞)
+  /// 解压模型文件
   Future<void> extractModel(String archivePath,
       {ProgressCallback? onProgress}) async {
-    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
-
-    // 提取值为局部变量，避免捕获 this（包含不可发送的 CancelToken）
-    final targetPath = modelPath;
-    final archiveTopDir = _archiveName;
-
-    await Isolate.run(() => _extractInIsolate(
-          archivePath,
-          targetPath,
-          archiveTopDir,
-        ));
-
-    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted), downloaded: 0, total: 0);
-  }
-
-  /// 在 Isolate 中执行解压 (耗时操作)
-  static Future<void> _extractInIsolate(
-    String archivePath,
-    String modelDir,
-    String archiveTopDir,
-  ) async {
-    final modelDirObj = Directory(modelDir);
-
-    // 清理并创建目标目录
-    if (modelDirObj.existsSync()) {
-      modelDirObj.deleteSync(recursive: true);
-    }
-    modelDirObj.createSync(recursive: true);
-
-    // 读取并解压
-    final bytes = await File(archivePath).readAsBytes();
-    final tarBytes = BZip2Decoder().decodeBytes(bytes);
-    final archive = TarDecoder().decodeBytes(tarBytes);
-
-    // 解压时剥离顶层目录前缀
-    final prefix = '$archiveTopDir/';
-
-    for (final file in archive) {
-      if (!file.isFile) continue;
-
-      var filename = file.name;
-      // 剥离顶层目录 (如 sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/)
-      if (filename.startsWith(prefix)) {
-        filename = filename.substring(prefix.length);
-      }
-      if (filename.isEmpty) continue;
-
-      final outputFile = File('$modelDir/$filename');
-      outputFile.parent.createSync(recursive: true);
-      outputFile.writeAsBytesSync(file.content as List<int>);
-    }
+    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting),
+        downloaded: 0, total: 0);
+    await _installArchive(archivePath, modelPath, _archiveName,
+        (dir) => _isCompleteModelDir(dir, ModelConfigs.zipformer));
+    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted),
+        downloaded: 0, total: 0);
   }
 
   /// 确保模型就绪 (检查 → 下载 → 校验 → 解压)
@@ -557,25 +516,20 @@ models/$_modelName/
       return ModelStatus.notFound;
     }
 
-    if (engineType == EngineType.qwen3Asr) {
-      return Qwen3AsrConstants.hasRequiredFiles(modelDir.path)
-          ? ModelStatus.ready
-          : ModelStatus.incomplete;
-    }
-    // 检查必需文件
-    for (final prefix in config.requiredFilePrefixes) {
-      if (!_hasModelFileInDir(modelDir.path, prefix)) {
-        return ModelStatus.incomplete;
-      }
-    }
+    return _isCompleteModelDir(modelDir.path, config)
+        ? ModelStatus.ready
+        : ModelStatus.incomplete;
+  }
 
-    // 检查 tokens.txt (除了单文件模型)
-    if (!config.isSingleFile &&
-        !File('${modelDir.path}/tokens.txt').existsSync()) {
-      return ModelStatus.incomplete;
+  /// 目录里是否有识别需要的全部文件
+  bool _isCompleteModelDir(String dir, ModelConfig config) {
+    if (config == ModelConfigs.qwen3Asr) {
+      return Qwen3AsrConstants.hasRequiredFiles(dir);
     }
-
-    return ModelStatus.ready;
+    return config.requiredFilePrefixes
+            .every((prefix) => _hasModelFileInDir(dir, prefix)) &&
+        // 除了单文件模型都有 tokens.txt
+        (config.isSingleFile || File('$dir/tokens.txt').existsSync());
   }
 
   /// 检查 VAD 模型状态
@@ -943,50 +897,170 @@ models/vad/
     EngineType engineType,
     String archivePath, {
     ProgressCallback? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final config = ModelConfigs.forEngine(engineType);
-    final targetPath = getModelPathForEngine(engineType);
 
-    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
-
-    if (engineType == EngineType.qwen3Asr) {
-      await _extractQwen3Asr(archivePath, targetPath);
-    } else {
-      await Isolate.run(() => _extractInIsolate(
-            archivePath,
-            targetPath,
-            config.archiveTopDir,
-          ));
-    }
-
-    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted), downloaded: 0, total: 0);
+    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting),
+        downloaded: 0, total: 0);
+    await _installArchive(
+      archivePath,
+      getModelPathForEngine(engineType),
+      config.archiveTopDir,
+      (dir) => _isCompleteModelDir(dir, config),
+      // Qwen3-ASR 的包里有很多用不到的文件，只取识别必需的六个
+      members: engineType == EngineType.qwen3Asr
+          ? Qwen3AsrConstants.requiredFiles
+          : const [],
+      cancelToken: cancelToken,
+    );
+    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted),
+        downloaded: 0, total: 0);
   }
 
-  /// 大模型以 tar 子进程解压到临时目录，只提取识别必需的六个文件。
-  Future<void> _extractQwen3Asr(String archivePath, String targetPath) async {
-    final target = Directory(targetPath);
-    await target.parent.create(recursive: true);
-    final staging = await target.parent.createTemp('qwen3-asr.extract-');
+  /// 正在解压的目标目录，清理时跳过
+  static final _installing = <String>{};
+
+  /// 用系统的 tar 解压到目标旁边的临时目录，文件齐全才替换目标。
+  ///
+  /// 失败、取消或中途被结束时，原来的模型不变；临时目录在这里或下次启动时删除。
+  /// [members] 是只解压的文件 (相对于顶层目录)，为空时全部解压。
+  Future<void> _installArchive(String archivePath, String targetPath,
+      String topDir, bool Function(String dir) isComplete,
+      {List<String> members = const [], CancelToken? cancelToken}) async {
+    await cleanUpInterruptedInstalls();
+    _throwIfCancelled(cancelToken);
+    if (!_installing.add(targetPath)) {
+      throw StateError('正在解压同一个模型');
+    }
+    Directory? staging;
     try {
-      final result = await Process.run('tar', [
+      final target = Directory(targetPath);
+      await target.parent.create(recursive: true);
+      staging = await target.parent
+          .createTemp('${targetPath.split('/').last}.extract-');
+      await _runTar([
         '-xjf',
         archivePath,
         '--no-same-owner',
         '--no-same-permissions',
-        '--strip-components=1',
         '-C',
         staging.path,
-        ...Qwen3AsrConstants.requiredFiles
-            .map((name) => '${ModelConfigs.qwen3Asr.archiveTopDir}/$name'),
-      ]);
-      if (result.exitCode != 0 ||
-          !Qwen3AsrConstants.hasRequiredFiles(staging.path)) {
-        throw FormatException('Qwen3-ASR 模型解压失败或文件不完整: ${result.stderr}');
+        ...members.map((name) => '$topDir/$name'),
+      ], cancelToken);
+
+      // 去掉顶层目录；自定义地址的包可能没有它
+      final top = Directory('${staging.path}/$topDir');
+      final source = await top.exists() ? top : staging;
+      // tar 不会经过链接写到目录外面，这里再拒绝指向别处的链接
+      final hasLink = await source
+          .list(recursive: true, followLinks: false)
+          .any((entity) => entity is Link);
+      if (hasLink || !isComplete(source.path)) {
+        throw const FormatException('模型包不完整或含有链接');
       }
-      if (await target.exists()) await target.delete(recursive: true);
-      await staging.rename(targetPath);
+      _throwIfCancelled(cancelToken);
+      _replaceDirectory(source, targetPath);
     } finally {
-      if (await staging.exists()) await staging.delete(recursive: true);
+      try {
+        if (staging != null && await staging.exists()) {
+          await staging.delete(recursive: true);
+        }
+      } catch (_) {/* 下次启动时再删除 */}
+      _installing.remove(targetPath);
+    }
+  }
+
+  /// 用 [source] 替换目标目录。先改名备份再换入，两步之间被结束时，下次启动从备份恢复
+  void _replaceDirectory(Directory source, String targetPath) {
+    final backup = Directory('$targetPath.old');
+    if (FileSystemEntity.isLinkSync(targetPath)) {
+      // 目录被换成了链接：只去掉链接，不动它指向的文件
+      Link(targetPath).deleteSync();
+    } else if (Directory(targetPath).existsSync()) {
+      Directory(targetPath).renameSync(backup.path);
+    }
+    try {
+      source.renameSync(targetPath);
+    } catch (_) {
+      if (backup.existsSync()) backup.renameSync(targetPath);
+      rethrow;
+    }
+    try {
+      if (backup.existsSync()) backup.deleteSync(recursive: true);
+    } catch (_) {/* 下次启动时再删除 */}
+  }
+
+  /// 运行 tar；取消时结束它。磁盘满和没有权限按文件系统错误抛出，其余按包损坏
+  static Future<void> _runTar(
+      List<String> arguments, CancelToken? cancelToken) async {
+    final process = await Process.start(tarCommand, arguments,
+        // 错误说明固定用英文；不受用户的 TAR_OPTIONS 影响
+        environment: {'LC_ALL': 'C', 'TAR_OPTIONS': ''});
+    cancelToken?.whenCancel.then((_) => process.kill(ProcessSignal.sigkill));
+    unawaited(process.stdout.drain<void>());
+    // 包里每个文件都可能报一行，只留开头
+    final message = StringBuffer();
+    await process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .forEach((text) {
+      if (message.length < 4096) message.write(text);
+    });
+    final exitCode = await process.exitCode;
+    _throwIfCancelled(cancelToken);
+    if (exitCode == 0) return;
+    final text = message.toString();
+    DiagnosticLogger.instance.warn(
+        'model', '解压失败 ($exitCode): ${text.split('\n').first}');
+    for (final (words, code) in const [
+      ('No space left on device', 28),
+      ('Disk quota exceeded', 122),
+      ('Permission denied', 13),
+    ]) {
+      if (text.contains(words)) {
+        throw FileSystemException('解压失败', null, OSError(words, code));
+      }
+    }
+    throw FormatException('解压失败 ($exitCode): $text');
+  }
+
+  Future<void>? _cleaning;
+
+  /// 处理上次解压中途被结束留下的目录：同步恢复还没有换入新模型的备份，再删除其余的
+  Future<void> cleanUpInterruptedInstalls() =>
+      _cleaning ??= _cleanUpInterruptedInstalls()
+          .catchError((_) {/* 下次再清理 */}).whenComplete(() => _cleaning = null);
+
+  Future<void> _cleanUpInterruptedInstalls() async {
+    final targets = [
+      for (final type in EngineType.values)
+        if (type != EngineType.deepseek) getModelPathForEngine(type),
+      punctuationModelPath,
+    ].where((path) => !_installing.contains(path)).toList();
+    for (final target in targets) {
+      final backup = Directory('$target.old');
+      if (backup.existsSync() &&
+          FileSystemEntity.typeSync(target, followLinks: false) ==
+              FileSystemEntityType.notFound) {
+        backup.renameSync(target);
+      }
+    }
+    final leftovers = <Directory>[];
+    for (final parent in {for (final t in targets) Directory(t).parent.path}) {
+      if (!Directory(parent).existsSync()) continue;
+      for (final entity
+          in Directory(parent).listSync(followLinks: false)) {
+        if (entity is Directory &&
+            (entity.path.startsWith('$parent/qwen3-asr.extract-') ||
+                targets.any((t) =>
+                    entity.path == '$t.old' ||
+                    entity.path.startsWith('$t.extract-')))) {
+          leftovers.add(entity);
+        }
+      }
+    }
+    for (final dir in leftovers) {
+      await dir.delete(recursive: true);
     }
   }
 
@@ -995,6 +1069,7 @@ models/vad/
     EngineType engineType, {
     ProgressCallback? onProgress,
     CancelToken? cancelToken,
+    @visibleForTesting String? sha256Override,
   }) async {
     final config = ModelConfigs.forEngine(engineType);
 
@@ -1024,20 +1099,23 @@ models/vad/
       downloadCompleted = true;
 
       // 3. 校验 (60% - 70%)
-      if (config.sha256 != null) {
+      final expected = sha256Override ?? config.sha256;
+      if (expected != null) {
         onProgress?.call(0.6, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
-        final valid = await _verifyChecksumForFile(tempPath, config.sha256!);
+        final valid = await _verifyChecksumForFile(tempPath, expected);
         if (!valid) {
           tempFile.deleteSync();
           return ModelError.checksumMismatch;
         }
       }
+      _throwIfCancelled(cancelToken);
 
       // 4. 解压 (70% - 100%)
       onProgress?.call(0.7, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
       await extractModelForEngine(
         engineType,
         tempPath,
+        cancelToken: cancelToken,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(0.7 + p * 0.3, s, downloaded: 0, total: 0),
       );
@@ -1207,8 +1285,10 @@ models/vad/
       '$punctuationModelPath/model.int8.onnx';
 
   /// 标点模型是否就绪
-  bool get isPunctuationModelReady {
-    final file = File(punctuationModelFilePath);
+  bool get isPunctuationModelReady => _isNonEmptyFile(punctuationModelFilePath);
+
+  static bool _isNonEmptyFile(String path) {
+    final file = File(path);
     return file.existsSync() && file.lengthSync() > 0;
   }
 
@@ -1240,9 +1320,11 @@ models/vad/
         return ModelError.checksumMismatch;
       }
       onProgress?.call(0.8, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
-      final targetPath = punctuationModelPath;
-      await Isolate.run(
-          () => _extractInIsolate(tempPath, targetPath, config.archiveTopDir));
+      await _installArchive(
+          tempPath,
+          punctuationModelPath,
+          config.archiveTopDir,
+          (dir) => _isNonEmptyFile('$dir/model.int8.onnx'));
       if (tempFile.existsSync()) tempFile.deleteSync();
       if (!isPunctuationModelReady) return ModelError.extractionFailed;
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
