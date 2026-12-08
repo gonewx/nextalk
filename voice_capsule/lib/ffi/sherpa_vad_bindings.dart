@@ -1,5 +1,7 @@
 // Copyright (c) 2024 Xiaomi Corporation
 // Copyright (c) 2025 Nextalk Project
+// SPDX-License-Identifier: Apache-2.0
+// 改编自 sherpa-onnx 的 Flutter 绑定，有修改；许可证原文见 packaging/licenses/Apache-2.0.txt
 // Story 2-7: Silero VAD FFI 绑定
 
 import 'dart:ffi';

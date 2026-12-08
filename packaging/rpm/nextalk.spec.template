@@ -271,6 +271,7 @@ fi
 /opt/nextalk/nextalk-toggle
 /opt/nextalk/lib/*
 /opt/nextalk/data/*
+/opt/nextalk/licenses
 %{_libdir}/fcitx5/libnextalk.so
 %{_datadir}/fcitx5/addon/nextalk.conf
 %{_datadir}/applications/com.gonewx.nextalk.desktop

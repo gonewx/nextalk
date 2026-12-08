@@ -330,6 +330,12 @@ assemble_common() {
     cp -a "$LIBS_DIR/llama/." "$staging_dir/opt/nextalk/lib/llama/"
     rm -f "$staging_dir/opt/nextalk/lib/llama/.tag"
 
+    # Copy license texts of Nextalk and the bundled third-party libraries
+    info "  Copying licenses..."
+    mkdir -p "$staging_dir/opt/nextalk/licenses"
+    cp "$PROJECT_ROOT/LICENSE" "$PACKAGING_DIR/licenses/"* "$staging_dir/opt/nextalk/licenses/"
+    chmod 644 "$staging_dir/opt/nextalk/licenses/"*
+
     # Copy lightweight hotkey trigger (symlinked to /usr/bin/nextalk-toggle at install)
     info "  Copying hotkey trigger..."
     cp "$SCRIPT_DIR/nextalk-toggle.sh" "$staging_dir/opt/nextalk/nextalk-toggle"
