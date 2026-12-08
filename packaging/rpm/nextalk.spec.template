@@ -4,7 +4,7 @@ Release:        {{RELEASE}}%{?dist}
 Summary:        High-performance offline voice input for Linux
 Summary(zh_CN): Linux 高性能离线语音输入应用
 
-License:        Proprietary
+License:        MIT
 URL:            https://github.com/gonewx/nextalk
 
 # Disable automatic dependency detection (we bundle our own libs)
