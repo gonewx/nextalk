@@ -72,6 +72,7 @@
   "wizardErrorExtraction": "Extraction failed",
   "wizardErrorPermission": "Permission denied",
   "wizardErrorCancelled": "Download cancelled",
+  "wizardErrorMissingProgram": "Cannot extract: {program} was not found. Install {program} and retry. The downloaded file is kept",
   "wizardModelNotReady": "{model} model is not ready",
   "wizardStepVadDownload": "Download the VAD model (voice activity detection):",
   "wizardStepVadStructure": "VAD model structure:",

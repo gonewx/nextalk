@@ -1,6 +1,9 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/l10n/app_localizations.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/state/init_state.dart';
+import 'package:voice_capsule/ui/init_wizard/download_progress.dart';
 
 void main() {
   group('InitPhase Enum Tests', () {
@@ -119,6 +122,32 @@ void main() {
     test('downloadCancelled has correct message', () {
       final state = InitStateData.error(ModelError.downloadCancelled);
       expect(state.errorMessage, '下载已取消');
+    });
+
+    testWidgets('缺少解压程序时，中英文都说明缺哪个、怎么办，可以重试', (tester) async {
+      for (final (error, program) in [
+        (ModelError.tarMissing, 'tar'),
+        (ModelError.bzip2Missing, 'bzip2'),
+      ]) {
+        final state = InitStateData.error(error);
+        expect(state.canRetry, isTrue);
+        for (final (locale, text) in [
+          ('zh', '没有找到 $program，无法解压。请安装 $program 后重试，已下载的文件会保留'),
+          ('en', 'Cannot extract: $program was not found. Install $program and retry. The downloaded file is kept'),
+        ]) {
+          await tester.pumpWidget(MaterialApp(
+              locale: Locale(locale),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(body: DownloadProgress(
+                      state: state,
+                      onSwitchToManual: () {},
+                      onCancel: () {}))));
+          await tester.pump();
+          expect(find.text(text), findsOneWidget);
+        }
+        expect(state.errorMessage, contains('请安装 $program 后重试'));
+      }
     });
   });
 

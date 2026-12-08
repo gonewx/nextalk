@@ -506,6 +506,12 @@ abstract class AppLocalizations {
   /// **'下载已取消'**
   String get wizardErrorCancelled;
 
+  /// No description provided for @wizardErrorMissingProgram.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有找到 {program}，无法解压。请安装 {program} 后重试，已下载的文件会保留'**
+  String wizardErrorMissingProgram(Object program);
+
   /// No description provided for @wizardModelNotReady.
   ///
   /// In zh, this message translates to:

@@ -82,7 +82,7 @@ void main() {
 
     group('ModelError Tests', () {
       test('ModelError enum contains all expected values', () {
-        expect(ModelError.values.length, 7);
+        expect(ModelError.values.length, 9);
         expect(ModelError.values, contains(ModelError.none));
         expect(ModelError.values, contains(ModelError.networkError));
         expect(ModelError.values, contains(ModelError.diskSpaceError));
@@ -584,6 +584,118 @@ void main() {
                 urlOverride: url,
                 sha256Override: sha256.convert(bytes).toString()),
             ModelError.none);
+      });
+
+      test('HEAD 出错：错误页的长度不当作文件大小', () async {
+        final bytes = List.generate(100, (i) => i);
+        const m = PolishModel.qwen35_0_8b;
+        final part = File('${manager.polishModelFilePath(m)}.part')
+          ..createSync(recursive: true);
+        for (final have in [0, 40]) {
+          for (final status in [403, 404, 503]) {
+            part.writeAsBytesSync(bytes.sublist(0, have));
+            final page = List.filled(30, 65);
+            final ranges = <String?>[];
+            final local = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+            addTearDown(() => local.close(force: true));
+            local.listen((req) async {
+              if (req.method == 'HEAD') {
+                req.response
+                  ..statusCode = status
+                  ..contentLength = page.length;
+              } else {
+                ranges.add(req.headers.value('range'));
+                req.response
+                  ..statusCode = have > 0 ? 206 : 200
+                  ..contentLength = 100 - have
+                  ..add(bytes.sublist(have));
+              }
+              await req.response.close();
+            });
+            expect(
+                await manager.ensurePolishModelReady(m,
+                    urlOverride: 'http://127.0.0.1:${local.port}/',
+                    sha256Override: sha256.convert(bytes).toString()),
+                ModelError.none,
+                reason: 'HEAD $status，已有 $have 字节');
+            expect(ranges, [have > 0 ? 'bytes=$have-' : null]);
+            File(manager.polishModelFilePath(m)).deleteSync();
+          }
+        }
+      });
+
+      test('续传返回错误页：不写进文件，之后接着下载', () async {
+        final bytes = List.generate(100, (i) => i);
+        const m = PolishModel.qwen35_0_8b;
+        final part = File('${manager.polishModelFilePath(m)}.part')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(bytes.sublist(0, 40));
+        final kept = <List<int>>[];
+        final url = await listen(100, (req) async {
+          kept.add(part.readAsBytesSync());
+          if (kept.length == 1) {
+            req.response
+              ..statusCode = 503
+              ..add(List.filled(60, 65));
+          } else {
+            req.response
+              ..statusCode = 206
+              ..contentLength = 60
+              ..add(bytes.sublist(40));
+          }
+          await req.response.close();
+        });
+        expect(
+            await manager.ensurePolishModelReady(m,
+                urlOverride: url,
+                sha256Override: sha256.convert(bytes).toString()),
+            ModelError.none);
+        expect(kept, [bytes.sublist(0, 40), bytes.sublist(0, 40)]);
+      });
+
+      test('经过代理下载也验证 HTTPS 证书', () async {
+        final dir = Directory.systemTemp.createTempSync('nextalk_cert_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final made = await Process.run('openssl', [
+          ...'req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost'
+              .split(' '),
+          ...['-keyout', '${dir.path}/key', '-out', '${dir.path}/cert'],
+        ]);
+        expect(made.exitCode, 0, reason: '${made.stderr}');
+        var requests = 0, tunnels = 0;
+        final https = await HttpServer.bindSecure(
+            InternetAddress.loopbackIPv4,
+            0,
+            SecurityContext()
+              ..useCertificateChain('${dir.path}/cert')
+              ..usePrivateKey('${dir.path}/key'));
+        addTearDown(() => https.close(force: true));
+        https.listen((req) async {
+          requests++;
+          req.response.add([1, 2, 3]);
+          await req.response.close();
+        }, onError: (_) {});
+        final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => proxy.close(force: true));
+        proxy.listen((req) async {
+          expect(req.method, 'CONNECT');
+          tunnels++;
+          final target = await Socket.connect('127.0.0.1', https.port);
+          req.response.contentLength = 0;
+          final client = await req.response.detachSocket();
+          unawaited(client.cast<List<int>>().pipe(target).catchError((_) {}));
+          unawaited(target.cast<List<int>>().pipe(client).catchError((_) {}));
+        });
+        ModelManager.environment = {
+          'https_proxy': 'http://127.0.0.1:${proxy.port}'
+        };
+        addTearDown(() => ModelManager.environment = Platform.environment);
+        await expectLater(
+            _LocalUrlModels('https://localhost:${https.port}/')
+                .downloadModelForEngine(EngineType.zipformer, maxRetries: 1),
+            throwsA(isA<HandshakeException>()));
+        expect(tunnels, 1);
+        expect(requests, 0);
       });
 
       test('取消立即生效，不等下一块数据', () async {

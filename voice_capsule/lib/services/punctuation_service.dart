@@ -114,11 +114,13 @@ class PunctuationService {
   /// [afterRecording] 为 true 时只重试网络错误，间隔 1、2、4 … 60 分钟，不用定时器；
   /// 启动、切换引擎和打开开关时总是再试。
   /// [discardDamaged] 在加载失败后删除损坏的文件，返回是否删除了。
+  /// [waitUntilIdle] 等到没有录音和上屏：模型在界面线程加载，期间界面不动。
   static Future<void> setUp({
     required Future<ModelError> Function() ensureModel,
     required Future<bool> Function() discardDamaged,
     required String modelFile,
     bool afterRecording = false,
+    Future<void> Function()? waitUntilIdle,
   }) {
     if (current != null) return Future.value();
     final running = _settingUp;
@@ -126,12 +128,14 @@ class PunctuationService {
     if (afterRecording && (_blocked || clock() < _retryAt)) {
       return Future.value();
     }
-    return _settingUp = _setUp(ensureModel, discardDamaged, modelFile)
+    return _settingUp = _setUp(
+            ensureModel, discardDamaged, modelFile, waitUntilIdle)
         .whenComplete(() => _settingUp = null);
   }
 
   static Future<void> _setUp(Future<ModelError> Function() ensureModel,
-      Future<bool> Function() discardDamaged, String modelFile) async {
+      Future<bool> Function() discardDamaged, String modelFile,
+      Future<void> Function()? waitUntilIdle) async {
     try {
       // 文件损坏时只重新下载一次
       for (var redownloaded = false;; redownloaded = true) {
@@ -148,6 +152,7 @@ class PunctuationService {
         }
         _networkFailures = 0;
         _retryAt = Duration.zero;
+        await waitUntilIdle?.call();
         current ??= create(modelFile);
         if (current != null) return;
         final damaged = !redownloaded && await discardDamaged();

@@ -74,6 +74,7 @@
   "wizardErrorExtraction": "解压失败",
   "wizardErrorPermission": "权限不足",
   "wizardErrorCancelled": "下载已取消",
+  "wizardErrorMissingProgram": "没有找到 {program}，无法解压。请安装 {program} 后重试，已下载的文件会保留",
   "wizardModelNotReady": "{model} 模型未就绪",
   "wizardStepVadDownload": "下载 VAD 模型 (语音活动检测):",
   "wizardStepVadStructure": "VAD 模型结构:",

@@ -142,6 +142,8 @@ class InitStateData {
         ModelError.extractionFailed => '解压失败',
         ModelError.permissionDenied => '权限不足',
         ModelError.downloadCancelled => '下载已取消',
+        ModelError.tarMissing => '没有找到 tar，无法解压。请安装 tar 后重试，已下载的文件会保留',
+        ModelError.bzip2Missing => '没有找到 bzip2，无法解压。请安装 bzip2 后重试，已下载的文件会保留',
         ModelError.none => '',
       };
 

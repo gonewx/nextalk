@@ -86,6 +86,10 @@ class DownloadProgress extends StatelessWidget {
           return l10n.wizardErrorPermission;
         case ModelError.downloadCancelled:
           return l10n.wizardErrorCancelled;
+        case ModelError.tarMissing:
+          return l10n.wizardErrorMissingProgram('tar');
+        case ModelError.bzip2Missing:
+          return l10n.wizardErrorMissingProgram('bzip2');
         case ModelError.none:
           break;
       }

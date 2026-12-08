@@ -222,6 +222,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get wizardErrorCancelled => '下载已取消';
 
   @override
+  String wizardErrorMissingProgram(Object program) {
+    return '没有找到 $program，无法解压。请安装 $program 后重试，已下载的文件会保留';
+  }
+
+  @override
   String wizardModelNotReady(Object model) {
     return '$model 模型未就绪';
   }

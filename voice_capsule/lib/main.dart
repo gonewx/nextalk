@@ -166,6 +166,7 @@ StartupDecision decideCommandAction(String command,
 /// 收到退出信号时的清理，总时限由 watchExitSignals 控制
 @visibleForTesting
 Future<void> cleanUpOnSignal() async {
+  ModelManager.stopExtracting();
   HotkeyController.instance.dropPendingStart();
   await Future.wait([
     CancelKeyService.instance.dispose(),
@@ -302,6 +303,7 @@ Future<void> setUpPunctuatorIfZipformer(ModelManager modelManager,
     discardDamaged: modelManager.discardDamagedPunctuationModel,
     modelFile: modelManager.punctuationModelFilePath,
     afterRecording: afterRecording,
+    waitUntilIdle: HotkeyController.instance.whenIdle,
   );
 }
 
@@ -727,6 +729,7 @@ Future<void> main(List<String> args) async {
     // 10. 设置托盘回调 (AC12: 释放所有资源, AC16: 重连 Fcitx5)
     TrayService.instance.onBeforeExit = () async {
       DiagnosticLogger.instance.info('main', '开始清理资源...');
+      ModelManager.stopExtracting();
       // 下面要等别的服务，期间提交结束也不能再开始录音
       HotkeyController.instance.dropPendingStart();
 

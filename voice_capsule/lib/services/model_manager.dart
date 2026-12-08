@@ -22,6 +22,13 @@ enum ModelStatus {
   extracting, // 正在解压
 }
 
+/// 没有安装解压需要的程序
+class _MissingProgram implements Exception {
+  const _MissingProgram(this.error);
+
+  final ModelError error;
+}
+
 /// 模型管理错误类型
 enum ModelError {
   none,
@@ -31,6 +38,8 @@ enum ModelError {
   extractionFailed,
   permissionDenied,
   downloadCancelled,
+  tarMissing, // 没有安装 tar，下载好的包保留
+  bzip2Missing, // 没有安装 bzip2，下载好的包保留
 }
 
 /// 准备模型的步骤，界面按语言显示文字
@@ -199,6 +208,17 @@ class ModelManager {
   /// 解压用的 tar，测试可以替换
   @visibleForTesting
   static String tarCommand = 'tar';
+
+  /// 读取代理设置的环境变量，测试可以替换
+  @visibleForTesting
+  static Map<String, String> environment = Platform.environment;
+
+  /// 正在退出应用；测试之间要换新的
+  @visibleForTesting
+  static CancelToken exiting = CancelToken();
+
+  /// 退出应用时调用：结束正在解压的 tar，不等它。下载好的包保留，下次接着用
+  static void stopExtracting() => exiting.cancel();
 
   /// 下载时这么久没有收到数据就算网络错误，重试时接着下载
   @visibleForTesting
@@ -742,15 +762,14 @@ models/vad/
         client.connectionTimeout = const Duration(seconds: 30);
 
         // 配置代理
-        final httpProxy = Platform.environment['HTTP_PROXY'] ??
-            Platform.environment['http_proxy'] ??
-            Platform.environment['HTTPS_PROXY'] ??
-            Platform.environment['https_proxy'];
+        final httpProxy = environment['HTTP_PROXY'] ??
+            environment['http_proxy'] ??
+            environment['HTTPS_PROXY'] ??
+            environment['https_proxy'];
         if (httpProxy != null && httpProxy.isNotEmpty) {
           final proxy = Uri.parse(
               httpProxy.contains('://') ? httpProxy : 'http://$httpProxy');
           client.findProxy = (uri) => 'PROXY ${proxy.host}:${proxy.port}';
-          client.badCertificateCallback = (cert, host, port) => true;
         }
 
         // 检查已下载大小
@@ -768,7 +787,10 @@ models/vad/
           final headRequest =
               await headClient.headUrl(uri).timeout(stallTimeout);
           final headResponse = await headRequest.close().timeout(stallTimeout);
-          totalBytes = headResponse.contentLength;
+          // 出错时是错误页的长度，不是文件的
+          if (headResponse.statusCode == HttpStatus.ok) {
+            totalBytes = headResponse.contentLength;
+          }
           await headResponse.drain<void>().timeout(stallTimeout);
         } catch (_) {
         } finally {
@@ -991,13 +1013,24 @@ models/vad/
     } catch (_) {/* 下次启动时再删除 */}
   }
 
-  /// 运行 tar；取消时结束它。磁盘满和没有权限按文件系统错误抛出，其余按包损坏
+  /// 运行 tar；取消或退出应用时结束它。缺少程序、磁盘满和没有权限分别抛出，其余按包损坏
   static Future<void> _runTar(
       List<String> arguments, CancelToken? cancelToken) async {
-    final process = await Process.start(tarCommand, arguments,
-        // 错误说明固定用英文；不受用户的 TAR_OPTIONS 影响
-        environment: {'LC_ALL': 'C', 'TAR_OPTIONS': ''});
-    cancelToken?.whenCancel.then((_) => process.kill(ProcessSignal.sigkill));
+    final exit = exiting;
+    _throwIfCancelled(exit);
+    final Process process;
+    try {
+      process = await Process.start(tarCommand, arguments,
+          // 错误说明固定用英文；不受用户的 TAR_OPTIONS 影响
+          environment: {'LC_ALL': 'C', 'TAR_OPTIONS': ''});
+    } on ProcessException catch (e) {
+      // ENOENT
+      if (e.errorCode == 2) throw const _MissingProgram(ModelError.tarMissing);
+      rethrow;
+    }
+    for (final token in [exit, if (cancelToken != null) cancelToken]) {
+      token.whenCancel.then((_) => process.kill(ProcessSignal.sigkill));
+    }
     unawaited(process.stdout.drain<void>());
     // 包里每个文件都可能报一行，只留开头
     final message = StringBuffer();
@@ -1007,11 +1040,16 @@ models/vad/
       if (message.length < 4096) message.write(text);
     });
     final exitCode = await process.exitCode;
+    _throwIfCancelled(exit);
     _throwIfCancelled(cancelToken);
     if (exitCode == 0) return;
     final text = message.toString();
     DiagnosticLogger.instance.warn(
         'model', '解压失败 ($exitCode): ${text.split('\n').first}');
+    // tar 启动了，但它找不到 bzip2
+    if (text.contains('bzip2: Cannot exec')) {
+      throw const _MissingProgram(ModelError.bzip2Missing);
+    }
     for (final (words, code) in const [
       ('No space left on device', 28),
       ('Disk quota exceeded', 122),
@@ -1136,6 +1174,9 @@ models/vad/
         return ModelError.downloadCancelled;
       }
       return ModelError.networkError;
+    } on _MissingProgram catch (e) {
+      // 包没有问题，装好程序后直接用
+      return e.error;
     } on FileSystemException catch (e) {
       if (downloadCompleted) {
         _cleanupTempFile(tempFile);
@@ -1330,6 +1371,11 @@ models/vad/
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
+    } on DioException {
+      // 只会是退出应用时结束了解压
+      return ModelError.downloadCancelled;
+    } on _MissingProgram catch (e) {
+      return e.error;
     } on FileSystemException catch (e) {
       _cleanupTempFile(tempFile);
       return _fileError(e);

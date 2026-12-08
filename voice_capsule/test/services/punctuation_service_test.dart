@@ -45,6 +45,29 @@ void main() {
     expect(PunctuationService.current, isNull);
   });
 
+  test('模型准备好后，等到空闲才加载', () async {
+    final idle = Completer<void>();
+    var loads = 0, ready = false;
+    PunctuationService.create = (_) {
+      loads++;
+      return null;
+    };
+    final done = PunctuationService.setUp(
+        ensureModel: () async {
+          ready = true;
+          return ModelError.none;
+        },
+        discardDamaged: () async => false,
+        modelFile: 'model.onnx',
+        waitUntilIdle: () => idle.future);
+    await pumpEventQueue();
+    expect(ready, isTrue);
+    expect(loads, 0);
+    idle.complete();
+    await done;
+    expect(loads, 1);
+  });
+
   group('准备失败之后', () {
     late Duration now;
     late int requests, created;

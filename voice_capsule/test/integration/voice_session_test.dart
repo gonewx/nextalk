@@ -15,6 +15,7 @@ import 'package:voice_capsule/constants/window_constants.dart';
 import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/asr/deepseek_asr_client.dart';
 import 'package:voice_capsule/services/asr/deepseek_asr_engine.dart';
+import 'package:voice_capsule/main.dart' show setUpPunctuatorIfZipformer;
 import 'package:voice_capsule/services/audio_capture.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/cancel_key_service.dart';
@@ -24,6 +25,7 @@ import 'package:voice_capsule/services/hotkey_controller.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/punctuation_service.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/tray_service.dart';
 import 'package:voice_capsule/services/window_service.dart';
@@ -4102,7 +4104,79 @@ void main() {
             tester.widget<SettingsWindow>(find.byType(SettingsWindow))
                 .initialEngine,
             EngineType.sensevoice);
+        service.onConfigurationClose!();
+        await run(tester, 1000);
       });
     }
   });
+
+  group('标点模型在录音途中下载完', () {
+    late int loads;
+    late _PunctuationModels models;
+
+    setUp(() {
+      loads = 0;
+      models = _PunctuationModels();
+      SettingsService.instance.setActualEngineType(EngineType.zipformer);
+      PunctuationService.resetForTest();
+      PunctuationService.create = (_) {
+        loads++;
+        return null;
+      };
+    });
+    tearDown(() {
+      PunctuationService.resetForTest();
+      SettingsService.instance.resetForTest();
+    });
+
+    sessionTest('录音和上屏时不加载，上屏后才加载', (tester) async {
+      unawaited(setUpPunctuatorIfZipformer(models));
+      await speak(tester);
+      models.ready.complete(ModelError.none);
+      await run(tester, 100);
+      expect(loads, 0);
+      fcitx.gate = Completer();
+      await press(tester);
+      await run(tester, 100);
+      expect(controller.state, HotkeyState.submitting);
+      expect(loads, 0);
+      fcitx.gate!.complete();
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expect(loads, 1);
+    });
+
+    sessionTest('按 Esc 取消后加载', (tester) async {
+      unawaited(setUpPunctuatorIfZipformer(models));
+      await speak(tester);
+      models.ready.complete(ModelError.none);
+      await run(tester, 100);
+      expect(loads, 0);
+      unawaited(controller.cancel());
+      await run(tester, 300);
+      expect(loads, 1);
+    });
+
+    sessionTest('空闲时模型已经装好：马上加载', (tester) async {
+      models.ready.complete(ModelError.none);
+      unawaited(setUpPunctuatorIfZipformer(models));
+      await tester.idle();
+      expect(loads, 1);
+    });
+  });
+}
+
+class _PunctuationModels extends _ReadyModelManager {
+  /// 第一次用到时在假时钟里创建
+  late final ready = Completer<ModelError>();
+
+  @override
+  Future<ModelError> ensurePunctuationModelReady(
+          {ProgressCallback? onProgress,
+          String? urlOverride,
+          String? sha256Override}) =>
+      ready.future;
+
+  @override
+  Future<bool> discardDamagedPunctuationModel() async => false;
 }

@@ -228,6 +228,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wizardErrorCancelled => 'Download cancelled';
 
   @override
+  String wizardErrorMissingProgram(Object program) {
+    return 'Cannot extract: $program was not found. Install $program and retry. The downloaded file is kept';
+  }
+
+  @override
   String wizardModelNotReady(Object model) {
     return '$model model is not ready';
   }

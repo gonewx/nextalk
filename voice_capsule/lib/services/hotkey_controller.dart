@@ -82,7 +82,16 @@ class HotkeyController {
   StreamController<CapsuleStateData>? _stateController;
 
   // === 状态管理 ===
-  HotkeyState _state = HotkeyState.idle;
+  HotkeyState _currentState = HotkeyState.idle;
+  HotkeyState get _state => _currentState;
+  set _state(HotkeyState state) {
+    _currentState = state;
+    if (state != HotkeyState.idle) return;
+    _idleWait?.complete();
+    _idleWait = null;
+  }
+
+  Completer<void>? _idleWait;
   StreamSubscription<EndpointEvent>? _endpointSubscription;
   StreamSubscription<String>? _resultSubscription;
   bool _isInitialized = false;
@@ -188,6 +197,15 @@ class HotkeyController {
 
   /// 当前状态
   HotkeyState get state => _state;
+
+  /// 等到没有录音，也没有提交
+  Future<void> whenIdle() async {
+    while (_state != HotkeyState.idle) {
+      await (_idleWait ??= Completer<void>()).future;
+      // 让正在等上屏结束的按键先开始录音
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
 
   /// 是否已初始化
   bool get isInitialized => _isInitialized;
@@ -1530,6 +1548,8 @@ class HotkeyController {
     _polisher = null;
     _lastOriginalText = null;
     _lastRecognizedText = null;
+    // 正在退出，等待空闲的不用再继续
+    _idleWait = null;
     _state = HotkeyState.idle;
   }
 }

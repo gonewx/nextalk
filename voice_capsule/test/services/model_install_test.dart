@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/main.dart' show cleanUpOnSignal;
 import 'package:voice_capsule/services/model_manager.dart';
 
 const _z = EngineType.zipformer;
@@ -43,6 +44,7 @@ void main() {
   tearDown(() {
     ModelManager.dataHomeOverride = null;
     ModelManager.tarCommand = 'tar';
+    ModelManager.exiting = CancelToken();
     dir.deleteSync(recursive: true);
   });
 
@@ -213,6 +215,59 @@ void main() {
     expectClean();
   });
 
+  test('没有 tar 或 bzip2：说明缺哪个，保留包，装好后直接用', () async {
+    models.archive = await packModel();
+    final package = File('${home.path}/nextalk/temp_zipformer.tar.bz2');
+    final tar = (Process.runSync('which', ['tar']).stdout as String).trim();
+    // 真正的 tar，但 PATH 里没有 bzip2
+    final noBzip2 = File('${dir.path}/no-bzip2')
+      ..writeAsStringSync('#!/bin/bash\nPATH=/nonexistent exec $tar "\$@"\n');
+    Process.runSync('chmod', ['+x', noBzip2.path]);
+    for (final (command, error) in [
+      ('${dir.path}/nonexistent', ModelError.tarMissing),
+      (noBzip2.path, ModelError.bzip2Missing),
+    ]) {
+      ModelManager.tarCommand = command;
+      expect(await _ensure(models), error);
+      expect(package.existsSync(), isTrue);
+      expectClean([]);
+    }
+    ModelManager.tarCommand = 'tar';
+    expect(await _ensure(models), ModelError.none);
+    expectClean();
+  });
+
+  test('解压途中退出应用：马上结束 tar，保留包', () async {
+    models.archive = await packModel();
+    for (final exit in <FutureOr<void> Function()>[
+      ModelManager.stopExtracting,
+      cleanUpOnSignal,
+    ]) {
+      final pidFile = File('${dir.path}/pid');
+      if (pidFile.existsSync()) pidFile.deleteSync();
+      fakeTar('exec sleep 30');
+      final result = _ensure(models);
+      while (!pidFile.existsSync() || pidFile.lengthSync() == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final sw = Stopwatch()..start();
+      await exit();
+      expect(await result.timeout(const Duration(seconds: 2)),
+          ModelError.downloadCancelled);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+      expect(
+          Directory('/proc/${pidFile.readAsStringSync().trim()}').existsSync(),
+          isFalse);
+      expect(File('${home.path}/nextalk/temp_zipformer.tar.bz2').existsSync(),
+          isTrue);
+      // 退出途中不再开始新的解压
+      pidFile.deleteSync();
+      expect(await _ensure(models), ModelError.downloadCancelled);
+      expect(pidFile.existsSync(), isFalse);
+      ModelManager.exiting = CancelToken();
+    }
+  });
+
   group('上次解压中途被结束', () {
     test('替换到一半：恢复原来的模型，临时目录删除', () async {
       install();
@@ -270,6 +325,22 @@ void main() {
     expect(await ensure(), ModelError.extractionFailed);
     expect(models.isPunctuationModelReady, isFalse);
     expectClean([]);
+    final package = File('${home.path}/nextalk/temp_punct.tar.bz2');
+    expect(package.existsSync(), isFalse);
+    ModelManager.tarCommand = '${dir.path}/nonexistent';
+    expect(await ensure(), ModelError.tarMissing);
+    expect(package.existsSync(), isTrue);
+    fakeTar('exec sleep 30');
+    File('${dir.path}/pid').deleteSync();
+    final stopped = ensure();
+    while (!File('${dir.path}/pid').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    ModelManager.stopExtracting();
+    expect(await stopped.timeout(const Duration(seconds: 2)),
+        ModelError.downloadCancelled);
+    expect(package.existsSync(), isTrue);
+    ModelManager.exiting = CancelToken();
     ModelManager.tarCommand = 'tar';
     expect(await ensure(), ModelError.none);
     expect(File(models.punctuationModelFilePath).readAsStringSync(), '标点');
