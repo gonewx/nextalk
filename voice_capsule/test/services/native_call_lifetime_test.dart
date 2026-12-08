@@ -83,6 +83,17 @@ class FakePulse implements PulseNative {
   void free(int stream) => native.free(stream);
 }
 
+/// 记下每次打开的设备
+class _NamedPulse extends FakePulse {
+  _NamedPulse(super.native);
+  final opened = <String?>[];
+  @override
+  Future<({int stream, String? error})> open(String? deviceName) {
+    opened.add(deviceName);
+    return super.open(deviceName);
+  }
+}
+
 class FakePortAudio implements PortAudioNative {
   FakePortAudio(this.native);
   final FakeNative native;
@@ -198,6 +209,16 @@ void main() {
       }
 
       Future<int> read() => capture.readAsync(capture.buffer, 1600);
+
+      test('预热之后、第一次录音之前，没有在采集的流', () async {
+        expect(await capture.warmup(), AudioCaptureError.none);
+        expect(native.running, isEmpty);
+        if (pulse) expect(native.openStreams, isEmpty);
+        expect(await capture.start(), AudioCaptureError.none);
+        expect(await read(), 1600);
+        await capture.stop();
+        expect(native.running, isEmpty);
+      });
 
       test('反复录音：每次都能读，停止后设备不再采集', () async {
         for (var i = 0; i < 3; i++) {
@@ -340,6 +361,180 @@ void main() {
       expect(engine.samples,
           [for (var n = 0; n < engine.samples.length; n++) n * step]);
     }
+  });
+
+  group('启动时 libpulse 连不上', () {
+    final service = AudioDeviceService.instance;
+    late FakeNative pulse, port;
+    late _NamedPulse device;
+    late AudioCapture capture;
+    late int created;
+    late List<AudioInputDevice>? listed;
+
+    AudioInputDevice mic(String name, String description) => AudioInputDevice(
+        index: 0,
+        paDeviceIndex: -1,
+        name: name,
+        description: description,
+        status: DeviceAvailability.available);
+
+    setUp(() {
+      pulse = FakeNative()..openFailures = 1;
+      port = FakeNative();
+      device = _NamedPulse(pulse);
+      created = 0;
+      listed = [mic('alsa_input.usb', 'USB 麦克风')];
+      capture = AudioCapture(
+          createPulse: () {
+            created++;
+            return PulseAudioCapture(native: device);
+          },
+          portAudio: FakePortAudio(port),
+          pulseRetryLimit: const Duration(milliseconds: 100));
+      service
+        ..invalidateCache()
+        ..enumeratePulse = (() async => listed)
+        ..enumeratePortAudio = () async => [mic('pipewire', 'pipewire')];
+    });
+
+    tearDown(() async {
+      for (final native in [pulse, port]) {
+        for (final gate in native.gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+      }
+      await wait();
+      await capture.dispose();
+      await wait();
+      service.invalidateCache();
+      for (final native in [pulse, port]) {
+        expect(native.problems, isEmpty);
+        expect(native.openStreams, isEmpty, reason: '所有流最后都要关闭');
+      }
+    });
+
+    Future<void> record(FakeNative used) async {
+      expect(await capture.start(), AudioCaptureError.none);
+      expect(await capture.readAsync(capture.buffer, 1600), 1600);
+      expect(used.running, hasLength(1));
+      expect((used == pulse ? port : pulse).running, isEmpty);
+      expect(await capture.pendingFrames(), 16);
+      await capture.stop();
+      expect(used.running, isEmpty);
+    }
+
+    test('恢复后下一次录音换回，关掉 PortAudio 的流，之后不再重试', () async {
+      expect(await capture.warmup(), AudioCaptureError.none);
+      expect(port.openStreams, hasLength(1));
+      await record(pulse);
+      expect(port.openStreams, isEmpty);
+      await record(pulse);
+      expect(created, 2);
+    });
+
+    test('一直连不上：每次录音都能用 PortAudio', () async {
+      pulse.openFailures = 4;
+      await capture.warmup();
+      await record(port);
+      await record(port);
+      expect(created, 3);
+      pulse.openFailures = 0;
+      await record(pulse);
+    });
+
+    test('启动时两种都失败，恢复后能录音', () async {
+      port.openFailures = 1;
+      expect(await capture.warmup(), AudioCaptureError.streamOpenFailed);
+      await record(pulse);
+    });
+
+    test('设置里选的设备：换回后仍是它；暂时不在列表里就先不换', () async {
+      listed = null;
+      await capture.warmup(deviceName: 'USB 麦克风');
+      device.opened.clear();
+      await record(port);
+      listed = [mic('alsa_input.pci', '内置')];
+      await record(port);
+      expect(device.opened, isEmpty);
+      listed = [mic('alsa_input.pci', '内置'), mic('alsa_input.usb', 'USB 麦克风')];
+      await record(pulse);
+      expect(device.opened, everyElement('alsa_input.usb'));
+    });
+
+    test('没有反应：到时用 PortAudio，不重复等；迟到的成功不打断录音，下次换回',
+        () async {
+      await capture.warmup();
+      final gate = pulse.stall('open');
+      final sw = Stopwatch()..start();
+      expect(await capture.start(), AudioCaptureError.none);
+      expect(sw.elapsedMilliseconds, inInclusiveRange(90, 400));
+      await capture.stop();
+      sw.reset();
+      expect(await capture.start(), AudioCaptureError.none);
+      expect(sw.elapsedMilliseconds, lessThan(90), reason: '上一次还没返回');
+      expect(created, 2);
+      pulse.gates.clear();
+      gate.complete();
+      await wait();
+      expect(pulse.openStreams, isEmpty, reason: '录音途中不留着第二个流');
+      expect(await capture.readAsync(capture.buffer, 1600), 1600);
+      expect(port.running, hasLength(1));
+      await capture.stop();
+      await record(pulse);
+      expect(created, 2);
+    });
+
+    for (final disposes in [false, true]) {
+      test('重试途中${disposes ? '释放' : '停止'}：启动失败，迟到的流关掉', () async {
+        await capture.warmup();
+        final gate = pulse.stall('open');
+        final starting = capture.start();
+        await wait();
+        await (disposes ? capture.dispose() : capture.stop());
+        pulse.gates.clear();
+        gate.complete();
+        expect(await starting, AudioCaptureError.streamStartFailed);
+        await wait();
+        expect(pulse.openStreams, isEmpty);
+        expect(port.running, isEmpty);
+        expect(capture.isCapturing, isFalse);
+        if (!disposes) await record(pulse);
+      });
+    }
+
+    test('上一次的读取还没返回：先等它，再试 libpulse', () async {
+      pulse.openFailures = 2;
+      await capture.warmup();
+      await capture.start();
+      final gate = port.stall('read');
+      final reading = capture.readAsync(capture.buffer, 1600);
+      await wait();
+      unawaited(capture.stop());
+      final starting = capture.start();
+      await wait();
+      expect(created, 2);
+      port.gates.clear();
+      gate.complete();
+      await reading;
+      expect(await starting, AudioCaptureError.none);
+      expect(created, 3);
+      expect(pulse.running, hasLength(1));
+    });
+
+    test('没有 libpulse：不重试', () async {
+      var asked = 0;
+      final plain = AudioCapture(
+          createPulse: () {
+            asked++;
+            return null;
+          },
+          portAudio: FakePortAudio(port));
+      await plain.warmup();
+      expect(await plain.start(), AudioCaptureError.none);
+      await plain.stop();
+      await plain.dispose();
+      expect(asked, 1);
+    });
   });
 
   group('PortAudio 的全局状态', () {

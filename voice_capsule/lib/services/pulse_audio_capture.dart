@@ -228,6 +228,8 @@ class PulseAudioCapture {
     final createError = await _createStream(generation);
     if (createError != PulseAudioError.none) return createError;
     if (generation != _generation) return PulseAudioError.connectionFailed;
+    // 留着它，桌面会一直显示麦克风使用中
+    _freeStream();
 
     _buffer = calloc<Float>(PulseAudioConfig.framesPerBuffer);
     _isInitialized = true;

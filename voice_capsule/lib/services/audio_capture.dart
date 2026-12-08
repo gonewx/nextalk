@@ -306,6 +306,7 @@ class AudioCapture {
     PulseAudioCapture? Function()? createPulse,
     PortAudioNative portAudio = const PortAudioNative(),
     this.warmupLimit = const Duration(seconds: 10),
+    this.pulseRetryLimit = const Duration(milliseconds: 300),
   })  : _createPulse = createPulse ?? _defaultPulse,
         _portAudio = portAudio;
 
@@ -317,6 +318,9 @@ class AudioCapture {
 
   /// 应用启动时最多等预热多久；到时预热继续在后台进行
   final Duration warmupLimit;
+
+  /// 开始录音时最多为重试 libpulse 等多久；到时先用 PortAudio
+  final Duration pulseRetryLimit;
 
   final _calls = NativeCallQueue();
 
@@ -342,6 +346,13 @@ class AudioCapture {
 
   // PulseAudio 支持，为 null 时使用 PortAudio
   PulseAudioCapture? _pulseCapture;
+
+  /// 预热时 libpulse 在，但没有连上：之后每次开始录音前再试，见 [_retryPulse]
+  bool _pulseFailed = false;
+  Future<void>? _retryingPulse;
+
+  /// 重试成功、还没有换上的；不占着录音流
+  PulseAudioCapture? _recoveredPulse;
 
   /// 预热音频设备
   ///
@@ -391,6 +402,7 @@ class AudioCapture {
         pulse.dispose();
         return AudioCaptureError.initializationFailed;
       }
+      _pulseFailed = pulseResult != PulseAudioError.none;
       if (pulseResult == PulseAudioError.none) {
         _pulseCapture = pulse;
         _isWarmedUp = true;
@@ -416,6 +428,50 @@ class AudioCapture {
       print('[AudioCapture] ✅ 使用 PortAudio 预热成功');
     }
     return error;
+  }
+
+  /// 再试一次 libpulse，最多等 [pulseRetryLimit]。上一次还没返回时不等也不再试，
+  /// 它迟到的结果留给下一次录音
+  Future<void> _retryPulse() async {
+    if (_retryingPulse != null) return;
+    final retrying = _retryingPulse =
+        _reconnectPulse().whenComplete(() => _retryingPulse = null);
+    await retrying.timeout(pulseRetryLimit, onTimeout: () {});
+  }
+
+  Future<void> _reconnectPulse() async {
+    final disposals = _disposals;
+    final pulse = _createPulse();
+    if (pulse == null) return;
+    final name = _deviceName ?? '';
+    String? pulseName;
+    if (name.isNotEmpty && name != 'default') {
+      pulseName = AudioDeviceService.instance.getDevicePulseName(name,
+          cachedDevices:
+              await AudioDeviceService.instance.loadPulseDevices() ?? const []);
+      // 音频服务刚恢复时设备可能还没出现，换过去就会一直用默认设备
+      if (pulseName == null || disposals != _disposals) return;
+    }
+    final result = await pulse.initialize(deviceName: pulseName);
+    if (disposals != _disposals || result != PulseAudioError.none) {
+      pulse.dispose();
+      return;
+    }
+    _recoveredPulse = pulse;
+  }
+
+  /// 换回 libpulse，关掉 PortAudio 的流。没有录音、也没有进行中的调用时才能用
+  Future<void> _switchToPulse(PulseAudioCapture pulse) async {
+    // ignore: avoid_print
+    print('[AudioCapture] ✅ libpulse-simple 已恢复，不再使用 PortAudio');
+    _recoveredPulse = null;
+    _pulseFailed = false;
+    _pulseCapture = pulse;
+    final stream = _stream;
+    final buffer = _buffer;
+    _stream = 0;
+    _buffer = null;
+    if (stream != 0) await _closePortAudio(stream, buffer);
   }
 
   Future<AudioCaptureError> _openPortAudio(String? deviceName,
@@ -552,6 +608,7 @@ class AudioCapture {
   ///
   /// Story 3-9: [deviceName] 可选设备名称，默认使用预热时的设备
   ///
+  /// 预热时 libpulse 没有连上的，先用很短的时间再试一次，成功就换回。
   /// 预热或上一次的读取还没返回时一直等，上限由调用方决定。期间调用 [stop] 或
   /// [dispose] 会让它失败，并关掉迟到的设备。
   ///
@@ -570,6 +627,16 @@ class AudioCapture {
 
     await _warming;
     if (abandoned()) return AudioCaptureError.streamStartFailed;
+
+    if (_pulseFailed) {
+      await _calls.idle();
+      if (abandoned()) return AudioCaptureError.streamStartFailed;
+      if (_recoveredPulse == null) await _retryPulse();
+      if (abandoned()) return AudioCaptureError.streamStartFailed;
+      final recovered = _recoveredPulse;
+      if (recovered != null) await _switchToPulse(recovered);
+      if (abandoned()) return AudioCaptureError.streamStartFailed;
+    }
 
     final pulse = _pulseCapture;
     if (pulse != null) {
@@ -712,6 +779,9 @@ class AudioCapture {
     _isWarmedUp = false;
     _pulseCapture?.dispose();
     _pulseCapture = null;
+    _recoveredPulse?.dispose();
+    _recoveredPulse = null;
+    _pulseFailed = false;
     final stream = _stream;
     final buffer = _buffer;
     _stream = 0;

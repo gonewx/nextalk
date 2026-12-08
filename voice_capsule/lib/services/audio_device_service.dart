@@ -160,13 +160,7 @@ class AudioDeviceService {
         DateTime.now().difference(_cacheTime!) < _cacheTtl) {
       return cached;
     }
-    List<AudioInputDevice>? pulse;
-    try {
-      pulse = await (_askingPulse ??=
-          enumeratePulse().whenComplete(() => _askingPulse = null));
-    } catch (e) {
-      debugPrint('[AudioDeviceService] ❌ libpulse 枚举失败: ${e.runtimeType}');
-    }
+    final pulse = await loadPulseDevices();
     if (pulse != null) _pulseWorked = true;
     _usePulse = pulse != null && pulse.isNotEmpty;
     _listingComplete = pulse != null;
@@ -183,6 +177,17 @@ class AudioDeviceService {
     } catch (e) {
       debugPrint('[AudioDeviceService] ❌ 枚举设备失败: ${e.runtimeType}');
       return [];
+    }
+  }
+
+  /// 只问 libpulse，不碰 PortAudio，不用也不改缓存；失败时返回 null，从不抛异常
+  Future<List<AudioInputDevice>?> loadPulseDevices() async {
+    try {
+      return await (_askingPulse ??=
+          enumeratePulse().whenComplete(() => _askingPulse = null));
+    } catch (e) {
+      debugPrint('[AudioDeviceService] ❌ libpulse 枚举失败: ${e.runtimeType}');
+      return null;
     }
   }
 
