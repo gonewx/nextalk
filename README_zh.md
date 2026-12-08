@@ -110,7 +110,7 @@ gnome-extensions enable nextalk@gonewx.com
 **润色与翻译快捷键：** 润色、翻译功能（见[润色与翻译](#润色与翻译)）有各自的快捷键。
 
 - **Portal 模式：** 一次注册三个快捷键：普通 `Super+Z`、润色 `Super+Shift+Z`、翻译（默认不绑定），可在桌面的快捷键设置里修改。升级后可能需要在系统弹窗或桌面快捷键设置里重新确认新增的快捷键。
-- **系统快捷键模式：** 绑定 `nextalk --toggle-polish` 和 `nextalk --toggle-translate`，或使用轻量脚本 `nextalk-toggle polish` / `nextalk-toggle translate`（与 `nextalk-toggle` 用法一致）。
+- **系统快捷键模式：** 润色绑定 `nextalk-toggle polish`，翻译绑定 `nextalk-toggle translate`。
 
 ### 使用
 
@@ -118,7 +118,7 @@ gnome-extensions enable nextalk@gonewx.com
 2. **按下快捷键** - 圆点出现并开始录音。灰色表示麦克风还在准备，变红并弹出一圈光波后就可以说话
 3. **说话** - 圆点展开成卡片显示识别的文字，最多三行，更长时显示最新的三行（Zipformer 逐字实时显示，Qwen3-ASR/SenseVoice 每段停顿后约 1–2 秒出字）
 4. **再次按下快捷键** - 停止录音，文字自动输入到当前应用
-5. **中途可以停顿** - 停顿只用来分段，不会结束录音，也不会上屏；用 `nextalk --show` / `nextalk --hide` 做按住说话时，松开说话键才上屏。DeepSeek 在停止录音后上传识别，录音中不显示实时转写，录满 120 秒自动停止并上屏
+5. **中途可以停顿** - 停顿只用来分段，不会结束录音，也不会上屏；用 `nextalk-toggle show` / `nextalk-toggle hide` 做按住说话时，松开说话键才上屏。DeepSeek 在停止录音后上传识别，录音中不显示实时转写，录满 120 秒自动停止并上屏
 6. **按 Esc 取消** - 录音中按 Esc 放弃本次输入，文字不会上屏（由 Fcitx5 插件或 GNOME 扩展捕获，其余时间 Esc 不受影响）
 
 > **自动纠错**: 上屏前会自动修正全大写英文、口头禅（嗯、呃）、重复词和中文语境下的半角标点。可在 `~/.config/nextalk/settings.yaml` 的 `text:` 节调整开关，并通过 `replacements` 配置自定义纠错词典（如 `"派森": "Python"`）。
@@ -418,7 +418,7 @@ nextalk-toggle
 
 1. 确认已在系统设置中配置快捷键 (命令: `nextalk-toggle`)
 2. 确认 Nextalk 应用正在运行 (检查系统托盘)
-3. 测试命令行: `nextalk --toggle`
+3. 测试命令行: `nextalk-toggle`
 
 ### 文字无法输入到应用
 

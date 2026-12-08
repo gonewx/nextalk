@@ -106,7 +106,7 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 **Polish and translate hotkeys:** the polish and translate features (see [Polish & Translate](#polish--translate)) have their own hotkeys.
 
 - **Portal mode:** three shortcuts are registered together: normal `Super+Z`, polish `Super+Shift+Z`, and translate (unbound by default). Change them in your desktop's shortcut settings. After upgrading you may need to confirm the new shortcuts again in the system dialog or in your desktop's shortcut settings.
-- **System mode:** bind `nextalk --toggle-polish` and `nextalk --toggle-translate`, or the lightweight scripts `nextalk-toggle polish` / `nextalk-toggle translate` (same approach as `nextalk-toggle`).
+- **System mode:** bind `nextalk-toggle polish` for polish and `nextalk-toggle translate` for translation.
 
 ### Usage
 
@@ -114,7 +114,7 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 2. **Press Hotkey** - The dot appears and recording starts. Gray means the microphone is still warming up; speak once it turns red with one clear wave
 3. **Speak** - The dot opens into a card with the recognized text, at most three lines; longer text shows the latest three (Zipformer shows text in real time; Qwen3-ASR/SenseVoice output ~1–2s after each pause)
 4. **Press Hotkey Again** - Stop recording, text auto-inputs to current app
-5. **Pause If You Like** - A pause only splits the speech into segments; it neither ends the recording nor types the text. With push-to-talk (`nextalk --show` / `nextalk --hide`), text is typed when you release the talk key. DeepSeek uploads and transcribes only after recording stops; it has no live transcript, and at 120 seconds it stops automatically and types the text
+5. **Pause If You Like** - A pause only splits the speech into segments; it neither ends the recording nor types the text. With push-to-talk (`nextalk-toggle show` / `nextalk-toggle hide`), text is typed when you release the talk key. DeepSeek uploads and transcribes only after recording stops; it has no live transcript, and at 120 seconds it stops automatically and types the text
 6. **Press Esc to Cancel** - While recording, Esc discards the input and nothing is typed (captured by the Fcitx5 addon or GNOME extension; Esc behaves normally otherwise)
 
 > **Auto-correction**: Before committing, Nextalk fixes all-caps English, filler words (um, uh, 嗯, 呃), repeated words and half-width punctuation in Chinese text. Tune it under `text:` in `~/.config/nextalk/settings.yaml`, and add your own fixes via `replacements` (e.g. `"get hub": "GitHub"`).
@@ -414,7 +414,7 @@ nextalk-toggle
 
 1. Confirm hotkey is configured in system settings (command: `nextalk-toggle`)
 2. Confirm Nextalk app is running (check system tray)
-3. Test command line: `nextalk --toggle`
+3. Test command line: `nextalk-toggle`
 
 ### Text Not Inputting to App
 

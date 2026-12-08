@@ -8,7 +8,7 @@
 2. 打开一个文本编辑器（gedit、Kate 或任意可输入的文本框）并点一下，让光标在输入框里。
 3. 快捷键：
    - Portal 模式：普通 `Super+Z`、润色 `Super+Shift+Z`、翻译需要在桌面快捷键设置里自己绑定。
-   - 系统快捷键模式：润色绑定 `nextalk --toggle-polish`（或 `nextalk-toggle polish`），翻译绑定 `nextalk --toggle-translate`（或 `nextalk-toggle translate`）。没有绑定时可以在终端里执行这些命令代替按键（注意终端会抢走输入焦点，上屏检查请用绑定的快捷键）。
+   - 系统快捷键模式：润色绑定 `nextalk-toggle polish`，翻译绑定 `nextalk-toggle translate`。没有绑定时可以在终端里执行这些命令代替按键（注意终端会抢走输入焦点，上屏检查请用绑定的快捷键）。
 4. 在另一个终端观察子进程：`watch -n 1 'pgrep -a llama-server'`。
 
 ## A. Fcitx5 环境（开发机）

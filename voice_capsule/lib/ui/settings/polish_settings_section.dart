@@ -117,23 +117,12 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
           'Polish shortcut: Super+Shift+Z; the translate shortcut is unbound '
               'by default. You can change them in the desktop shortcut settings.'));
     }
-    const commands = [
-      'nextalk --toggle-polish',
-      'nextalk --toggle-translate',
-      'nextalk-toggle polish',
-      'nextalk-toggle translate',
-    ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(tr('在系统快捷键设置中为下面两条命令分别绑定按键：',
-          'Bind keys to these two commands in the system shortcut settings:')),
+      Text(tr('在系统快捷键设置中，为润色和翻译各绑定一个按键：',
+          'In the system shortcut settings, bind one key each to polish and translate:')),
       const SizedBox(height: 4),
-      SelectableText('${commands[0]}\n${commands[1]}',
-          style: const TextStyle(fontFamily: 'monospace')),
-      const SizedBox(height: 4),
-      Text(tr('推荐使用脚本写法：', 'Recommended script form:')),
-      const SizedBox(height: 4),
-      SelectableText('${commands[2]}\n${commands[3]}',
-          style: const TextStyle(fontFamily: 'monospace')),
+      const SelectableText('nextalk-toggle polish\nnextalk-toggle translate',
+          style: TextStyle(fontFamily: 'monospace')),
     ]);
   }
 

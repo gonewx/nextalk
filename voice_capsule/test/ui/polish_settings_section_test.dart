@@ -84,10 +84,9 @@ void main() {
     expect(find.textContaining('仅对流式 Zipformer 生效'), findsOneWidget);
   });
 
-  testWidgets('系统快捷键模式显示两条命令和推荐脚本写法', (tester) async {
+  testWidgets('系统快捷键模式只显示 nextalk-toggle 的两条命令', (tester) async {
     await tester.pumpWidget(host(Saved()));
-    expect(find.textContaining('nextalk --toggle-polish'), findsOneWidget);
-    expect(find.textContaining('nextalk --toggle-translate'), findsOneWidget);
+    expect(find.textContaining('nextalk --toggle'), findsNothing);
     expect(
         find.textContaining('nextalk-toggle polish'), findsOneWidget);
     expect(find.textContaining('nextalk-toggle translate'),
@@ -96,7 +95,7 @@ void main() {
 
   testWidgets('Portal 模式说明可在桌面快捷键设置里修改', (tester) async {
     await tester.pumpWidget(host(Saved(), mode: HotkeyMode.portal));
-    expect(find.textContaining('nextalk --toggle-polish'), findsNothing);
+    expect(find.textContaining('nextalk-toggle'), findsNothing);
     expect(find.textContaining('快捷键设置'), findsOneWidget);
     await tester.pumpWidget(
         host(Saved(), mode: HotkeyMode.portal, isZh: false));
