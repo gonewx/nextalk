@@ -19,7 +19,7 @@ Convert speech to text in real-time, input to any application via the Fcitx5 inp
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
 - **Engine & Model Options** - Open Models from the tray to hot-switch Zipformer / Qwen3-ASR / SenseVoice / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
 
-Current release: [v0.7.0](https://github.com/gonewx/nextalk/releases/tag/v0.7.0) · [Release notes (Chinese)](CHANGELOG.md)
+Current release: [v0.7.1](https://github.com/gonewx/nextalk/releases/tag/v0.7.1) · [Release notes (Chinese)](CHANGELOG.md)
 
 ## v0.5.0 更新
 
@@ -35,7 +35,7 @@ Current release: [v0.7.0](https://github.com/gonewx/nextalk/releases/tag/v0.7.0)
 
 ```bash
 # Recommended: apt installs dependencies automatically
-sudo apt install ./nextalk_0.7.0-1_amd64.deb
+sudo apt install ./nextalk_0.7.1-1_amd64.deb
 ```
 
 > If you install with `sudo dpkg -i`, dpkg does not resolve dependencies; run `sudo apt -f install` afterwards if it complains about missing ones.
@@ -44,14 +44,14 @@ sudo apt install ./nextalk_0.7.0-1_amd64.deb
 
 ```bash
 # Recommended: dnf installs dependencies automatically
-sudo dnf install ./nextalk-0.7.0-1.x86_64.rpm
+sudo dnf install ./nextalk-0.7.1-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro / EndeavourOS:**
 
 ```bash
 # Download the Arch package from the release page; pacman resolves dependencies
-sudo pacman -U ./nextalk-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./nextalk-0.7.1-1-x86_64.pkg.tar.zst
 ```
 
 **Runtime dependencies:**
@@ -490,7 +490,7 @@ Contributions, bug reports, and suggestions are welcome!
 
 ## License
 
-[MIT License](LICENSE)
+[MIT License](LICENSE). Third-party components are listed in [packaging/licenses](packaging/licenses/README.md), installed to `/opt/nextalk/licenses/`.
 
 ---
 
