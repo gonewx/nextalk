@@ -1,20 +1,18 @@
 import 'package:flutter/material.dart';
 import '../../constants/polish_constants.dart';
-import '../../services/hotkey_service.dart';
 import '../../services/model_manager.dart';
+import 'settings_group.dart';
 
 typedef PolishSave = Future<void> Function(
     {String? model, String? translateTo, bool? autoPunctuation});
 
-/// 设置窗口中的"润色与翻译"分区：模型、翻译目标语言、自动补标点、快捷键说明。
+/// 设置窗口中的"润色与翻译"分区：模型、翻译目标语言。
 class PolishSettingsSection extends StatefulWidget {
   const PolishSettingsSection(
       {super.key,
       required this.isZh,
       required this.model,
       required this.translateTarget,
-      required this.autoPunctuation,
-      required this.hotkeyMode,
       required this.isDownloaded,
       required this.onDownload,
       required this.onSave});
@@ -34,8 +32,6 @@ class PolishSettingsSection extends StatefulWidget {
   final bool isZh;
   final PolishModel model;
   final String translateTarget;
-  final bool autoPunctuation;
-  final HotkeyMode hotkeyMode;
   final bool Function(PolishModel) isDownloaded;
   final Future<ModelError> Function(PolishModel, void Function(double progress))
       onDownload;
@@ -48,7 +44,6 @@ class PolishSettingsSection extends StatefulWidget {
 class _PolishSettingsSectionState extends State<PolishSettingsSection> {
   late PolishModel _model = widget.model;
   late String _target = widget.translateTarget;
-  late bool _autoPunctuation = widget.autoPunctuation;
   final _downloaded = <PolishModel>{};
   PolishModel? _downloading;
   double _progress = 0;
@@ -70,13 +65,9 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
   bool _ready(PolishModel m) =>
       _downloaded.contains(m) || widget.isDownloaded(m);
 
-  Future<void> _save(
-      {String? model, String? translateTo, bool? autoPunctuation}) async {
+  Future<void> _save({String? model, String? translateTo}) async {
     try {
-      await widget.onSave(
-          model: model,
-          translateTo: translateTo,
-          autoPunctuation: autoPunctuation);
+      await widget.onSave(model: model, translateTo: translateTo);
       if (mounted) setState(() => _saveFailed = false);
     } catch (_) {
       if (mounted) setState(() => _saveFailed = true);
@@ -109,23 +100,6 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
     }
   }
 
-  Widget _hotkeyHelp() {
-    if (widget.hotkeyMode == HotkeyMode.portal) {
-      return Text(tr(
-          '润色快捷键：Super+Shift+Z；翻译快捷键默认未绑定。'
-              '可以在桌面系统设置的快捷键设置里修改。',
-          'Polish shortcut: Super+Shift+Z; the translate shortcut is unbound '
-              'by default. You can change them in the desktop shortcut settings.'));
-    }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(tr('在系统快捷键设置中，为润色和翻译各绑定一个按键：',
-          'In the system shortcut settings, bind one key each to polish and translate:')),
-      const SizedBox(height: 4),
-      const SelectableText('nextalk-toggle polish\nnextalk-toggle translate',
-          style: TextStyle(fontFamily: 'monospace')),
-    ]);
-  }
-
   @override
   Widget build(BuildContext context) {
     final targets = [
@@ -135,105 +109,73 @@ class _PolishSettingsSectionState extends State<PolishSettingsSection> {
     final ready = _ready(_model);
     final downloading = _downloading != null;
     final percent = (_progress * 100).floor();
-    return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Divider(),
-          Text(tr('润色与翻译', 'Polish and translate'),
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          Text(tr('润色模型', 'Polish model')),
-          DropdownButton<PolishModel>(
+    return SettingsGroup(title: tr('润色与翻译', 'Polish and translate'), children: [
+      SettingsRow(
+          title: tr('润色模型', 'Polish model'),
+          note: Wrap(spacing: 8, children: [
+            Text(ready ? tr('已下载', 'Downloaded') : tr('未下载', 'Not downloaded'),
+                style: ready ? const TextStyle(color: Colors.greenAccent) : null),
+            Text('${(_model.sizeBytes / 1048576).round()} MB'),
+          ]),
+          control: SettingsDropdown<PolishModel>(
               key: const ValueKey('polish-model-dropdown'),
-              isExpanded: true,
               value: _model,
-              items: [
-                for (final m in PolishModel.values)
-                  DropdownMenuItem(
-                      value: m,
-                      child:
-                          Text(_modelLabel(m), overflow: TextOverflow.ellipsis))
-              ],
+              items: {for (final m in PolishModel.values) m: _modelLabel(m)},
               onChanged: downloading
                   ? null
                   : (value) {
-                      if (value == null || value == _model) return;
+                      if (value == _model) return;
                       setState(() {
                         _model = value;
                         _downloadFailed = false;
                       });
                       _save(model: _configValue(value));
                     }),
-          const SizedBox(height: 4),
-          Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                    ready
-                        ? tr('已下载', 'Downloaded')
-                        : tr('未下载', 'Not downloaded'),
-                    style: TextStyle(
-                        color: ready ? Colors.greenAccent : Colors.white70)),
-                Text('${(_model.sizeBytes / 1048576).round()} MB',
-                    style: const TextStyle(color: Colors.white54)),
-                if (!ready && !downloading)
-                  OutlinedButton(
-                      key: const ValueKey('polish-download'),
-                      onPressed: _download,
-                      child: Text(tr('下载模型', 'Download model'))),
-              ]),
-          if (downloading) ...[
-            const SizedBox(height: 8),
-            LinearProgressIndicator(value: _progress > 0 ? _progress : null),
-            const SizedBox(height: 4),
-            Text(tr('正在下载 $percent%', 'Downloading $percent%')),
-          ],
-          if (_downloadFailed)
-            Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                    tr('下载失败，请检查网络后重试。',
-                        'Download failed. Check the network and retry.'),
-                    style: const TextStyle(color: Colors.orangeAccent))),
-          const SizedBox(height: 12),
-          Text(tr('翻译目标语言', 'Translate to')),
-          DropdownButton<String>(
+          footer: ready && !downloading
+              ? null
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                      if (downloading) ...[
+                        LinearProgressIndicator(
+                            value: _progress > 0 ? _progress : null),
+                        const SizedBox(height: 4),
+                        Text(tr('正在下载 $percent%', 'Downloading $percent%'),
+                            style: settingsNoteStyle),
+                      ] else ...[
+                        if (_downloadFailed)
+                          Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                  tr('下载失败，请检查网络后重试。',
+                                      'Download failed. Check the network and retry.'),
+                                  style: const TextStyle(
+                                      color: Colors.orangeAccent))),
+                        Align(
+                            alignment: Alignment.centerRight,
+                            child: OutlinedButton(
+                                key: const ValueKey('polish-download'),
+                                onPressed: _download,
+                                child:
+                                    Text(tr('下载模型', 'Download model')))),
+                      ],
+                    ])),
+      SettingsRow(
+          title: tr('翻译目标语言', 'Translate to'),
+          control: SettingsDropdown<String>(
               key: const ValueKey('polish-target-dropdown'),
-              isExpanded: true,
               value: _target,
-              items: [
-                for (final t in targets)
-                  DropdownMenuItem(
-                      value: t, child: Text(t, overflow: TextOverflow.ellipsis))
-              ],
+              items: {for (final t in targets) t: t},
               onChanged: (value) {
-                if (value == null || value == _target) return;
+                if (value == _target) return;
                 setState(() => _target = value);
                 _save(translateTo: value);
               }),
-          SwitchListTile(
-              key: const ValueKey('polish-auto-punctuation'),
-              contentPadding: EdgeInsets.zero,
-              title: Text(tr('自动补标点', 'Auto punctuation')),
-              subtitle: Text(tr('仅对流式 Zipformer 生效，下次录音生效',
-                  'Only applies to streaming Zipformer; effective from the next recording')),
-              value: _autoPunctuation,
-              onChanged: (value) {
-                setState(() => _autoPunctuation = value);
-                _save(autoPunctuation: value);
-              }),
-          if (_saveFailed)
-            Text(
-                tr('保存失败，请检查配置文件格式。',
-                    'Save failed. Check the settings file format.'),
-                style: const TextStyle(color: Colors.orangeAccent)),
-          const SizedBox(height: 8),
-          Text(tr('润色与翻译快捷键', 'Polish and translate shortcuts')),
-          const SizedBox(height: 4),
-          _hotkeyHelp(),
-        ]));
+          footer: _saveFailed ? settingsSaveFailed(widget.isZh) : null),
+    ]);
   }
 }
+
+Widget settingsSaveFailed(bool zh) => Text(
+    zh ? '保存失败，请检查配置文件格式。' : 'Save failed. Check the settings file format.',
+    style: const TextStyle(color: Colors.orangeAccent));

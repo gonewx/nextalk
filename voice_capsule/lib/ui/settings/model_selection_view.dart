@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/settings_constants.dart';
+import 'settings_group.dart';
 
 String modelName(EngineType type) => switch (type) {
       EngineType.deepseek => 'DeepSeek',
@@ -32,14 +33,10 @@ class ModelSelectionView extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
         padding: const EdgeInsets.all(24),
         children: [
-          Text(tr('模型选择', 'Model selection'),
-              style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          Text(
-              tr('选择已就绪的模型。首次使用请先配置云端服务或下载本地模型。',
-                  'Select a ready model. Configure cloud access or download a local model first.'),
-              style: const TextStyle(color: Colors.white60)),
-          const SizedBox(height: 24),
+          SettingsHeading(
+              title: tr('模型选择', 'Model selection'),
+              description: tr('选择已就绪的模型。首次使用请先配置云端服务或下载本地模型。',
+                  'Select a ready model. Configure cloud access or download a local model first.')),
           for (final type in [
             EngineType.zipformer,
             EngineType.qwen3Asr,

@@ -1,21 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/polish_constants.dart';
-import 'package:voice_capsule/services/hotkey_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/ui/settings/polish_settings_section.dart';
 
 class Saved {
   String? model;
   String? translateTo;
-  bool? autoPunctuation;
   int calls = 0;
 }
 
 Widget host(
   Saved saved, {
   bool isZh = true,
-  HotkeyMode mode = HotkeyMode.system,
   Set<PolishModel> downloaded = const {},
   Future<ModelError> Function(PolishModel, void Function(double))? onDownload,
   String target = 'English',
@@ -27,15 +24,12 @@ Widget host(
       isZh: isZh,
       model: PolishModel.qwen35_2b,
       translateTarget: target,
-      autoPunctuation: true,
-      hotkeyMode: mode,
       isDownloaded: downloaded.contains,
       onDownload: onDownload ?? (_, __) async => ModelError.none,
       onSave: ({model, translateTo, autoPunctuation}) async {
         saved.calls++;
         saved.model = model ?? saved.model;
         saved.translateTo = translateTo ?? saved.translateTo;
-        saved.autoPunctuation = autoPunctuation ?? saved.autoPunctuation;
       },
     ))));
 
@@ -70,7 +64,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('切换模型与自动补标点开关会保存', (tester) async {
+  testWidgets('切换模型会保存', (tester) async {
     final saved = Saved();
     await tester.pumpWidget(host(saved));
     await tester.tap(find.byKey(const ValueKey('polish-model-dropdown')));
@@ -78,28 +72,6 @@ void main() {
     await tester.tap(find.textContaining('0.8B').last);
     await tester.pumpAndSettle();
     expect(saved.model, '0.8b');
-    await tester.tap(find.byKey(const ValueKey('polish-auto-punctuation')));
-    await tester.pumpAndSettle();
-    expect(saved.autoPunctuation, isFalse);
-    expect(find.textContaining('仅对流式 Zipformer 生效'), findsOneWidget);
-  });
-
-  testWidgets('系统快捷键模式只显示 nextalk-toggle 的两条命令', (tester) async {
-    await tester.pumpWidget(host(Saved()));
-    expect(find.textContaining('nextalk --toggle'), findsNothing);
-    expect(
-        find.textContaining('nextalk-toggle polish'), findsOneWidget);
-    expect(find.textContaining('nextalk-toggle translate'),
-        findsOneWidget);
-  });
-
-  testWidgets('Portal 模式说明可在桌面快捷键设置里修改', (tester) async {
-    await tester.pumpWidget(host(Saved(), mode: HotkeyMode.portal));
-    expect(find.textContaining('nextalk-toggle'), findsNothing);
-    expect(find.textContaining('快捷键设置'), findsOneWidget);
-    await tester.pumpWidget(
-        host(Saved(), mode: HotkeyMode.portal, isZh: false));
-    expect(find.textContaining('shortcut settings'), findsOneWidget);
   });
 
   testWidgets('未下载显示下载按钮，下载中显示进度，完成后显示已下载',

@@ -97,6 +97,9 @@ The card background is drawn by `VoiceCardPainter` in `lib/ui/voice_card_painter
 | Title | "Nextalk — 设置" or "Nextalk — Settings" | Follows the interface language and changes immediately |
 | Position | Centered in the work area | Of the screen with the pointer; on native Wayland the size is based on the primary display and the desktop decides the position |
 | Remembered Size | Saved on close after the user resized it | Not saved otherwise, so a size reduced to fit a small screen does not replace the old one |
+| Content Width | At most `768` px, centered | The tab of the current page has a background |
+| Settings Groups | General, Shortcuts, Polish and translate, Zipformer recognition, Version and updates | One card per group; name and note on the left, control on the right. Dropdowns move below the name when the row is narrower than `480` px (scaled with the font) |
+| Shortcuts | The three `nextalk-toggle` commands with copy buttons when bound manually | The default keys when the desktop registers them |
 
 #### Model Download Page (inside the Settings Window)
 

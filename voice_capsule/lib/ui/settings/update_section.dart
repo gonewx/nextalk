@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../services/hotkey_controller.dart';
 import '../../services/update_service.dart';
+import 'settings_group.dart';
 
 class UpdateSection extends StatelessWidget {
   const UpdateSection(
@@ -79,55 +80,21 @@ class UpdateSection extends StatelessWidget {
                     'Update check failed. Check your connection or retry later.'),
               },
           };
-          return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Divider(),
-                ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(tr('版本与更新', 'Version and updates')),
-                    subtitle: Text('Nextalk ${updater.currentVersion}')),
-                SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title:
-                        Text(tr('自动检查更新', 'Automatically check for updates')),
-                    subtitle: Text(tr('每天检查正式版本，安装前由你确认',
-                        'Check stable releases daily; ask before installing')),
-                    value: updater.autoCheck,
-                    onChanged:
-                        updater.development ? null : updater.setAutoCheck),
-                Semantics(
+          return SettingsGroup(title: tr('版本与更新', 'Version and updates'), children: [
+            SettingsRow(
+                title: 'Nextalk ${updater.currentVersion}',
+                note: Semantics(
                     liveRegion: true,
                     child: Text(updater.development
                         ? tr('开发构建不支持自动升级，请使用正式安装包。',
                             'Automatic updates are disabled for development builds.')
                         : status)),
-                if (updater.installing) ...[
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                      value: updater.phase == UpdatePhase.downloading
-                          ? updater.progress
-                          : null),
-                ],
-                const SizedBox(height: 12),
-                Wrap(spacing: 12, runSpacing: 8, children: [
-                  OutlinedButton(
-                      onPressed: updater.busy ||
-                              updater.development ||
-                              updater.phase == UpdatePhase.installed
-                          ? null
-                          : () => updater.check(),
-                      child: Text(tr('检查更新', 'Check for updates'))),
-                  if (release != null && updater.phase != UpdatePhase.installed)
-                    FilledButton(
-                        onPressed: updater.busy || !release.canInstall
-                            ? null
-                            : () => _install(context, updater),
-                        child: Text(tr('立即升级', 'Update now'))),
-                  if (updater.phase == UpdatePhase.downloading)
-                    TextButton(
-                        onPressed: updater.cancelDownload,
-                        child: Text(tr('取消下载', 'Cancel download'))),
+                compactControl: true,
+                control: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
                   TextButton(
                       onPressed: () async {
                         try {
@@ -147,16 +114,66 @@ class UpdateSection extends StatelessWidget {
                         }
                       },
                       child: Text(tr('发布页面', 'Release page'))),
+                  OutlinedButton(
+                      onPressed: updater.busy ||
+                              updater.development ||
+                              updater.phase == UpdatePhase.installed
+                          ? null
+                          : () => updater.check(),
+                      child: Text(tr('检查更新', 'Check for updates'))),
                 ]),
-                if (release != null && !release.canInstall)
-                  Text(tr('当前系统无兼容安装包或发布包缺少校验信息，请从发布页面手动更新。',
-                      'No compatible package or checksum is available. Update manually from the release page.')),
-                if (release != null && release.notes.isNotEmpty)
-                  ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      title: Text(tr('更新说明', 'Release notes')),
-                      children: [SelectableText(release.notes)]),
-              ]);
+                footer: release == null && !updater.installing
+                    ? null
+                    : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                  if (updater.installing) ...[
+                    LinearProgressIndicator(
+                        value: updater.phase == UpdatePhase.downloading
+                            ? updater.progress
+                            : null),
+                    const SizedBox(height: 8),
+                  ],
+                  if (release != null && !release.canInstall)
+                    Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                            tr('当前系统无兼容安装包或发布包缺少校验信息，请从发布页面手动更新。',
+                                'No compatible package or checksum is available. Update manually from the release page.'),
+                            style: settingsNoteStyle)),
+                  Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                  if (updater.phase == UpdatePhase.downloading)
+                    TextButton(
+                        onPressed: updater.cancelDownload,
+                        child: Text(tr('取消下载', 'Cancel download'))),
+                  if (release != null && updater.phase != UpdatePhase.installed)
+                    FilledButton(
+                        onPressed: updater.busy || !release.canInstall
+                            ? null
+                            : () => _install(context, updater),
+                        child: Text(tr('立即升级', 'Update now'))),
+                      ]),
+                  if (release != null && release.notes.isNotEmpty)
+                    ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        title: Text(tr('更新说明', 'Release notes'),
+                            style: const TextStyle(fontSize: 14)),
+                        children: [SelectableText(release.notes)]),
+                ])),
+            SettingsRow(
+                title: tr('自动检查更新', 'Automatically check for updates'),
+                note: Text(tr('每天检查正式版本，安装前由你确认',
+                    'Check stable releases daily; ask before installing')),
+                compactControl: true,
+                control: Switch(
+                    value: updater.autoCheck,
+                    onChanged:
+                        updater.development ? null : updater.setAutoCheck)),
+          ]);
         });
   }
 }

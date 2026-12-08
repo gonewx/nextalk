@@ -165,7 +165,7 @@ Without Fcitx5, GNOME + ibus can commit to Wayland-native and X11/XWayland appli
 The app supports system tray (on supported desktop environments), right-click menu provides:
 
 - **Models** — select a ready engine or configure/download it using its row button
-- **Settings** — UI language, audio input, hotkey information, Zipformer variant and advanced configuration
+- **Settings** — UI language, audio input, shortcuts, polish and translation, Zipformer options, updates, and a link to the configuration folder
 - **Copy last original** — copy the original (unpolished) text last committed or kept in an error card to the clipboard
 - **Reconnect Fcitx5** — reconnect the input-method channel
 - **About** — version and project URL

@@ -15,7 +15,10 @@ import '../init_wizard/init_wizard.dart';
 import 'model_selection_view.dart';
 import 'polish_settings_section.dart';
 import 'recording_blocked_notice.dart';
+import 'settings_group.dart';
+import 'shortcut_section.dart';
 import 'update_section.dart';
+import 'zipformer_section.dart';
 
 /// 所有模型的配置、下载和选择共用一个普通窗口。
 class SettingsWindow extends StatefulWidget {
@@ -161,6 +164,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
         elevatedButtonTheme: ElevatedButtonThemeData(style: _interactionStyle),
         iconButtonTheme: IconButtonThemeData(style: _interactionStyle),
         hoverColor: const Color(0x24FFFFFF),
+        dividerTheme: const DividerThemeData(color: Colors.white12),
       ),
       child: Material(
           color: const Color(0xFF1A1A1A),
@@ -175,13 +179,25 @@ class _SettingsWindowState extends State<SettingsWindow> {
                     child: Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 1040),
+                            constraints: const BoxConstraints(maxWidth: 768),
                             child: _buildFrame(context)))));
           })));
 
+  Widget _tab(String label, bool selected, VoidCallback open) => Semantics(
+      selected: selected,
+      child: TextButton(
+          style: selected
+              ? TextButton.styleFrom(
+                  backgroundColor: const Color(0xFF352326),
+                  foregroundColor: const Color(0xFFEF9A9A))
+              : TextButton.styleFrom(foregroundColor: Colors.white70),
+          onPressed: _busy ? null : () => setState(open),
+          child: Text(label)));
+
   Widget _buildFrame(BuildContext context) => Column(children: [
-        Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
             child: Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -196,23 +212,15 @@ class _SettingsWindowState extends State<SettingsWindow> {
                             fontSize: 18, fontWeight: FontWeight.bold)),
                   ]),
                   Wrap(spacing: 8, children: [
-                    TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => setState(() {
-                                  _detail = null;
-                                  _general = false;
-                                  _message = null;
-                                }),
-                        child: Text(tr('模型选择', 'Models'))),
-                    TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => setState(() {
-                                  _detail = null;
-                                  _general = true;
-                                }),
-                        child: Text(tr('设置', 'Settings'))),
+                    _tab(tr('模型选择', 'Models'), !_general, () {
+                      _detail = null;
+                      _general = false;
+                      _message = null;
+                    }),
+                    _tab(tr('设置', 'Settings'), _general, () {
+                      _detail = null;
+                      _general = true;
+                    }),
                   ]),
                 ])),
         const Divider(height: 1),
@@ -334,7 +342,9 @@ class _SettingsWindowState extends State<SettingsWindow> {
             child: Row(children: [
               Expanded(
                   child: Text(
-                      tr('配置或下载不会自动切换模型',
+                      _general && _detail == null
+                          ? ''
+                          : tr('配置或下载不会自动切换模型',
                           'Configuring or downloading does not switch models'),
                       style: const TextStyle(
                           color: Colors.white54, fontSize: 12))),
@@ -356,133 +366,87 @@ class _SettingsWindowState extends State<SettingsWindow> {
         () => _devicesComplete
             ? '$current (${tr('不可用', 'unavailable')})'
             : current);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      ListTile(
-          title: Text(tr('录音设备', 'Audio input')),
-          subtitle: Text(_devicesOverdue
-              ? tr('音频服务没有反应，暂时读不到设备列表',
-                  'The audio service is not responding. Devices cannot be listed')
-              : tr('下次录音生效', 'Applies to the next recording')),
-          trailing: IconButton(
+    return SettingsRow(
+        title: tr('录音设备', 'Audio input'),
+        note: Text(_devicesOverdue
+            ? tr('音频服务没有反应，暂时读不到设备列表',
+                'The audio service is not responding. Devices cannot be listed')
+            : tr('下次录音生效', 'Applies to the next recording')),
+        control: Row(children: [
+          Expanded(
+              child: SettingsDropdown<String>(
+                  value: current,
+                  items: names,
+                  onChanged: (value) async {
+                    await SettingsService.instance.setAudioInputDevice(value);
+                    await TrayService.instance.rebuildMenu();
+                    if (mounted) setState(() {});
+                  })),
+          IconButton(
               tooltip: tr('刷新设备', 'Refresh devices'),
-              icon: const Icon(Icons.refresh),
+              icon: const Icon(Icons.refresh, size: 20),
               onPressed: () =>
-                  setState(() => unawaited(_loadDevices(refresh: true))))),
-      DropdownButtonFormField<String>(
-          // 发布镜像使用 Flutter 3.32，尚不支持 initialValue。
-          // ignore: deprecated_member_use
-          value: current,
-          isExpanded: true,
-          items: [
-            for (final e in names.entries)
-              DropdownMenuItem(
-                  value: e.key,
-                  child: Text(e.value, overflow: TextOverflow.ellipsis))
-          ],
-          onChanged: (value) async {
-            if (value == null) return;
-            await SettingsService.instance.setAudioInputDevice(value);
-            await TrayService.instance.rebuildMenu();
-            if (mounted) setState(() {});
-          }),
-    ]);
+                  setState(() => unawaited(_loadDevices(refresh: true)))),
+        ]));
   }
 
-  Widget _settingControl(
-          {required Widget title, Widget? subtitle, required Widget control}) =>
-      LayoutBuilder(builder: (context, constraints) {
-        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-        if (constraints.maxWidth < 560 * scale) {
-          return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    title,
-                    if (subtitle != null) subtitle,
-                    const SizedBox(height: 8),
-                    control,
-                  ]));
-        }
-        return ListTile(
-            title: title,
-            subtitle: subtitle,
-            trailing: SizedBox(width: 180, child: control));
-      });
-
+  // 只有一个子项：滚出屏幕的分组不会被回收，下载进度不会丢
   Widget _settings() => ListView(padding: const EdgeInsets.all(24), children: [
-        Text(tr('设置', 'Settings'),
-            style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 24),
-        _settingControl(
-            title: Text(tr('界面语言', 'Language')),
-            control: DropdownButton<String>(
-                isExpanded: true,
-                value: isZh ? 'zh' : 'en',
-                items: const [
-                  DropdownMenuItem(value: 'zh', child: Text('简体中文')),
-                  DropdownMenuItem(value: 'en', child: Text('English'))
-                ],
-                onChanged: (value) async {
-                  if (value == null) return;
-                  await LanguageService.instance.switchLanguage(value);
-                  await WindowService.instance.updateTitle();
-                  await TrayService.instance.rebuildMenu();
-                  if (mounted) setState(() {});
-                })),
-        _settingControl(
-            title: Text(tr('Zipformer 模型版本', 'Zipformer variant')),
-            subtitle: Text(tr('更改后重启应用生效', 'Restart the app to apply')),
-            control: DropdownButton<ModelType>(
-                isExpanded: true,
-                value: SettingsService.instance.modelType,
-                items: const [
-                  DropdownMenuItem(value: ModelType.int8, child: Text('INT8')),
-                  DropdownMenuItem(
-                      value: ModelType.standard, child: Text('Standard'))
-                ],
-                onChanged: (value) async {
-                  if (value == null) return;
-                  await SettingsService.instance.switchModelType(value);
-                  if (mounted) setState(() {});
-                })),
-        ListTile(
-            title: Text(tr('快捷键', 'Shortcut')),
-            subtitle: Text(LanguageService.instance.tr(
-                HotkeyService.instance.hotkeyMode == HotkeyMode.portal
-                    ? 'tray_hotkey_mode_portal'
-                    : 'tray_hotkey_mode_system'))),
-        _audioSettings(),
-        PolishSettingsSection(
-            isZh: isZh,
-            model: SettingsService.instance.polishModel,
-            translateTarget: SettingsService.instance.translateTarget,
-            autoPunctuation: SettingsService.instance.autoPunctuation,
-            hotkeyMode: HotkeyService.instance.hotkeyMode,
-            isDownloaded: (model) =>
-                widget.modelManager.resolvePolishModelPath(model,
-                    customPath:
-                        SettingsService.instance.polishCustomModelPath) !=
-                null,
-            // 不锁定窗口：同一模型的下载由 ModelManager 共享，关窗后在后台继续
-            onDownload: (model, onProgress) => widget.modelManager
-                .ensurePolishModelReady(model,
-                    onProgress: (progress, status,
-                            {int downloaded = 0, int total = 0}) =>
-                        onProgress(progress)),
-            onSave: SettingsService.instance.savePolishSettings),
-        UpdateSection(isZh: isZh, onBusyChanged: _setBusy),
-        const SizedBox(height: 16),
-        const Divider(),
-        ListTile(
-            title: Text(tr('高级配置', 'Advanced configuration')),
-            subtitle: Text(tr('音频、快捷键与识别参数等完整配置',
-                'Full audio, shortcut and recognition settings')),
-            trailing: const Icon(Icons.open_in_new),
-            onTap: () async {
-              await Directory(SettingsConstants.configDir)
-                  .create(recursive: true);
-              await Process.run('xdg-open', [SettingsConstants.configDir]);
-            }),
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SettingsGroup(title: tr('通用', 'General'), children: [
+            SettingsRow(
+                title: tr('界面语言', 'Language'),
+                control: SettingsDropdown<String>(
+                    value: isZh ? 'zh' : 'en',
+                    items: const {'zh': '简体中文', 'en': 'English'},
+                    onChanged: (value) async {
+                      await LanguageService.instance.switchLanguage(value);
+                      await WindowService.instance.updateTitle();
+                      await TrayService.instance.rebuildMenu();
+                      if (mounted) setState(() {});
+                    })),
+            _audioSettings(),
+          ]),
+          ShortcutSection(
+              isZh: isZh, mode: HotkeyService.instance.hotkeyMode),
+          PolishSettingsSection(
+              isZh: isZh,
+              model: SettingsService.instance.polishModel,
+              translateTarget: SettingsService.instance.translateTarget,
+              isDownloaded: (model) =>
+                  widget.modelManager.resolvePolishModelPath(model,
+                      customPath:
+                          SettingsService.instance.polishCustomModelPath) !=
+                  null,
+              // 不锁定窗口：同一模型的下载由 ModelManager 共享，关窗后在后台继续
+              onDownload: (model, onProgress) => widget.modelManager
+                  .ensurePolishModelReady(model,
+                      onProgress: (progress, status,
+                              {int downloaded = 0, int total = 0}) =>
+                          onProgress(progress)),
+              onSave: SettingsService.instance.savePolishSettings),
+          ZipformerSection(
+              isZh: isZh,
+              variant: SettingsService.instance.modelType,
+              autoPunctuation: SettingsService.instance.autoPunctuation,
+              onVariant: (value) async {
+                await SettingsService.instance.switchModelType(value);
+                if (mounted) setState(() {});
+              },
+              onSave: SettingsService.instance.savePolishSettings),
+          UpdateSection(isZh: isZh, onBusyChanged: _setBusy),
+          Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                  onPressed: () async {
+                    await Directory(SettingsConstants.configDir)
+                        .create(recursive: true);
+                    await Process.run(
+                        'xdg-open', [SettingsConstants.configDir]);
+                  },
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: Text(
+                      tr('打开配置文件夹', 'Open configuration folder')))),
+        ]),
       ]);
 }
