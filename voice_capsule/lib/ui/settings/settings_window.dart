@@ -106,7 +106,10 @@ class _SettingsWindowState extends State<SettingsWindow> {
       _messageError = !success;
       setState(() => _message = success
           ? tr('已切换到 ', 'Switched to ') + modelName(type)
-          : tr('切换失败，请检查模型后重试。', 'Switch failed. Check the model and retry.'));
+          : SettingsService.instance.configInvalid
+              ? tr('切换失败：配置文件 settings.yaml 格式有误，没有改动它。请修改后重试。',
+                  'Switch failed: settings.yaml has an invalid format and was left unchanged. Fix it and retry.')
+              : tr('切换失败，请检查模型后重试。', 'Switch failed. Check the model and retry.'));
     } catch (_) {
       _messageError = true;
       if (mounted) {

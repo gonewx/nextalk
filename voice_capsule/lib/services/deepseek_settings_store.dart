@@ -64,10 +64,11 @@ class DeepSeekSettingsStore {
   static Future<void> saveEngine(File file, String engine) async {
     final source = await file.readAsString();
     final root = loadYamlNode(source);
-    if (root is! YamlMap) {
+    // 空文件或只有注释时 value 为 null
+    if (root is! YamlMap && root.value != null) {
       throw const FormatException('Settings must be a mapping');
     }
-    final model = root.nodes['model'];
+    final model = root is YamlMap ? root.nodes['model'] : null;
     final engineNode = model is YamlMap ? model.nodes['engine'] : null;
     String updated;
     if (engineNode != null && engineNode.value != null) {
@@ -76,11 +77,13 @@ class DeepSeekSettingsStore {
     } else if (model == null || model.value == null || model is YamlMap) {
       updated = PolishSettingsStore.setKey(source, 'model', 'engine', engine);
     } else {
-      final values = Map<String, dynamic>.from(root);
+      final values = Map<String, dynamic>.from(root as YamlMap);
       values['model'] = {'engine': engine};
       updated = jsonEncode(values);
     }
-    loadYaml(updated);
+    if (loadYaml(updated)['model']['engine'] != engine) {
+      throw const FormatException('Invalid updated settings');
+    }
     await _write(file, updated);
   }
 

@@ -94,7 +94,10 @@ class SettingsService {
     // 加载 YAML 配置
     await _loadYamlConfig();
     final installed = _unsavedOrder.where(isInstalled);
-    if (savedEngineType == null) {
+    if (savedEngineType != null) {
+      // 在文件里写了引擎，不再是没有选过
+      await _prefs!.remove(SettingsConstants.keyUnsavedEngine);
+    } else {
       final current = _newInstallEngine;
       if (current == null && installed.isEmpty) {
         await _setNewInstallEngine(SettingsConstants.defaultEngineType);
@@ -102,7 +105,7 @@ class SettingsService {
           installed.isNotEmpty &&
           !installed.contains(current)) {
         // 只下载了别的模型：记下这次用的，以后再装别的也不切换
-        await _setNewInstallEngine(
+        await _saveUsedEngine(
             EngineInitializer.fallbackOrder.firstWhere(installed.contains));
       }
     }
@@ -127,6 +130,27 @@ class SettingsService {
 
   Future<void> _setNewInstallEngine(EngineType type) => _prefs!
       .setString(SettingsConstants.keyUnsavedEngine, _engineName(type));
+
+  /// 文件里是模板写的引擎时改成 [type]，以后按保存过的处理；文件没有写引擎时只记下
+  Future<void> _saveUsedEngine(EngineType type) async {
+    if (!_isTemplateEngine) return _setNewInstallEngine(type);
+    try {
+      await _updateYamlEngineType(_engineName(type));
+      await _prefs!.remove(SettingsConstants.keyUnsavedEngine);
+    } catch (e) {
+      // 这次仍会用装着的模型，下次启动再写
+      debugPrint('SettingsService: 保存正在用的引擎失败: ${e.runtimeType}');
+    }
+  }
+
+  /// 文件里的引擎是新安装时模板写的，不是用户选的
+  bool get _isTemplateEngine {
+    final model = _yamlConfig?['model'];
+    return _prefs!.getString(SettingsConstants.keyEngineType) == null &&
+        _newInstallEngine == SettingsConstants.defaultEngineType &&
+        model is Map &&
+        model['engine'] == _engineName(SettingsConstants.defaultEngineType);
+  }
 
   /// 配置文件不存在时按模板生成，写入 [engine]；返回是否生成了
   bool _ensureConfigFile(EngineType engine) {
@@ -284,13 +308,9 @@ class SettingsService {
     if (_prefs == null) return null;
     final model = _yamlConfig?['model'];
     final yaml = model is Map ? model['engine'] : null;
-    final choice = _prefs!.getString(SettingsConstants.keyEngineType);
-    if (choice == null &&
-        _newInstallEngine != null &&
-        yaml == _engineName(SettingsConstants.defaultEngineType)) {
-      return null;
-    }
-    return _parseEngine(choice ?? yaml);
+    if (_isTemplateEngine) return null;
+    return _parseEngine(
+        _prefs!.getString(SettingsConstants.keyEngineType) ?? yaml);
   }
 
   static EngineType? _parseEngine(Object? name) {
@@ -309,6 +329,7 @@ class SettingsService {
     if (!await _prefs!.setString(SettingsConstants.keyEngineType, typeStr)) {
       throw StateError("无法保存引擎选择");
     }
+    await _prefs!.remove(SettingsConstants.keyUnsavedEngine);
 
     debugPrint('SettingsService: 引擎类型已设置为 $typeStr');
   }
@@ -317,12 +338,22 @@ class SettingsService {
   Future<void> _updateYamlEngineType(String typeStr) async {
     final file = File(SettingsConstants.settingsFilePath);
     if (!file.existsSync()) return;
-    await DeepSeekSettingsStore.saveEngine(file, typeStr);
+    try {
+      await DeepSeekSettingsStore.saveEngine(file, typeStr);
+    } on FormatException {
+      _configInvalid = true;
+      rethrow;
+    }
     await _loadYamlConfig();
   }
 
+  /// 最近一次切换引擎失败是因为配置文件格式有误，文件没有改动
+  bool get configInvalid => _configInvalid;
+  bool _configInvalid = false;
+
   /// 切换引擎类型并触发回调 (AC5: 需销毁并重建 Pipeline)
   Future<bool> switchEngineType(EngineType newType) async {
+    _configInvalid = false;
     if (actualEngineType == newType && newType != EngineType.deepseek) {
       if (savedEngineType == newType) return true;
       // 正在用的是回退或默认得到的引擎：只保存这次选择，不重建

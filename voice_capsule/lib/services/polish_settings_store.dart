@@ -69,17 +69,19 @@ class PolishSettingsStore {
       final prefix = source.isEmpty || source.endsWith('\n') ? '' : '\n';
       return '$source$prefix$section:\n  $key: $encoded\n';
     }
+    // 隐式 null（`polish:` 后无值）的 span 不在冒号后，改为在冒号后插入。
+    String insertAfterColon(YamlMap map, String name, Object added) {
+      final keyNode =
+          map.nodes.keys.cast<YamlNode>().firstWhere((k) => k.value == name);
+      final colon = source.indexOf(':', keyNode.span.end.offset);
+      return source.replaceRange(colon + 1, colon + 1, ' ${jsonEncode(added)}');
+    }
+
     if (sectionNode.value == null) {
-      final json = jsonEncode({key: value});
       if (sectionNode.span.length > 0) {
         return replaceNode(sectionNode, {key: value});
       }
-      // 隐式 null（`polish:` 后无值）的 span 不在冒号后，改为在冒号后插入。
-      final keyNode = root.nodes.keys
-          .cast<YamlNode>()
-          .firstWhere((k) => k.value == section);
-      final colon = source.indexOf(':', keyNode.span.end.offset);
-      return source.replaceRange(colon + 1, colon + 1, ' $json');
+      return insertAfterColon(root, section, {key: value});
     }
     if (sectionNode is! YamlMap) {
       throw FormatException('$section must be a mapping');
@@ -88,6 +90,13 @@ class PolishSettingsStore {
     if (valueNode is YamlScalar && valueNode.value != null) {
       return source.replaceRange(
           valueNode.span.start.offset, valueNode.span.end.offset, encoded);
+    }
+    if (valueNode != null &&
+        valueNode.value == null &&
+        sectionNode.style == CollectionStyle.BLOCK) {
+      return valueNode.span.length > 0
+          ? replaceNode(valueNode, value)
+          : insertAfterColon(sectionNode, key, value);
     }
     if (sectionNode.style == CollectionStyle.BLOCK &&
         valueNode == null &&

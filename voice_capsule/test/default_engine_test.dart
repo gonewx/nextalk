@@ -1,14 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/app/nextalk_app.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/main.dart';
 import 'package:voice_capsule/services/asr/engine_initializer.dart';
+import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/punctuation_service.dart';
 import 'package:voice_capsule/services/settings_service.dart';
@@ -201,7 +202,12 @@ void main() {
       for (var i = 0; i < 2; i++) {
         await restart({q});
         expect(await startedEngine({q}), q);
-        expect(settings.savedEngineType, isNull, reason: '模板写的不是用户选的');
+        expect(settings.savedEngineType, q, reason: '文件与实际引擎一致');
+        expect(
+            file.readAsStringSync(),
+            SettingsConstants.defaultSettingsYaml.replaceFirst(
+                '\n  engine: zipformer\n', '\n  engine: "qwen3_asr"\n'));
+        expect(prefs.getKeys(), isEmpty);
         expect(notices, isEmpty);
       }
       expect(await redirected(() => settings.switchEngineType(q)), isTrue);
@@ -223,12 +229,68 @@ void main() {
           await restart(installed);
           expect(await startedEngine(installed), q, reason: '$installed');
         }
-        // 正在用的被删除，改用装着的
+        expect(notices, isEmpty);
+        // 正在用的被删除，改用装着的，和选过引擎的人一样通知
         await restart({other});
         expect(await startedEngine({other}), other);
-        expect(notices, isEmpty);
-        expect(settings.savedEngineType, isNull);
+        expect(notices, hasLength(1));
+        notices.clear();
+        expect(settings.savedEngineType, q);
       }
+    });
+
+    test('之后在文件里手写 zipformer：生效', () async {
+      await load(null);
+      await restart({q});
+      await startedEngine({q});
+      await load('model:\n  engine: zipformer\n', {q, z});
+      expect(settings.savedEngineType, z);
+      expect(await startedEngine({q, z}), z);
+    });
+
+    test('手写过别的引擎，再写回 zipformer：是自己选的，不改写', () async {
+      await load(null);
+      await load('model:\n  engine: sensevoice\n', {EngineType.sensevoice});
+      const yaml = 'model:\n  engine: zipformer # 我写的\n';
+      await load(yaml, {q});
+      expect(settings.savedEngineType, z);
+      expect(file.readAsStringSync(), yaml);
+    });
+
+    test('点选引擎后清掉未保存标记', () async {
+      await load(null);
+      expect(prefs.getKeys(), {SettingsConstants.keyUnsavedEngine});
+      settings.setActualEngineType(q);
+      expect(await redirected(() => settings.switchEngineType(q)), isTrue);
+      expect(prefs.getKeys(), {SettingsConstants.keyEngineType});
+    });
+
+    test('老用户的文件没有 engine，曾经一个模型都没有：文件不变，也不自动切换', () async {
+      const yaml = '# 我的\nmodel:\n  type: int8\n';
+      await load(yaml);
+      for (final installed in [
+        {q},
+        {q, z}
+      ]) {
+        await restart(installed);
+        expect(await startedEngine(installed), q);
+      }
+      expect(file.readAsStringSync(), yaml);
+      expect(notices, isEmpty);
+    });
+
+    test('文件写不进去：照常启动，用装着的模型', () async {
+      await load(null);
+      final before = file.readAsStringSync();
+      Process.runSync('chmod', ['500', dir.path]);
+      addTearDown(() => Process.runSync('chmod', ['700', dir.path]));
+      await restart({q});
+      expect(await startedEngine({q}), q);
+      expect(notices, isEmpty);
+      Process.runSync('chmod', ['700', dir.path]);
+      expect(file.readAsStringSync(), before);
+      await restart({q});
+      expect(settings.savedEngineType, q);
     });
 
     test('用 Zipformer 之后再装别的模型，不自动切换', () async {
@@ -279,6 +341,89 @@ void main() {
       final yaml = loadYaml(file.readAsStringSync());
       expect(yaml['model'], {'engine': 'qwen3_asr', 'type': 'int8'});
       expect(file.readAsStringSync(), contains('a: 1 # 别的'));
+    });
+
+    test('空的 engine 后面有注释、写成 ~ 或 null：只改这个值', () async {
+      for (final (empty, filled) in [
+        ('engine: # 选一个', 'engine: "qwen3_asr" # 选一个'),
+        ('engine: ~ # 选一个', 'engine: "qwen3_asr" # 选一个'),
+        ('engine: null', 'engine: "qwen3_asr"'),
+        ('engine:', 'engine: "qwen3_asr"'),
+      ]) {
+        for (final (before, after) in [
+          ('# 我的\nmodel:\n  # 引擎\n  ', '\n  type: int8 # 版本\ntext:\n  a: 1\n'),
+          ('model:\n  type: int8 # 版本\n  ', '\n# 别的\ntext:\n  a: 1\n'),
+          ('model:\n  type: int8 # 版本\n  ', ''),
+          ('model:\n  ', '\n'),
+        ]) {
+          await prefs.clear();
+          await load('$before$empty$after', {q});
+          await startedEngine({q});
+          expect(await redirected(() => settings.switchEngineType(q)), isTrue);
+          expect(file.readAsStringSync(), '$before$filled$after');
+          expect(settings.savedEngineType, q);
+        }
+      }
+    });
+
+    test('空文件和只有注释的文件：能保存，注释不变', () async {
+      for (final yaml in ['', '# 我的配置\n', '# 没有换行']) {
+        await prefs.clear();
+        await load(yaml, {q, s});
+        await startedEngine({q, s});
+        settings.onEngineSwitch = (_) async {};
+        expect(await redirected(() => settings.switchEngineType(s)), isTrue);
+        final saved = file.readAsStringSync();
+        expect(saved, startsWith(yaml));
+        expect(loadYaml(saved), {
+          'model': {'engine': 'sensevoice'}
+        });
+        expect(settings.savedEngineType, s);
+      }
+    });
+
+    testWidgets('文件无法解析：不改动，说明配置文件格式有误；修好后能切换', (tester) async {
+      for (final yaml in ['model: [\n', 'a: 1\na: 2\n', '- 1\n']) {
+        for (final (zh, text) in [(true, '格式有误'), (false, 'invalid format')]) {
+          await tester.runAsync(() async {
+            await prefs.clear();
+            await LanguageService.instance.switchLanguage(zh ? 'zh' : 'en');
+            await load(yaml, {q, s});
+          });
+          settings.setActualEngineType(q);
+          settings.onEngineSwitch = (_) async {};
+
+          Future<void> choose() async {
+            await tester.runAsync(() => redirected(() async {
+                  await tester.tap(find.text('SenseVoice').first);
+                  for (var i = 0; i < 20; i++) {
+                    await tester.pump(const Duration(milliseconds: 20));
+                    await Future<void>.delayed(const Duration(milliseconds: 10));
+                  }
+                }));
+          }
+
+          tester.view.physicalSize = const Size(1200, 2400);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(MaterialApp(
+              home: SettingsWindow(
+                  key: UniqueKey(),
+                  modelManager: _Models({q, s}),
+                  onClose: () {},
+                  onBusyChanged: (_) {})));
+          await tester.pump();
+          await choose();
+          expect(find.textContaining(text), findsOneWidget);
+          expect(find.textContaining('settings.yaml'), findsOneWidget);
+          expect(file.readAsStringSync(), yaml);
+
+          file.writeAsStringSync('model:\n  type: int8\n');
+          await choose();
+          expect(find.textContaining(text), findsNothing);
+          expect(settings.savedEngineType, s);
+        }
+      }
     });
 
     test('没有保存过的人切换失败：留在原来用的引擎', () async {
