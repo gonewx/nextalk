@@ -304,9 +304,8 @@ class _SettingsWindowState extends State<SettingsWindow> {
                         embedded: true,
                         onBusyChanged: _setBusy,
                         onCompleted: () => setState(() {
+                          _message = modelInstalledMessage(_detail!, zh: isZh);
                           _detail = null;
-                          _message = tr('下载完成，请选择要使用的模型。',
-                              'Download complete. Select a model to use.');
                         }),
                       )
                     : _general

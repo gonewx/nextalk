@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
@@ -12,12 +13,14 @@ class _Models extends ModelManager {
   /// 每次请求新建，属于用例的假时钟
   late Completer<ModelError> download;
   ProgressCallback? progress;
+  CancelToken? token;
   EngineType? requested;
   bool ready = false;
 
   @override
   Future<ModelError> ensureModelReadyForEngine(EngineType engineType,
-      {ProgressCallback? onProgress}) {
+      {ProgressCallback? onProgress, CancelToken? cancelToken}) {
+    token = cancelToken;
     requested = engineType;
     progress = onProgress;
     download = Completer();
@@ -31,6 +34,9 @@ class _Models extends ModelManager {
   @override
   ModelStatus checkVadModelStatus() => ModelStatus.notFound;
 }
+
+ModelProgress _status(ModelStep step) =>
+    ModelProgress(step, attempt: 2, maxAttempts: 3, fraction: .45);
 
 Widget _host(_Models models,
         {EngineType engine = EngineType.zipformer, String locale = 'zh'}) =>
@@ -127,20 +133,18 @@ void main() {
 
       // ModelManager 会发出的全部说明
       for (final (status, shown) in [
-        ('开始下载 Zipformer (流式)...', 'Starting download...'),
-        ('下载中 (尝试 2/3)...', 'Downloading (attempt 2/3)...'),
-        ('下载中: 45.0%', 'Downloading: 45.0%'),
-        ('下载失败，3秒后重试...', 'Download failed. Retrying in 3 seconds...'),
-        ('下载完成', 'Download complete'),
-        ('校验中...', 'Verifying...'),
-        ('解压中...', 'Extracting...'),
-        ('解压中 (后台处理)...', 'Extracting...'),
-        ('解压完成', 'Extraction complete'),
-        ('开始下载 VAD 模型...', 'Starting VAD model download...'),
-        ('VAD 模型准备完成', 'Model ready'),
-        ('Zipformer (流式) 模型已就绪', 'Model ready'),
+        (ModelStep.starting, 'Starting download...'),
+        (ModelStep.connecting, 'Downloading (attempt 2/3)...'),
+        (ModelStep.downloading, 'Downloading: 45.0%'),
+        (ModelStep.retrying, 'Download failed. Retrying in 3 seconds...'),
+        (ModelStep.downloaded, 'Download complete'),
+        (ModelStep.verifying, 'Verifying...'),
+        (ModelStep.extracting, 'Extracting...'),
+        (ModelStep.extracted, 'Extraction complete'),
+        (ModelStep.startingVad, 'Starting VAD model download...'),
+        (ModelStep.ready, 'Model ready'),
       ]) {
-        models.progress!(.5, status);
+        models.progress!(.5, _status(status));
         await tester.pump();
         expect(
             tester
@@ -194,10 +198,85 @@ void main() {
     await tester.pumpWidget(_host(models));
     await tester.tap(find.textContaining('自动下载'));
     await tester.pump(const Duration(milliseconds: 1));
-    for (final status in ['下载中: 45.0%', '下载中 (尝试 2/3)...', '校验中...', '解压完成']) {
-      models.progress!(.5, status);
+    // 与改成步骤之前显示的文字相同
+    const shown = {
+      ModelStep.starting: '开始下载...',
+      ModelStep.startingVad: '开始下载 VAD 模型...',
+      ModelStep.connecting: '下载中 (尝试 2/3)...',
+      ModelStep.downloading: '下载中: 45.0%',
+      ModelStep.retrying: '下载失败，3秒后重试...',
+      ModelStep.downloaded: '下载完成',
+      ModelStep.verifying: '校验中...',
+      ModelStep.extracting: '解压中...',
+      ModelStep.extracted: '解压完成',
+      ModelStep.ready: '模型已就绪',
+    };
+    for (final step in ModelStep.values) {
+      models.progress!(.5, _status(step));
       await tester.pump();
-      expect(find.text(status), findsOneWidget);
+      expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('download-status')))
+              .data,
+          shown[step]);
+    }
+  });
+
+  testWidgets('离开页面只取消本页开始的下载', (tester) async {
+    await tester.pumpWidget(_host(models));
+    await tester.pumpWidget(const SizedBox());
+    expect(models.token, isNull, reason: '没有开始下载，没有东西可取消');
+
+    await tester.pumpWidget(_host(models));
+    await tester.tap(find.textContaining('自动下载'));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(models.token!.isCancelled, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    expect(models.token!.isCancelled, isTrue);
+    models.download.complete(ModelError.downloadCancelled);
+    await tester.pump();
+  });
+
+  testWidgets('点取消后可以重新下载', (tester) async {
+    await tester.pumpWidget(_host(models));
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.textContaining('自动下载'));
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(models.token!.isCancelled, isFalse);
+      await tester.tap(find.textContaining('取消'));
+      expect(models.token!.isCancelled, isTrue);
+      models.download.complete(ModelError.downloadCancelled);
+      await tester.pump();
+      await tester.pump();
+    }
+    expect(find.textContaining('自动下载'), findsOneWidget);
+  });
+
+  testWidgets('完成页：当前引擎可以直接使用，其他引擎要选择', (tester) async {
+    final settings = SettingsService.instance;
+    addTearDown(settings.resetForTest);
+    models.ready = true;
+    for (final (actual, locale, text) in [
+      (EngineType.zipformer, 'zh', '模型已装好，现在就可以使用。'),
+      (EngineType.qwen3Asr, 'zh', '模型已装好，在模型列表里选择它即可使用。'),
+      (EngineType.zipformer, 'en', 'The model is installed and ready to use.'),
+      (
+        EngineType.qwen3Asr,
+        'en',
+        'The model is installed. Select it from the model list to use it.'
+      ),
+    ]) {
+      settings.setActualEngineType(actual);
+      await tester.pumpWidget(_host(models, locale: locale));
+      await tester.pump();
+      await tester.tap(find.textContaining(locale == 'zh' ? '手动' : 'Manual'));
+      await tester.pump();
+      final verify = find.text(locale == 'zh' ? '检测模型' : 'Verify Model');
+      await tester.ensureVisible(verify);
+      await tester.tap(verify);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text(text), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
     }
   });
 }

@@ -1,8 +1,11 @@
 import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 
 import '../ffi/sherpa_punctuation_bindings.dart';
+import '../utils/diagnostic_logger.dart';
+import 'model_manager.dart';
 
 /// 文本标点器
 abstract class Punctuator {
@@ -77,20 +80,86 @@ class PunctuationService {
   /// 进行中的装配；启动与设置里打开开关可能同时触发，只跑一次
   static Future<void>? _settingUp;
 
-  /// 后台确保标点模型就绪并创建标点器；任何失败都静默降级为不加标点
-  static Future<void> setUp(
-      Future<bool> Function() ensureModel, String modelFile) {
+  /// 创建标点器，测试可以替换
+  @visibleForTesting
+  static Punctuator? Function(String modelFile) create =
+      SherpaPunctuator.tryCreate;
+
+  static final _sinceLoad = Stopwatch()..start();
+
+  /// 单调时钟，测试可以替换
+  @visibleForTesting
+  static Duration Function() clock = () => _sinceLoad.elapsed;
+
+  /// 连续的网络失败次数，和录音后可以再试的时刻
+  static int _networkFailures = 0;
+  static Duration _retryAt = Duration.zero;
+
+  /// 重试也不会好的错误 (权限、磁盘、校验、解压、加载)：录音后不再试
+  static bool _blocked = false;
+
+  @visibleForTesting
+  static void resetForTest() {
+    current = null;
+    _settingUp = null;
+    _networkFailures = 0;
+    _retryAt = Duration.zero;
+    _blocked = false;
+    create = SherpaPunctuator.tryCreate;
+    clock = () => _sinceLoad.elapsed;
+  }
+
+  /// 后台确保标点模型就绪并创建标点器；任何失败都降级为不加标点，只写日志。
+  ///
+  /// [afterRecording] 为 true 时只重试网络错误，间隔 1、2、4 … 60 分钟，不用定时器；
+  /// 启动、切换引擎和打开开关时总是再试。
+  /// [discardDamaged] 在加载失败后删除损坏的文件，返回是否删除了。
+  static Future<void> setUp({
+    required Future<ModelError> Function() ensureModel,
+    required Future<bool> Function() discardDamaged,
+    required String modelFile,
+    bool afterRecording = false,
+  }) {
     if (current != null) return Future.value();
-    return _settingUp ??= _setUp(ensureModel, modelFile)
+    final running = _settingUp;
+    if (running != null) return running;
+    if (afterRecording && (_blocked || clock() < _retryAt)) {
+      return Future.value();
+    }
+    return _settingUp = _setUp(ensureModel, discardDamaged, modelFile)
         .whenComplete(() => _settingUp = null);
   }
 
-  static Future<void> _setUp(
-      Future<bool> Function() ensureModel, String modelFile) async {
+  static Future<void> _setUp(Future<ModelError> Function() ensureModel,
+      Future<bool> Function() discardDamaged, String modelFile) async {
     try {
-      if (!await ensureModel()) return;
-      current ??= SherpaPunctuator.tryCreate(modelFile);
-    } catch (_) {}
+      // 文件损坏时只重新下载一次
+      for (var redownloaded = false;; redownloaded = true) {
+        final error = await ensureModel();
+        _blocked = error != ModelError.none && error != ModelError.networkError;
+        if (error == ModelError.networkError) {
+          final minutes = 1 << _networkFailures.clamp(0, 6);
+          _networkFailures++;
+          _retryAt = clock() + Duration(minutes: minutes.clamp(1, 60));
+        }
+        if (error != ModelError.none) {
+          DiagnosticLogger.instance.warn('punctuation', '标点模型准备失败: $error');
+          return;
+        }
+        _networkFailures = 0;
+        _retryAt = Duration.zero;
+        current ??= create(modelFile);
+        if (current != null) return;
+        final damaged = !redownloaded && await discardDamaged();
+        DiagnosticLogger.instance.warn('punctuation',
+            damaged ? '标点模型损坏，重新下载' : '标点模型加载失败，这次运行不补标点');
+        if (!damaged) break;
+      }
+    } catch (e) {
+      DiagnosticLogger.instance
+          .warn('punctuation', '标点模型准备异常: ${e.runtimeType}');
+    }
+    _blocked = true;
   }
 }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../constants/capsule_colors.dart';
 import '../../l10n/app_localizations.dart';
+import '../../l10n/app_localizations_zh.dart';
 import '../../services/model_manager.dart';
 import '../../state/init_state.dart';
 
@@ -44,33 +45,25 @@ class DownloadProgress extends StatelessWidget {
     return '⬇️ ${l10n?.wizardDownloadingModel ?? '正在下载模型...'}';
   }
 
-  /// ModelManager 的说明是中文，这里按界面语言显示；认不出的原样显示
-  String _getStatus(AppLocalizations? l10n) {
-    final status = state.statusMessage;
-    if (l10n == null) return status;
-    final attempt = RegExp(r'尝试 (\d+)/(\d+)').firstMatch(status);
-    if (attempt != null) {
-      return l10n.wizardStatusAttempt(attempt[1]!, attempt[2]!);
-    }
-    if (status.startsWith('下载中: ')) {
-      return l10n.wizardStatusDownloading(status.substring(5));
-    }
-    if (status.startsWith('开始下载')) {
-      return status.contains('VAD')
-          ? l10n.wizardStatusStartingVad
-          : l10n.wizardStatusStarting;
-    }
-    if (status.startsWith('下载失败')) return l10n.wizardStatusRetrying;
-    if (status == '下载完成') return l10n.wizardStatusDownloaded;
-    if (status == '解压完成') return l10n.wizardStatusExtracted;
-    if (status.startsWith('解压中')) return l10n.wizardStatusExtracting;
-    if (status.startsWith('校验') || status.startsWith('验证')) {
-      return l10n.wizardStatusVerifying;
-    }
-    if (status.endsWith('模型已就绪') || status.endsWith('模型准备完成')) {
-      return l10n.wizardStatusReady;
-    }
-    return status;
+  /// 按界面语言显示当前步骤；没有步骤时显示自带的说明
+  String _getStatus(AppLocalizations? localizations) {
+    final status = state.status;
+    if (status == null) return state.statusMessage;
+    final l10n = localizations ?? AppLocalizationsZh();
+    return switch (status.step) {
+      ModelStep.starting => l10n.wizardStatusStarting,
+      ModelStep.startingVad => l10n.wizardStatusStartingVad,
+      ModelStep.connecting => l10n.wizardStatusAttempt(
+          '${status.attempt}', '${status.maxAttempts}'),
+      ModelStep.downloading => l10n.wizardStatusDownloading(
+          '${(status.fraction * 100).toStringAsFixed(1)}%'),
+      ModelStep.retrying => l10n.wizardStatusRetrying,
+      ModelStep.downloaded => l10n.wizardStatusDownloaded,
+      ModelStep.verifying => l10n.wizardStatusVerifying,
+      ModelStep.extracting => l10n.wizardStatusExtracting,
+      ModelStep.extracted => l10n.wizardStatusExtracted,
+      ModelStep.ready => l10n.wizardStatusReady,
+    };
   }
 
   /// 自带说明的错误原样显示，其余按错误类型显示
@@ -181,7 +174,7 @@ class DownloadProgress extends StatelessWidget {
             const SizedBox(height: 16),
           ],
 
-          if (!_isError && state.statusMessage.isNotEmpty)
+          if (!_isError && _getStatus(l10n).isNotEmpty)
             Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: Semantics(

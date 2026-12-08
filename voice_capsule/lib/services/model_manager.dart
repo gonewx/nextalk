@@ -33,8 +33,37 @@ enum ModelError {
   downloadCancelled,
 }
 
-/// 下载进度回调 (progress: 0-1, status: 状态文本, downloaded: 已下载字节, total: 总字节)
-typedef ProgressCallback = void Function(double progress, String status,
+/// 准备模型的步骤，界面按语言显示文字
+enum ModelStep {
+  starting, // 开始下载
+  startingVad, // 开始下载 VAD 模型
+  connecting, // 正在连接 (带次数)
+  downloading, // 正在下载 (带百分比)
+  retrying, // 下载失败，稍后重试
+  downloaded, // 下载完成
+  verifying, // 正在校验
+  extracting, // 正在解压
+  extracted, // 解压完成
+  ready, // 模型就绪
+}
+
+/// 准备模型的进度说明
+class ModelProgress {
+  const ModelProgress(this.step,
+      {this.attempt = 0, this.maxAttempts = 0, this.fraction = 0});
+
+  final ModelStep step;
+
+  /// 第几次下载，只用于 [ModelStep.connecting]
+  final int attempt;
+  final int maxAttempts;
+
+  /// 当前文件下载了多少 (0-1)，只用于 [ModelStep.downloading]
+  final double fraction;
+}
+
+/// 下载进度回调 (progress: 整体 0-1, status: 当前步骤, downloaded: 已下载字节, total: 总字节)
+typedef ProgressCallback = void Function(double progress, ModelProgress status,
     {int downloaded, int total});
 
 // ===== Story 2-7: 多引擎模型配置 =====
@@ -167,8 +196,9 @@ class ModelManager {
   static const String _expectedSha256 =
       '27ffbd9ee24ad186d99acc2f6354d7992b27bcab490812510665fa8f9389c5f8';
 
-  /// Story 3-7: 下载取消令牌，只用于下载页上的下载
-  CancelToken? _cancelToken;
+  /// 下载时这么久没有收到数据就算网络错误，重试时接着下载
+  @visibleForTesting
+  static Duration stallTimeout = const Duration(seconds: 60);
 
   // === Story 3-7: 新增公开静态属性 ===
 
@@ -313,187 +343,17 @@ models/$_modelName/
     }
   }
 
-  /// Story 3-7: 取消正在进行的下载 (AC4: 取消按钮)
-  void cancelDownload() {
-    _cancelToken?.cancel('用户取消下载');
-    _cancelToken = null;
-  }
-
-  /// 下载模型 (使用 HttpClient，支持代理、重试、进度回调、断点续传)
+  /// 下载模型 (支持代理、重试、进度回调、断点续传)
   Future<String> downloadModel({
     ProgressCallback? onProgress,
     int maxRetries = 3,
-  }) async {
-    // 确保目录存在
-    final baseDir = Directory('$_xdgDataHome/nextalk');
-    if (!baseDir.existsSync()) {
-      baseDir.createSync(recursive: true);
-    }
-
-    final tempFile = File(_tempFilePath);
-    Object lastException = Exception('下载失败');
-
-    // Story 3-7: 创建新的取消令牌
-    _cancelToken = CancelToken();
-    bool isCancelled = false;
-    _cancelToken!.whenCancel.then((_) => isCancelled = true);
-
-    for (var attempt = 1; attempt <= maxRetries; attempt++) {
-      HttpClient? client;
-      try {
-        // 创建 HttpClient
-        client = HttpClient();
-        client.connectionTimeout = const Duration(seconds: 30);
-
-        // 检查并配置代理环境变量
-        final httpProxy = Platform.environment['HTTP_PROXY'] ??
-            Platform.environment['http_proxy'] ??
-            Platform.environment['HTTPS_PROXY'] ??
-            Platform.environment['https_proxy'];
-        if (httpProxy != null && httpProxy.isNotEmpty) {
-          print('[ModelManager] 检测到代理: $httpProxy');
-          client.findProxy = (uri) => 'PROXY $httpProxy';
-          client.badCertificateCallback = (cert, host, port) => true;
-        }
-
-        // 检查已下载的大小
-        int downloadedBytes = 0;
-        if (tempFile.existsSync()) {
-          downloadedBytes = tempFile.lengthSync();
-          print(
-              '[ModelManager] 发现临时文件: ${(downloadedBytes / 1024 / 1024).toStringAsFixed(1)}MB');
-        } else {
-          print('[ModelManager] 临时文件不存在: ${tempFile.path}');
-        }
-
-        // 获取文件总大小 (使用独立的 HttpClient)
-        final uri = Uri.parse(downloadUrl);
-        int totalBytes = 0;
-        try {
-          final headClient = HttpClient();
-          headClient.connectionTimeout = const Duration(seconds: 10);
-          final headRequest = await headClient.headUrl(uri);
-          final headResponse = await headRequest.close();
-          totalBytes = headResponse.contentLength;
-          // 完全消费响应体并关闭
-          await headResponse.drain<void>();
-          headClient.close(force: true);
-          print(
-              '[ModelManager] 文件总大小: ${(totalBytes / 1024 / 1024).toStringAsFixed(1)}MB');
-        } catch (e) {
-          print('[ModelManager] HEAD 请求失败: $e');
-        }
-
-        // 如果已经下载完成
-        if (totalBytes > 0 && downloadedBytes >= totalBytes) {
-          print('[ModelManager] 文件已完整下载');
-          onProgress?.call(1.0, '下载完成');
-          client.close();
-          return _tempFilePath;
-        }
-
-        // 发起 GET 请求
-        onProgress?.call(0.0, '下载中 (尝试 $attempt/$maxRetries)...',
-            downloaded: downloadedBytes, total: totalBytes);
-        print('[ModelManager] 开始下载: $downloadUrl');
-
-        final request = await client.getUrl(uri);
-        print('[ModelManager] GET 请求已创建');
-
-        // 断点续传
-        if (downloadedBytes > 0) {
-          request.headers.set('Range', 'bytes=$downloadedBytes-');
-          print(
-              '[ModelManager] 断点续传: 从 ${(downloadedBytes / 1024 / 1024).toStringAsFixed(1)}MB 处继续');
-        }
-
-        print('[ModelManager] 等待服务器响应...');
-        final response = await request.close();
-        print('[ModelManager] 服务器已响应');
-        final statusCode = response.statusCode;
-        final isResuming = statusCode == 206;
-        print(
-            '[ModelManager] 服务器响应: $statusCode (${isResuming ? "断点续传" : "完整下载"})');
-
-        if (downloadedBytes > 0 && !isResuming) {
-          print('[ModelManager] 服务器不支持断点续传，重新下载');
-          if (tempFile.existsSync()) {
-            tempFile.deleteSync();
-          }
-          downloadedBytes = 0;
-        }
-
-        // 计算总大小
-        final contentLength = response.contentLength;
-        // 长度未知 (chunked) 时 contentLength 为 -1，此时跳过长度校验，交由 SHA256 兜底
-        final expectedTotal = isResuming
-            ? (contentLength > 0
-                ? downloadedBytes + contentLength
-                : (totalBytes > 0 ? totalBytes : -1))
-            : (totalBytes > 0 ? totalBytes : contentLength);
-
-        // 打开文件
-        print('[ModelManager] 打开文件: ${isResuming ? "追加模式" : "写入模式"}');
-        final raf = tempFile.openSync(
-            mode: isResuming ? FileMode.append : FileMode.write);
-        int received = isResuming ? downloadedBytes : 0;
-
-        try {
-          await for (final chunk in response) {
-            if (isCancelled) {
-              throw Exception('用户取消下载');
-            }
-            raf.writeFromSync(chunk);
-            received += chunk.length;
-
-            if (expectedTotal > 0) {
-              final progress = received / expectedTotal;
-              onProgress?.call(
-                progress,
-                '下载中: ${(progress * 100).toStringAsFixed(1)}%',
-                downloaded: received,
-                total: expectedTotal,
-              );
-            }
-          }
-        } finally {
-          raf.closeSync();
-          print(
-              '[ModelManager] 文件已关闭，已写入: ${(received / 1024 / 1024).toStringAsFixed(1)}MB');
-        }
-
-        print(
-            '[ModelManager] 下载完成，文件大小: ${(received / 1024 / 1024).toStringAsFixed(1)}MB');
-        onProgress?.call(1.0, '下载完成',
-            downloaded: received, total: expectedTotal);
-        client.close();
-        return _tempFilePath;
-      } catch (e) {
-        client?.close();
-        lastException = e is Exception ? e : Exception(e.toString());
-        print('[ModelManager] 下载失败 (${e.runtimeType}): $e');
-
-        if (isCancelled) {
-          print('[ModelManager] 下载被取消，保留临时文件');
-          throw DioException(
-            requestOptions: RequestOptions(path: downloadUrl),
-            type: DioExceptionType.cancel,
-          );
-        }
-
-        if (tempFile.existsSync()) {
-          print(
-              '[ModelManager] 临时文件保留: ${(tempFile.lengthSync() / 1024 / 1024).toStringAsFixed(1)}MB');
-        }
-        if (attempt < maxRetries) {
-          onProgress?.call(0.0, '下载失败，3秒后重试...', downloaded: 0, total: 0);
-          await Future.delayed(const Duration(seconds: 3));
-        }
-      }
-    }
-
-    throw lastException;
-  }
+  }) =>
+      _downloadFile(
+        url: downloadUrl,
+        tempPath: _tempFilePath,
+        onProgress: onProgress,
+        maxRetries: maxRetries,
+      );
 
   /// 流式计算文件 SHA256 (内存友好)
   Future<String> _computeSha256(String filePath) async {
@@ -518,9 +378,9 @@ models/$_modelName/
   /// 校验文件 SHA256
   Future<bool> verifyChecksum(String filePath,
       {ProgressCallback? onProgress}) async {
-    onProgress?.call(0.0, '校验文件完整性...', downloaded: 0, total: 0);
+    onProgress?.call(0.0, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
     final actual = await _computeSha256(filePath);
-    onProgress?.call(1.0, '校验完成', downloaded: 0, total: 0);
+    onProgress?.call(1.0, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
 
     if (actual != _expectedSha256) {
       print('SHA256 不匹配: 期望 $_expectedSha256, 实际 $actual');
@@ -532,7 +392,7 @@ models/$_modelName/
   /// 解压模型文件 (使用 Isolate 避免阻塞)
   Future<void> extractModel(String archivePath,
       {ProgressCallback? onProgress}) async {
-    onProgress?.call(0.0, '解压中 (后台处理)...', downloaded: 0, total: 0);
+    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
 
     // 提取值为局部变量，避免捕获 this（包含不可发送的 CancelToken）
     final targetPath = modelPath;
@@ -544,7 +404,7 @@ models/$_modelName/
           archiveTopDir,
         ));
 
-    onProgress?.call(1.0, '解压完成', downloaded: 0, total: 0);
+    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted), downloaded: 0, total: 0);
   }
 
   /// 在 Isolate 中执行解压 (耗时操作)
@@ -592,7 +452,7 @@ models/$_modelName/
     // 1. 检查现有模型
     final status = checkModelStatus();
     if (status == ModelStatus.ready) {
-      onProgress?.call(1.0, '模型已就绪', downloaded: 0, total: 0);
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     }
 
@@ -601,7 +461,7 @@ models/$_modelName/
 
     try {
       // 2. 下载 (0% - 60%)
-      onProgress?.call(0.0, '开始下载...', downloaded: 0, total: 0);
+      onProgress?.call(0.0, const ModelProgress(ModelStep.starting), downloaded: 0, total: 0);
       await downloadModel(
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(p * 0.6, s, downloaded: downloaded, total: total),
@@ -611,7 +471,7 @@ models/$_modelName/
 
       // 3. 校验 (60% - 70%)
       print('[ModelManager] 开始校验...');
-      onProgress?.call(0.6, '校验中...', downloaded: 0, total: 0);
+      onProgress?.call(0.6, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
       final valid = await verifyChecksum(
         _tempFilePath,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
@@ -626,7 +486,7 @@ models/$_modelName/
 
       // 4. 解压 (70% - 100%)
       print('[ModelManager] 开始解压...');
-      onProgress?.call(0.7, '解压中...', downloaded: 0, total: 0);
+      onProgress?.call(0.7, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
       await extractModel(
         _tempFilePath,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
@@ -638,7 +498,7 @@ models/$_modelName/
         tempFile.deleteSync();
       }
 
-      onProgress?.call(1.0, '模型准备完成', downloaded: 0, total: 0);
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     } on DioException catch (e) {
       // 网络错误和取消：保留临时文件以便断点续传
@@ -652,10 +512,7 @@ models/$_modelName/
       if (downloadCompleted) {
         _cleanupTempFile(tempFile);
       }
-      if (e.message.contains('No space')) {
-        return ModelError.diskSpaceError;
-      }
-      return ModelError.permissionDenied;
+      return _fileError(e);
     } catch (e) {
       // 其他错误：只在下载完成后（校验/解压阶段）删除临时文件
       print('[ModelManager] 捕获异常 (${e.runtimeType}): $e');
@@ -853,6 +710,7 @@ models/vad/
     EngineType engineType, {
     ProgressCallback? onProgress,
     int maxRetries = 3,
+    CancelToken? cancelToken,
   }) async {
     final config = ModelConfigs.forEngine(engineType);
     final url = getDownloadUrlForEngine(engineType);
@@ -863,6 +721,7 @@ models/vad/
       tempPath: tempPath,
       onProgress: onProgress,
       maxRetries: maxRetries,
+      cancelToken: cancelToken,
     );
   }
 
@@ -870,6 +729,7 @@ models/vad/
   Future<String> downloadVadModel({
     ProgressCallback? onProgress,
     int maxRetries = 3,
+    CancelToken? cancelToken,
   }) async {
     final url = vadDownloadUrl;
     final targetPath = vadModelFilePath;
@@ -885,6 +745,7 @@ models/vad/
       tempPath: '$targetPath.part',
       onProgress: onProgress,
       maxRetries: maxRetries,
+      cancelToken: cancelToken,
     );
     if (!await _verifyChecksumForFile(
         downloaded, ModelConfigs.sileroVad.sha256!)) {
@@ -901,7 +762,7 @@ models/vad/
     required String tempPath,
     ProgressCallback? onProgress,
     int maxRetries = 3,
-    bool cancellable = true,
+    CancelToken? cancelToken,
   }) async {
     // 确保目录存在
     final baseDir = Directory('$_xdgDataHome/nextalk');
@@ -912,14 +773,16 @@ models/vad/
     final tempFile = File(tempPath);
     Object lastException = Exception('下载失败');
 
-    bool isCancelled = false;
-    if (cancellable) {
-      _cancelToken = CancelToken();
-      _cancelToken!.whenCancel.then((_) => isCancelled = true);
-    }
+    // 取消时立即断开，不等下一块数据
+    HttpClient? client;
+    HttpClient? headClient;
+    cancelToken?.whenCancel.then((_) {
+      client?.close(force: true);
+      headClient?.close(force: true);
+    });
 
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
-      HttpClient? client;
+      _throwIfCancelled(cancelToken);
       try {
         client = HttpClient();
         client.connectionTimeout = const Duration(seconds: 30);
@@ -946,36 +809,51 @@ models/vad/
         final uri = Uri.parse(url);
         int totalBytes = 0;
         try {
-          final headClient = HttpClient();
+          headClient = HttpClient();
           headClient.connectionTimeout = const Duration(seconds: 10);
-          final headRequest = await headClient.headUrl(uri);
-          final headResponse = await headRequest.close();
+          final headRequest =
+              await headClient.headUrl(uri).timeout(stallTimeout);
+          final headResponse = await headRequest.close().timeout(stallTimeout);
           totalBytes = headResponse.contentLength;
-          await headResponse.drain<void>();
-          headClient.close(force: true);
-        } catch (_) {}
+          await headResponse.drain<void>().timeout(stallTimeout);
+        } catch (_) {
+        } finally {
+          headClient?.close(force: true);
+        }
+        _throwIfCancelled(cancelToken);
 
         // 如果已经下载完成
         if (totalBytes > 0 && downloadedBytes >= totalBytes) {
-          onProgress?.call(1.0, '下载完成');
+          onProgress?.call(1.0, const ModelProgress(ModelStep.downloaded));
           client.close();
           return tempPath;
         }
 
         // 发起 GET 请求
-        onProgress?.call(0.0, '下载中 (尝试 $attempt/$maxRetries)...',
+        onProgress?.call(0.0, ModelProgress(ModelStep.connecting,
+                attempt: attempt, maxAttempts: maxRetries),
             downloaded: downloadedBytes, total: totalBytes);
 
-        final request = await client.getUrl(uri);
+        final request = await client.getUrl(uri).timeout(stallTimeout);
 
         // 断点续传
         if (downloadedBytes > 0) {
           request.headers.set('Range', 'bytes=$downloadedBytes-');
         }
 
-        final response = await request.close();
+        final response = await request.close().timeout(stallTimeout);
         final statusCode = response.statusCode;
         final isResuming = statusCode == 206;
+        if (statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+            downloadedBytes > 0) {
+          // 上次已经下载完，HEAD 又没有拿到大小；大小对不上就从头下载
+          final size = response.headers.value(HttpHeaders.contentRangeHeader);
+          if (size == 'bytes */$downloadedBytes') {
+            client.close(force: true);
+            return tempPath;
+          }
+          tempFile.deleteSync();
+        }
         if (statusCode != 200 && statusCode != 206) {
           throw HttpException('下载失败：HTTP $statusCode', uri: uri);
         }
@@ -1002,10 +880,8 @@ models/vad/
         int received = isResuming ? downloadedBytes : 0;
 
         try {
-          await for (final chunk in response) {
-            if (isCancelled) {
-              throw Exception('用户取消下载');
-            }
+          await for (final chunk in response.timeout(stallTimeout)) {
+            _throwIfCancelled(cancelToken);
             raf.writeFromSync(chunk);
             received += chunk.length;
 
@@ -1013,7 +889,7 @@ models/vad/
               final progress = received / expectedTotal;
               onProgress?.call(
                 progress,
-                '下载中: ${(progress * 100).toStringAsFixed(1)}%',
+                ModelProgress(ModelStep.downloading, fraction: progress),
                 downloaded: received,
                 total: expectedTotal,
               );
@@ -1026,30 +902,41 @@ models/vad/
         if (expectedTotal > 0 && received != expectedTotal) {
           throw HttpException('下载文件长度不完整', uri: uri);
         }
-        onProgress?.call(1.0, '下载完成',
+        onProgress?.call(1.0, const ModelProgress(ModelStep.downloaded),
             downloaded: received, total: expectedTotal);
         client.close();
         return tempPath;
       } catch (e) {
-        client?.close();
+        client?.close(force: true);
         lastException = e is Exception ? e : Exception(e.toString());
+        _throwIfCancelled(cancelToken);
 
-        if (isCancelled) {
-          throw DioException(
-            requestOptions: RequestOptions(path: url),
-            type: DioExceptionType.cancel,
-          );
-        }
+        // 磁盘满、没有权限时，重试也写不进去
+        if (e is FileSystemException) rethrow;
 
         if (attempt < maxRetries) {
-          onProgress?.call(0.0, '下载失败，3秒后重试...', downloaded: 0, total: 0);
-          await Future.delayed(const Duration(seconds: 3));
+          onProgress?.call(0.0, const ModelProgress(ModelStep.retrying), downloaded: 0, total: 0);
+          await Future.any([
+            Future<void>.delayed(const Duration(seconds: 3)),
+            if (cancelToken != null) cancelToken.whenCancel,
+          ]);
         }
       }
     }
 
     throw lastException;
   }
+
+  static void _throwIfCancelled(CancelToken? token) {
+    final error = token?.cancelError;
+    if (error != null) throw error;
+  }
+
+  /// 文件系统错误的类型；磁盘满 (ENOSPC) 或超出配额 (EDQUOT) 与没有权限分开
+  static ModelError _fileError(FileSystemException e) =>
+      const [28, 122].contains(e.osError?.errorCode)
+          ? ModelError.diskSpaceError
+          : ModelError.permissionDenied;
 
   /// 解压指定引擎的模型
   Future<void> extractModelForEngine(
@@ -1060,7 +947,7 @@ models/vad/
     final config = ModelConfigs.forEngine(engineType);
     final targetPath = getModelPathForEngine(engineType);
 
-    onProgress?.call(0.0, '解压中 (后台处理)...', downloaded: 0, total: 0);
+    onProgress?.call(0.0, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
 
     if (engineType == EngineType.qwen3Asr) {
       await _extractQwen3Asr(archivePath, targetPath);
@@ -1072,7 +959,7 @@ models/vad/
           ));
     }
 
-    onProgress?.call(1.0, '解压完成', downloaded: 0, total: 0);
+    onProgress?.call(1.0, const ModelProgress(ModelStep.extracted), downloaded: 0, total: 0);
   }
 
   /// 大模型以 tar 子进程解压到临时目录，只提取识别必需的六个文件。
@@ -1107,13 +994,14 @@ models/vad/
   Future<ModelError> ensureModelReadyForEngine(
     EngineType engineType, {
     ProgressCallback? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final config = ModelConfigs.forEngine(engineType);
 
     // 1. 检查现有模型
     final status = checkModelStatusForEngine(engineType);
     if (status == ModelStatus.ready) {
-      onProgress?.call(1.0, '${config.displayName} 模型已就绪',
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
     }
@@ -1124,19 +1012,20 @@ models/vad/
 
     try {
       // 2. 下载 (0% - 60%)
-      onProgress?.call(0.0, '开始下载 ${config.displayName}...',
+      onProgress?.call(0.0, const ModelProgress(ModelStep.starting),
           downloaded: 0, total: 0);
       await downloadModelForEngine(
         engineType,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(p * 0.6, s, downloaded: downloaded, total: total),
         maxRetries: 3,
+        cancelToken: cancelToken,
       );
       downloadCompleted = true;
 
       // 3. 校验 (60% - 70%)
       if (config.sha256 != null) {
-        onProgress?.call(0.6, '校验中...', downloaded: 0, total: 0);
+        onProgress?.call(0.6, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
         final valid = await _verifyChecksumForFile(tempPath, config.sha256!);
         if (!valid) {
           tempFile.deleteSync();
@@ -1145,7 +1034,7 @@ models/vad/
       }
 
       // 4. 解压 (70% - 100%)
-      onProgress?.call(0.7, '解压中...', downloaded: 0, total: 0);
+      onProgress?.call(0.7, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
       await extractModelForEngine(
         engineType,
         tempPath,
@@ -1161,7 +1050,7 @@ models/vad/
       if (!isModelReadyForEngine(engineType)) {
         return ModelError.extractionFailed;
       }
-      onProgress?.call(1.0, '${config.displayName} 模型准备完成',
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
     } on DioException catch (e) {
@@ -1173,10 +1062,7 @@ models/vad/
       if (downloadCompleted) {
         _cleanupTempFile(tempFile);
       }
-      if (e.message.contains('No space')) {
-        return ModelError.diskSpaceError;
-      }
-      return ModelError.permissionDenied;
+      return _fileError(e);
     } catch (e) {
       if (downloadCompleted) {
         _cleanupTempFile(tempFile);
@@ -1190,23 +1076,25 @@ models/vad/
   /// 确保 VAD 模型就绪 (单文件下载)
   Future<ModelError> ensureVadModelReady({
     ProgressCallback? onProgress,
+    CancelToken? cancelToken,
   }) async {
     // 1. 检查现有模型
     final status = checkVadModelStatus();
     if (status == ModelStatus.ready) {
-      onProgress?.call(1.0, 'VAD 模型已就绪', downloaded: 0, total: 0);
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     }
 
     try {
       // 2. 下载 (0% - 100%)
-      onProgress?.call(0.0, '开始下载 VAD 模型...', downloaded: 0, total: 0);
+      onProgress?.call(0.0, const ModelProgress(ModelStep.startingVad), downloaded: 0, total: 0);
       await downloadVadModel(
         onProgress: onProgress,
         maxRetries: 3,
+        cancelToken: cancelToken,
       );
 
-      onProgress?.call(1.0, 'VAD 模型准备完成', downloaded: 0, total: 0);
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     } on FormatException {
       return ModelError.checksumMismatch;
@@ -1216,10 +1104,7 @@ models/vad/
       }
       return ModelError.networkError;
     } on FileSystemException catch (e) {
-      if (e.message.contains('No space')) {
-        return ModelError.diskSpaceError;
-      }
-      return ModelError.permissionDenied;
+      return _fileError(e);
     } catch (_) {
       return ModelError.networkError;
     }
@@ -1283,12 +1168,12 @@ models/vad/
   }) async {
     final targetPath = polishModelFilePath(m);
     if (File(targetPath).existsSync()) {
-      onProgress.call(1.0, '润色模型已就绪', downloaded: 0, total: 0);
+      onProgress.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     }
     try {
       Directory(polishModelDir).createSync(recursive: true);
-      onProgress.call(0.0, '开始下载润色模型...', downloaded: 0, total: 0);
+      onProgress.call(0.0, const ModelProgress(ModelStep.starting), downloaded: 0, total: 0);
       final downloaded = await _downloadFile(
         url: urlOverride ?? m.url,
         tempPath: '$targetPath.part',
@@ -1300,16 +1185,14 @@ models/vad/
         return ModelError.checksumMismatch;
       }
       await File(downloaded).rename(targetPath);
-      onProgress.call(1.0, '润色模型准备完成', downloaded: 0, total: 0);
+      onProgress.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     } on DioException catch (e) {
       return e.type == DioExceptionType.cancel
           ? ModelError.downloadCancelled
           : ModelError.networkError;
     } on FileSystemException catch (e) {
-      return e.message.contains('No space')
-          ? ModelError.diskSpaceError
-          : ModelError.permissionDenied;
+      return _fileError(e);
     } catch (_) {
       return ModelError.networkError;
     }
@@ -1336,43 +1219,60 @@ models/vad/
       @visibleForTesting String? sha256Override}) async {
     final config = ModelConfigs.punctuation;
     if (isPunctuationModelReady) {
-      onProgress?.call(1.0, '${config.displayName} 模型已就绪',
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
     }
     final tempPath = '$_xdgDataHome/nextalk/temp_${config.dirName}.tar.bz2';
     final tempFile = File(tempPath);
+    var downloadCompleted = false;
     try {
       await _downloadFile(
         url: urlOverride ?? config.defaultUrl,
         tempPath: tempPath,
-        // 在后台进行，离开或取消别的模型的下载页不能影响它
-        cancellable: false,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(p * 0.8, s, downloaded: downloaded, total: total),
       );
+      downloadCompleted = true;
       if (!await _verifyChecksumForFile(
           tempPath, sha256Override ?? config.sha256!)) {
         tempFile.deleteSync();
         return ModelError.checksumMismatch;
       }
-      onProgress?.call(0.8, '解压中...', downloaded: 0, total: 0);
+      onProgress?.call(0.8, const ModelProgress(ModelStep.extracting), downloaded: 0, total: 0);
       final targetPath = punctuationModelPath;
       await Isolate.run(
           () => _extractInIsolate(tempPath, targetPath, config.archiveTopDir));
       if (tempFile.existsSync()) tempFile.deleteSync();
       if (!isPunctuationModelReady) return ModelError.extractionFailed;
-      onProgress?.call(1.0, '${config.displayName} 模型准备完成',
+      onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
     } on FileSystemException catch (e) {
       _cleanupTempFile(tempFile);
-      return e.message.contains('No space')
-          ? ModelError.diskSpaceError
-          : ModelError.permissionDenied;
+      return _fileError(e);
     } catch (_) {
-      return ModelError.networkError;
+      // 下载不完整时保留，下次接着下载
+      if (!downloadCompleted) return ModelError.networkError;
+      _cleanupTempFile(tempFile);
+      return ModelError.extractionFailed;
     }
+  }
+
+  /// 官方标点模型文件的 SHA256，用来判断加载失败是不是因为文件损坏
+  @visibleForTesting
+  static String punctuationFileSha256 =
+      '65a3fb9f5ad7bfb96bf69e0dc4481df97f6ee60513c1d94ce981ba6effd524b1';
+
+  /// 标点模型加载失败后调用：文件损坏就删除，以便重新下载；文件完好时不动。返回是否删除了
+  Future<bool> discardDamagedPunctuationModel() async {
+    final file = File(punctuationModelFilePath);
+    if (!file.existsSync() ||
+        await _verifyChecksumForFile(file.path, punctuationFileSha256)) {
+      return false;
+    }
+    await file.delete();
+    return true;
   }
 
   /// 兼容现有 SenseVoice 下载入口。
@@ -1381,14 +1281,16 @@ models/vad/
 
   /// 确保离线引擎的识别模型和 VAD 都已就绪。
   Future<ModelError> ensureOfflineEngineReady(EngineType engineType,
-      {ProgressCallback? onProgress}) async {
+      {ProgressCallback? onProgress, CancelToken? cancelToken}) async {
     final modelError = await ensureModelReadyForEngine(
       engineType,
+      cancelToken: cancelToken,
       onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
           onProgress?.call(p * 0.8, s, downloaded: downloaded, total: total),
     );
     if (modelError != ModelError.none) return modelError;
     return ensureVadModelReady(
+      cancelToken: cancelToken,
       onProgress: (p, s, {int downloaded = 0, int total = 0}) => onProgress
           ?.call(0.8 + p * 0.2, s, downloaded: downloaded, total: total),
     );

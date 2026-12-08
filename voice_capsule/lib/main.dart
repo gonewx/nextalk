@@ -287,22 +287,45 @@ Future<EngineInitResult> createStartupEngine(ModelManager modelManager,
     );
 
 /// Zipformer 模型装好后在后台确保标点模型并创建标点器，不阻塞启动和上屏。
-/// 失败时只是不补标点，下次调用再试
+/// 失败时只是不补标点；[afterRecording] 表示由录音结束触发，只按间隔重试网络错误
 @visibleForTesting
-Future<void> setUpPunctuatorIfZipformer(ModelManager modelManager) async {
+Future<void> setUpPunctuatorIfZipformer(ModelManager modelManager,
+    {bool afterRecording = false}) async {
   if (PunctuationService.current != null ||
       SettingsService.instance.actualEngineType != EngineType.zipformer ||
       !SettingsService.instance.autoPunctuation ||
       !modelManager.isEngineReady(EngineType.zipformer)) {
     return;
   }
-  await PunctuationService.setUp(() async {
-    final error = await modelManager.ensurePunctuationModelReady();
-    if (error != ModelError.none) {
-      DiagnosticLogger.instance.warn('main', '⚠️ 标点模型准备失败: $error');
+  await PunctuationService.setUp(
+    ensureModel: modelManager.ensurePunctuationModelReady,
+    discardDamaged: modelManager.discardDamagedPunctuationModel,
+    modelFile: modelManager.punctuationModelFilePath,
+    afterRecording: afterRecording,
+  );
+}
+
+/// 启动时装配标点器，并在打开开关、录音结束和模型装好时补做；[loadEngine] 加载当前引擎
+@visibleForTesting
+void wireModelSetup(ModelManager modelManager, Stream<CapsuleStateData> states,
+    Future<void> Function() loadEngine) {
+  unawaited(setUpPunctuatorIfZipformer(modelManager));
+  // 运行时在设置里打开自动补标点：后台装配标点器，下次录音即生效
+  SettingsService.instance.onAutoPunctuationEnabled =
+      () => unawaited(setUpPunctuatorIfZipformer(modelManager));
+  // 上次网络出错，或模型是自己放进目录的：录音结束后再试
+  states.where((data) => data.state == CapsuleState.idle).listen((_) =>
+      unawaited(
+          setUpPunctuatorIfZipformer(modelManager, afterRecording: true)));
+  // 当前引擎的模型刚装好：补做启动时的加载，不用重启或重新选择
+  SettingsService.instance.onModelInstalled = () async {
+    if (!modelManager
+        .isEngineReady(SettingsService.instance.actualEngineType)) {
+      return;
     }
-    return error == ModelError.none;
-  }, modelManager.punctuationModelFilePath);
+    await loadEngine();
+    unawaited(setUpPunctuatorIfZipformer(modelManager));
+  };
 }
 
 /// 用静音数据跑一轮真实推理，触发 onnxruntime 的懒初始化
@@ -647,23 +670,8 @@ Future<void> main(List<String> args) async {
     // 7.1 预初始化 ASR 引擎 (触发 onnxruntime JIT 编译，避免第一次录音延迟)
     _logStage('加载识别模型');
     await _preInitializeEngine(modelManager);
-    unawaited(setUpPunctuatorIfZipformer(modelManager));
-    // 运行时在设置里打开自动补标点：后台装配标点器，下次录音即生效
-    SettingsService.instance.onAutoPunctuationEnabled =
-        () => unawaited(setUpPunctuatorIfZipformer(modelManager));
-    // 上次没有下载成功，或模型是自己放进目录的：每次录音结束后再试
-    _stateController.stream
-        .where((data) => data.state == CapsuleState.idle)
-        .listen((_) => unawaited(setUpPunctuatorIfZipformer(modelManager)));
-    // 当前引擎的模型刚装好：补做启动时的加载，不用重启或重新选择
-    SettingsService.instance.onModelInstalled = () async {
-      if (!modelManager
-          .isEngineReady(SettingsService.instance.actualEngineType)) {
-        return;
-      }
-      await _preInitializeEngine(modelManager);
-      unawaited(setUpPunctuatorIfZipformer(modelManager));
-    };
+    wireModelSetup(modelManager, _stateController.stream,
+        () => _preInitializeEngine(modelManager));
 
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();

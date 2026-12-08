@@ -35,6 +35,7 @@ class InitStateData {
     required this.phase,
     this.progress = 0.0,
     this.statusMessage = '',
+    this.status,
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.errorMessage,
@@ -50,6 +51,9 @@ class InitStateData {
 
   /// 状态消息
   final String statusMessage;
+
+  /// 准备模型的步骤，界面优先按它显示文字
+  final ModelProgress? status;
 
   /// 已下载字节数
   final int downloadedBytes;
@@ -91,6 +95,7 @@ class InitStateData {
         downloadedBytes: downloaded,
         totalBytes: total,
         statusMessage: '下载中: ${(progress * 100).toStringAsFixed(1)}%',
+        status: ModelProgress(ModelStep.downloading, fraction: progress),
       );
 
   /// 解压中
@@ -98,6 +103,7 @@ class InitStateData {
         phase: InitPhase.extracting,
         progress: progress,
         statusMessage: '解压中: ${(progress * 100).toStringAsFixed(1)}%',
+        status: const ModelProgress(ModelStep.extracting),
       );
 
   /// 手动安装引导
@@ -109,6 +115,7 @@ class InitStateData {
   factory InitStateData.verifying() => const InitStateData(
         phase: InitPhase.verifying,
         statusMessage: '验证模型...',
+        status: ModelProgress(ModelStep.verifying),
       );
 
   /// 初始化完成

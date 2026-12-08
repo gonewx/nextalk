@@ -239,13 +239,13 @@ void main() {
           .writeAsBytesSync([0]);
       File('${tempManager.modelPath}/tokens.txt').writeAsStringSync('test');
 
-      String? lastStatus;
+      ModelStep? lastStep;
       await tempManager.ensureModelReady(
         onProgress: (progress, status, {int downloaded = 0, int total = 0}) =>
-            lastStatus = status,
+            lastStep = status.step,
       );
 
-      expect(lastStatus, '模型已就绪');
+      expect(lastStep, ModelStep.ready);
 
       tempDir.deleteSync(recursive: true);
     });
@@ -292,14 +292,14 @@ class _TestableModelManager extends ModelManager {
   @override
   Future<bool> verifyChecksum(String filePath,
       {ProgressCallback? onProgress}) async {
-    onProgress?.call(0.0, '校验文件完整性...');
+    onProgress?.call(0.0, const ModelProgress(ModelStep.verifying));
 
     // 计算实际哈希
     final file = File(filePath);
     final bytes = await file.readAsBytes();
     final actual = sha256.convert(bytes).toString();
 
-    onProgress?.call(1.0, '校验完成');
+    onProgress?.call(1.0, const ModelProgress(ModelStep.verifying));
 
     return actual == _testExpectedSha256;
   }

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/qwen3_asr_constants.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
@@ -24,6 +25,7 @@ class _CorruptedDownloadModels extends _LocalModels {
   @override
   Future<String> downloadModelForEngine(EngineType type, {
     ProgressCallback? onProgress, int maxRetries = 3,
+    CancelToken? cancelToken,
   }) async => archivePath;
 }
 

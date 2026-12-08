@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,6 +13,16 @@ import '../../state/init_state.dart';
 import 'download_progress.dart';
 import 'init_mode_selector.dart';
 import 'manual_install_guide.dart';
+
+/// 模型装好后的说明：正在使用的引擎已经加载，不用再选择
+String modelInstalledMessage(EngineType engine, {required bool zh}) =>
+    engine == SettingsService.instance.actualEngineType
+        ? (zh
+            ? '模型已装好，现在就可以使用。'
+            : 'The model is installed and ready to use.')
+        : (zh
+            ? '模型已装好，在模型列表里选择它即可使用。'
+            : 'The model is installed. Select it from the model list to use it.');
 
 /// 初始化向导容器
 /// Story 3-7: 协调初始化向导各阶段的 UI 显示
@@ -48,6 +59,9 @@ class _InitWizardState extends State<InitWizard> {
   bool _downloading = false;
   bool _manualAfterCancel = false;
 
+  /// 本页开始的下载，离开或取消时只影响它
+  CancelToken? _cancelToken;
+
   /// 获取目标引擎类型
   /// 优先级: widget.targetEngineType > SettingsService.actualEngineType
   /// 注意：使用 actualEngineType 是因为它反映了用户实际使用/期望的引擎
@@ -82,7 +96,7 @@ class _InitWizardState extends State<InitWizard> {
 
   @override
   void dispose() {
-    if (widget.embedded) widget.modelManager.cancelDownload();
+    if (widget.embedded) _cancelToken?.cancel();
     super.dispose();
   }
 
@@ -132,6 +146,7 @@ class _InitWizardState extends State<InitWizard> {
 
   /// 从校验阶段恢复（临时文件已完整）
   Future<void> _resumeFromVerification() async {
+    final cancelToken = _cancelToken = CancelToken();
     try {
       // 使用目标引擎类型
       final engineType = _targetEngine;
@@ -141,16 +156,17 @@ class _InitWizardState extends State<InitWizard> {
         // 离线引擎需要下载模型 + VAD
         error = await widget.modelManager.ensureOfflineEngineReady(
           engineType,
+          cancelToken: cancelToken,
           onProgress: (progress, status, {int downloaded = 0, int total = 0}) {
             if (!mounted) return;
             setState(() {
-              if (progress >= 0.7 || status.contains('解压')) {
+              if (progress >= 0.7 || status.step == ModelStep.extracting) {
                 _state = InitStateData.extracting(progress);
               } else {
                 _state = InitStateData(
                   phase: InitPhase.verifying,
                   progress: progress,
-                  statusMessage: status,
+                  status: status,
                 );
               }
             });
@@ -160,16 +176,17 @@ class _InitWizardState extends State<InitWizard> {
         // Zipformer 只需要下载模型
         error = await widget.modelManager.ensureModelReadyForEngine(
           EngineType.zipformer,
+          cancelToken: cancelToken,
           onProgress: (progress, status, {int downloaded = 0, int total = 0}) {
             if (!mounted) return;
             setState(() {
-              if (progress >= 0.7 || status.contains('解压')) {
+              if (progress >= 0.7 || status.step == ModelStep.extracting) {
                 _state = InitStateData.extracting(progress);
               } else {
                 _state = InitStateData(
                   phase: InitPhase.verifying,
                   progress: progress,
-                  statusMessage: status,
+                  status: status,
                 );
               }
             });
@@ -231,6 +248,7 @@ class _InitWizardState extends State<InitWizard> {
     _downloading = true;
     _manualAfterCancel = false;
     _cancelRequested = false;
+    final cancelToken = _cancelToken = CancelToken();
     widget.onBusyChanged?.call(true);
     setState(() {
       _state = InitStateData.downloading(
@@ -254,12 +272,14 @@ class _InitWizardState extends State<InitWizard> {
         // 离线引擎需要下载模型 + VAD
         error = await widget.modelManager.ensureOfflineEngineReady(
           engineType,
+          cancelToken: cancelToken,
           onProgress: _onDownloadProgress,
         );
       } else {
         // Zipformer 只需要下载模型
         error = await widget.modelManager.ensureModelReadyForEngine(
           EngineType.zipformer,
+          cancelToken: cancelToken,
           onProgress: _onDownloadProgress,
         );
       }
@@ -299,20 +319,20 @@ class _InitWizardState extends State<InitWizard> {
   }
 
   /// 下载进度回调
-  void _onDownloadProgress(double progress, String status,
+  void _onDownloadProgress(double progress, ModelProgress status,
       {int downloaded = 0, int total = 0}) {
     if (!mounted || _cancelRequested) return;
     // 离线引擎的 ASR / VAD 分阶段汇总后，进度数值不能用来推断当前阶段。
-    final phase = status.contains('解压')
-        ? InitPhase.extracting
-        : status.contains('校验')
-            ? InitPhase.verifying
-            : InitPhase.downloading;
+    final phase = switch (status.step) {
+      ModelStep.extracting || ModelStep.extracted => InitPhase.extracting,
+      ModelStep.verifying => InitPhase.verifying,
+      _ => InitPhase.downloading,
+    };
     setState(() {
       _state = InitStateData(
           phase: phase,
           progress: progress.clamp(0.0, 1.0),
-          statusMessage: status,
+          status: status,
           downloadedBytes: downloaded,
           totalBytes: total);
     });
@@ -338,7 +358,7 @@ class _InitWizardState extends State<InitWizard> {
   /// 取消下载
   void _cancelDownload() {
     setState(() => _cancelRequested = true);
-    widget.modelManager.cancelDownload();
+    _cancelToken?.cancel();
     // 取消下载后恢复托盘状态为正常
     TrayService.instance.updateStatus(TrayStatus.normal);
   }
@@ -569,9 +589,8 @@ class _InitWizardState extends State<InitWizard> {
           Text(
             // Story 3-10: 默认快捷键统一为 Alt+Space（Portal 与系统回退共用）
             widget.embedded
-                ? (Localizations.localeOf(context).languageCode == 'zh'
-                    ? '下载完成。返回列表后选择此模型即可使用。'
-                    : 'Download complete. Select this model from the list to use it.')
+                ? modelInstalledMessage(_targetEngine,
+                    zh: Localizations.localeOf(context).languageCode == 'zh')
                 : (l10n?.wizardPressHotkeyHint ?? '按下 Super+Z 开始语音输入'),
             style: const TextStyle(
               color: Colors.white70,

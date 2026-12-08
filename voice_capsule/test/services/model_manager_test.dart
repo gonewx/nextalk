@@ -3,10 +3,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/polish_constants.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/services/model_manager.dart';
+
+class _LocalUrlModels extends ModelManager {
+  _LocalUrlModels(this.url);
+  final String url;
+  @override
+  String getDownloadUrlForEngine(EngineType engineType) => url;
+  @override
+  String get vadDownloadUrl => url;
+}
 
 void main() {
   group('ModelManager Story 3-7 Tests', () {
@@ -477,6 +487,7 @@ void main() {
       server!.listen((req) async {
         req.response.contentLength = bytes.length;
         if (req.method != 'HEAD') {
+          req.response.bufferOutput = false;
           req.response.add(bytes.sublist(0, 10));
           await req.response.flush();
           if (!started.isCompleted) started.complete();
@@ -489,10 +500,137 @@ void main() {
           urlOverride: 'http://127.0.0.1:${server!.port}/punct.tar.bz2',
           sha256Override: sha256.convert(bytes).toString());
       await started.future;
-      manager.cancelDownload();
+      // 同时在下载页下载别的模型，然后取消
+      final page = CancelToken();
+      final polish = manager.ensurePolishModelReady(PolishModel.qwen35_0_8b,
+          urlOverride: 'http://127.0.0.1:${server!.port}/m.gguf',
+          sha256Override: sha256.convert(bytes).toString());
+      final vad = _LocalUrlModels('http://127.0.0.1:${server!.port}/vad')
+          .ensureVadModelReady(cancelToken: page);
+      page.cancel();
+      expect(await vad, ModelError.downloadCancelled);
       gate.complete();
       expect(await download, ModelError.none);
       expect(manager.isPunctuationModelReady, isTrue);
+      expect(await polish, ModelError.none);
+    });
+
+    group('网络', () {
+      /// HEAD 正常；GET 由 [get] 处理
+      Future<String> listen(
+          int length, Future<void> Function(HttpRequest req) get) async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server!.listen((req) async {
+          try {
+            if (req.method != 'HEAD') return await get(req);
+            req.response.contentLength = length;
+            await req.response.close();
+          } catch (_) {/* 客户端已断开 */}
+        });
+        return 'http://127.0.0.1:${server!.port}/';
+      }
+
+      tearDown(() => ModelManager.stallTimeout = const Duration(seconds: 60));
+
+      test('发了一半不再发送：超时后接着下载', () async {
+        ModelManager.stallTimeout = const Duration(milliseconds: 300);
+        final bytes = List.generate(100, (i) => i);
+        final ranges = <String?>[];
+        final url = await listen(100, (req) async {
+          final range = req.headers.value('range');
+          ranges.add(range);
+          if (range == null) {
+            req.response.bufferOutput = false;
+            req.response.contentLength = 100;
+            req.response.add(bytes.sublist(0, 40));
+            await req.response.flush();
+            return; // 不结束
+          }
+          req.response.statusCode = 206;
+          req.response.contentLength = 60;
+          req.response.add(bytes.sublist(40));
+          await req.response.close();
+        });
+        expect(
+            await manager.ensurePolishModelReady(PolishModel.qwen35_0_8b,
+                urlOverride: url,
+                sha256Override: sha256.convert(bytes).toString()),
+            ModelError.none);
+        expect(ranges, [null, 'bytes=40-']);
+      });
+
+      test('一直没有响应：三次后报网络错误', () async {
+        ModelManager.stallTimeout = const Duration(milliseconds: 200);
+        var gets = 0;
+        final url = await listen(100, (_) async => gets++);
+        expect(await manager.ensurePunctuationModelReady(urlOverride: url),
+            ModelError.networkError);
+        expect(gets, 3);
+      });
+
+      test('已经下载完又拿不到大小 (416)：直接校验', () async {
+        final bytes = [1, 2, 3, 4];
+        const m = PolishModel.qwen35_0_8b;
+        Directory(manager.polishModelDir).createSync(recursive: true);
+        File('${manager.polishModelFilePath(m)}.part').writeAsBytesSync(bytes);
+        final url = await listen(-1, (req) async {
+          expect(req.headers.value('range'), 'bytes=4-');
+          req.response.statusCode = 416;
+          req.response.headers.set('content-range', 'bytes */4');
+          await req.response.close();
+        });
+        expect(
+            await manager.ensurePolishModelReady(m,
+                urlOverride: url,
+                sha256Override: sha256.convert(bytes).toString()),
+            ModelError.none);
+      });
+
+      test('取消立即生效，不等下一块数据', () async {
+        final token = CancelToken();
+        final started = Completer<void>();
+        final url = await listen(100, (req) async {
+          req.response.bufferOutput = false;
+          req.response.contentLength = 100;
+          req.response.add([1]);
+          await req.response.flush();
+        });
+        final custom = _LocalUrlModels(url);
+        final download = custom.ensureModelReadyForEngine(EngineType.zipformer,
+            cancelToken: token,
+            onProgress: (p, s, {int downloaded = 0, int total = 0}) {
+          if (downloaded > 0 && !started.isCompleted) started.complete();
+        });
+        await started.future;
+        final sw = Stopwatch()..start();
+        token.cancel();
+        expect(await download, ModelError.downloadCancelled);
+        expect(sw.elapsedMilliseconds, lessThan(1000));
+      });
+    });
+
+    test('包解不开算解压失败，不算网络错误', () async {
+      final url = await serve([1, 2, 3]);
+      expect(
+          await manager.ensurePunctuationModelReady(
+              urlOverride: url,
+              sha256Override: sha256.convert([1, 2, 3]).toString()),
+          ModelError.extractionFailed);
+    });
+
+    test('标点模型文件损坏才删除', () async {
+      final file = File(manager.punctuationModelFilePath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('前一半');
+      final official = ModelManager.punctuationFileSha256;
+      addTearDown(() => ModelManager.punctuationFileSha256 = official);
+      ModelManager.punctuationFileSha256 =
+          sha256.convert(file.readAsBytesSync()).toString();
+      expect(await manager.discardDamagedPunctuationModel(), isFalse);
+      expect(manager.isPunctuationModelReady, isTrue);
+      ModelManager.punctuationFileSha256 = official;
+      expect(await manager.discardDamagedPunctuationModel(), isTrue);
+      expect(manager.isPunctuationModelReady, isFalse);
     });
 
     test('校验通过后落盘并幂等', () async {

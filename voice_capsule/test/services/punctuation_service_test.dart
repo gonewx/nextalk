@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
+import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/punctuation_service.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 
@@ -23,20 +24,107 @@ class ThrowingPunctuator implements Punctuator {
 }
 
 void main() {
+  tearDown(PunctuationService.resetForTest);
+
   test('并发 setUp 只准备一次模型', () async {
     var calls = 0;
-    final gate = Completer<bool>();
-    Future<bool> ensure() {
-      calls++;
-      return gate.future;
-    }
+    final gate = Completer<ModelError>();
+    Future<void> setUp() => PunctuationService.setUp(
+        ensureModel: () {
+          calls++;
+          return gate.future;
+        },
+        discardDamaged: () async => false,
+        modelFile: '/nonexistent/model.onnx');
 
-    final a = PunctuationService.setUp(ensure, '/nonexistent/model.onnx');
-    final b = PunctuationService.setUp(ensure, '/nonexistent/model.onnx');
-    gate.complete(false);
+    final a = setUp();
+    final b = setUp();
+    gate.complete(ModelError.networkError);
     await Future.wait([a, b]);
     expect(calls, 1);
     expect(PunctuationService.current, isNull);
+  });
+
+  group('准备失败之后', () {
+    late Duration now;
+    late int requests, created;
+    late ModelError error;
+    late List<bool> damaged;
+
+    setUp(() {
+      now = Duration.zero;
+      requests = created = 0;
+      error = ModelError.none;
+      damaged = [];
+      PunctuationService.clock = () => now;
+      PunctuationService.create = (_) {
+        created++;
+        return null;
+      };
+    });
+
+    Future<void> run({bool afterRecording = true}) => PunctuationService.setUp(
+        ensureModel: () async {
+          requests++;
+          return error;
+        },
+        discardDamaged: () async => damaged.removeAt(0),
+        modelFile: 'model.onnx',
+        afterRecording: afterRecording);
+
+    test('网络错误：录音后按 1、2、4 … 60 分钟的间隔再试，其他时机马上再试', () async {
+      error = ModelError.networkError;
+      await run(afterRecording: false);
+      var expected = 1;
+      for (final minutes in [1, 2, 4, 8, 16, 32, 60, 60]) {
+        now += Duration(minutes: minutes) - const Duration(seconds: 1);
+        await run();
+        expect(requests, expected, reason: '$minutes 分钟之前不试');
+        now += const Duration(seconds: 1);
+        await run();
+        expect(requests, ++expected);
+      }
+      await run(afterRecording: false);
+      expect(requests, expected + 1);
+    });
+
+    test('其他错误：录音后不再试，启动、切换引擎和打开开关时再试', () async {
+      for (error in ModelError.values.where(
+          (e) => e != ModelError.none && e != ModelError.networkError)) {
+        requests = 0;
+        await run(afterRecording: false);
+        now += const Duration(days: 1);
+        await run();
+        expect(requests, 1, reason: '$error');
+        await run(afterRecording: false);
+        expect(requests, 2);
+      }
+    });
+
+    test('文件损坏：删除后重新下载一次', () async {
+      damaged = [true];
+      PunctuationService.create =
+          (_) => ++created == 1 ? null : FakePunctuator();
+      await run();
+      expect(requests, 2);
+      expect(PunctuationService.current, isNotNull);
+    });
+
+    test('一直加载不了：最多重新下载一次，文件完好就不下载，录音后不再试', () async {
+      damaged = [true];
+      await run();
+      expect((requests, created), (2, 2));
+      await run();
+      expect(requests, 2);
+
+      PunctuationService.resetForTest();
+      PunctuationService.create = (_) => null;
+      requests = 0;
+      damaged = [false];
+      await run();
+      await run();
+      expect(requests, 1);
+    });
   });
 
   group('PreviewPunctuationThrottle', () {

@@ -10,6 +10,7 @@ import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/main.dart';
 import 'package:voice_capsule/services/asr/engine_initializer.dart';
 import 'package:voice_capsule/services/model_manager.dart';
+import 'package:voice_capsule/services/punctuation_service.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/window_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
@@ -352,8 +353,9 @@ void main() {
       await load(null);
       settings.setActualEngineType(EngineType.zipformer);
     });
+    tearDown(PunctuationService.resetForTest);
 
-    test('Zipformer 装好之后才下载，失败后下次再试', () async {
+    test('Zipformer 装好之后才下载', () async {
       final models = _Models({});
       await setUpPunctuatorIfZipformer(models);
       expect(models.punctuationRequests, 0, reason: '还没有选定模型，不先下载');
@@ -369,6 +371,94 @@ void main() {
       final models = _Models({EngineType.zipformer, EngineType.qwen3Asr});
       await setUpPunctuatorIfZipformer(models);
       expect(models.punctuationRequests, 0);
+    });
+
+    group('main.dart 的接线', () {
+      late StreamController<CapsuleStateData> states;
+      late _Models models;
+      late int loads;
+
+      setUp(() {
+        states = StreamController.broadcast(sync: true);
+        models = _Models({EngineType.zipformer});
+        loads = 0;
+      });
+      tearDown(() async {
+        settings.onAutoPunctuationEnabled = null;
+        settings.onModelInstalled = null;
+        await states.close();
+      });
+
+      Future<void> wire() {
+        wireModelSetup(models, states.stream, () async => loads++);
+        return pumpEventQueue();
+      }
+
+      Future<void> record() {
+        states.add(CapsuleStateData.listening());
+        states.add(CapsuleStateData.idle());
+        return pumpEventQueue();
+      }
+
+      test('模型是自己放进目录的：录音结束后下载；录音中不下载', () async {
+        models.installed = {};
+        await wire();
+        models.installed = {EngineType.zipformer};
+        states.add(CapsuleStateData.listening());
+        await pumpEventQueue();
+        expect(models.punctuationRequests, 0);
+        states.add(CapsuleStateData.idle());
+        await pumpEventQueue();
+        expect(models.punctuationRequests, 1);
+      });
+
+      test('非网络错误之后，录音不再发请求；打开开关时再试', () async {
+        models.punctuationError = ModelError.extractionFailed;
+        await wire();
+        expect(models.punctuationRequests, 1);
+        PunctuationService.clock = () => const Duration(days: 1);
+        await record();
+        await record();
+        expect(models.punctuationRequests, 1);
+        settings.onAutoPunctuationEnabled!();
+        await pumpEventQueue();
+        expect(models.punctuationRequests, 2);
+      });
+
+      test('网络错误之后，到了时间录音才再试', () async {
+        var now = Duration.zero;
+        PunctuationService.clock = () => now;
+        await wire();
+        await record();
+        expect(models.punctuationRequests, 1);
+        now = const Duration(minutes: 1);
+        await record();
+        expect(models.punctuationRequests, 2);
+      });
+
+      test('关闭自动补标点时，什么时机都不下载', () async {
+        await load('model:\n  engine: zipformer\ntext:\n  auto_punctuation: false\n');
+        settings.setActualEngineType(EngineType.zipformer);
+        await wire();
+        await record();
+        await settings.onModelInstalled!();
+        await pumpEventQueue();
+        expect(models.punctuationRequests, 0);
+        expect(loads, 1, reason: '引擎照常加载');
+      });
+
+      test('当前引擎的模型装好后加载引擎，再下载标点模型；其他引擎的不加载', () async {
+        models.installed = {};
+        await wire();
+        models.installed = {EngineType.qwen3Asr};
+        await settings.onModelInstalled!();
+        expect(loads, 0);
+        models.installed = {EngineType.zipformer};
+        await settings.onModelInstalled!();
+        await pumpEventQueue();
+        expect(loads, 1);
+        expect(models.punctuationRequests, 1);
+      });
     });
   });
 }
