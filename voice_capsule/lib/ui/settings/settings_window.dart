@@ -9,6 +9,7 @@ import '../../services/settings_service.dart';
 import '../../services/language_service.dart';
 import '../../services/hotkey_service.dart';
 import '../../services/tray_service.dart';
+import '../../services/window_service.dart';
 import '../deepseek_settings_view.dart';
 import '../init_wizard/init_wizard.dart';
 import 'model_selection_view.dart';
@@ -425,6 +426,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
                 onChanged: (value) async {
                   if (value == null) return;
                   await LanguageService.instance.switchLanguage(value);
+                  await WindowService.instance.updateTitle();
                   await TrayService.instance.rebuildMenu();
                   if (mounted) setState(() {});
                 })),

@@ -29,6 +29,19 @@ void main() {
   });
 
   group('ErrorActionWidget Tests', () {
+    testWidgets('很长的保护文本只排版开头，不截断表情和组合字符', (tester) async {
+      const family = '👨‍👩‍👧‍👦', accent = 'e\u0301';
+      for (final unit in ['字', family, accent]) {
+        await tester.pumpWidget(buildTestWidget(ErrorActionWidget(
+            errorType: CapsuleErrorType.socketError,
+            message: '',
+            actions: const [],
+            preservedText: unit * 5000)));
+        final shown = tester.widget<Text>(find.byType(Text)).data!;
+        expect(shown, '"${unit * 200}"');
+      }
+    });
+
     testWidgets('displays error message', (tester) async {
       await tester.pumpWidget(buildTestWidget(
         ErrorActionWidget(

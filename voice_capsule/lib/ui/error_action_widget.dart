@@ -78,7 +78,8 @@ class ErrorActionWidget extends StatelessWidget {
         if (preservedText != null && preservedText!.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(
-            '"$preservedText"',
+            // 一行放不下这么多字，后面的不用参与排版；按钮用的仍是全文
+            '"${preservedText!.characters.take(200)}"',
             style: TextStyle(
               color: CapsuleColors.textWhite.withOpacity(0.7),
               fontSize: 12,

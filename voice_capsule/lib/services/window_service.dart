@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../constants/window_constants.dart';
 import 'flutter_window_backend.dart';
+import 'language_service.dart';
 
 /// 窗口管理服务
 /// SCP-002: 简化版 - 只使用 Flutter 原生窗口
@@ -137,10 +138,18 @@ class WindowService with WindowListener {
     await windowManager.setPreventClose(enabled);
     await windowManager.setAlwaysOnTop(!enabled);
     await windowManager.setSkipTaskbar(!enabled);
-    await windowManager.setTitle(enabled ? 'Nextalk — 设置' : 'Nextalk');
+    await updateTitle();
     await const MethodChannel('nextalk/window')
         .invokeMethod<void>('setConfigurationMode', enabled);
     if (enabled) await _backend!.prepareConfigurationSize();
+  }
+
+  /// 设置窗口的标题用界面语言；在设置里换了语言后也要调用
+  Future<void> updateTitle() async {
+    if (!_isInitialized) return;
+    await windowManager.setTitle(_isInInitWizardMode
+        ? LanguageService.instance.tr('settings_window_title')
+        : 'Nextalk');
   }
 
   Future<void> presentConfigurationAttention() async {

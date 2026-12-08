@@ -276,6 +276,7 @@ void main() {
   late _Polisher polisher;
   late Rect bounds;
   late bool mapped;
+  late String title;
   late Completer<void>? mapGate;
   late Completer<void>? hideGate;
   late List<String> clipboard;
@@ -300,6 +301,7 @@ void main() {
       WindowConstants.positionYKey: at.dy,
     });
     bounds = Offset.zero & dotSize;
+    title = '';
     mapped = false;
     mapGate = null;
     hideGate = null;
@@ -328,6 +330,8 @@ void main() {
         focusing.add(call.method);
       }
       switch (call.method) {
+        case 'setTitle':
+          title = (call.arguments as Map)['title'] as String;
         case 'getBounds':
           return {
             'x': bounds.left,
@@ -4081,6 +4085,35 @@ void main() {
       await run(tester, 1000);
       expect(pipeline.starts, 0, reason: '关闭之前的按键不补');
     });
+  });
+
+  sessionTest('设置窗口的标题跟随界面语言，在设置里换语言也马上更新', (tester) async {
+    final lang = LanguageService.instance;
+    addTearDown(() => lang.switchLanguage('zh'));
+    for (final (code, expected) in [
+      ('zh', 'Nextalk — 设置'),
+      ('en', 'Nextalk — Settings')
+    ]) {
+      await lang.switchLanguage(code);
+      tray.onShowSettings!();
+      await run(tester, 1000);
+      expect(title, expected);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      expect(title, 'Nextalk');
+    }
+    tray.onShowSettings!();
+    await run(tester, 1000);
+    tester
+        .widgetList<DropdownButton<String>>(
+            find.byType(DropdownButton<String>, skipOffstage: false))
+        .firstWhere((b) => b.value == 'en')
+        .onChanged!('zh');
+    await run(tester, 100);
+    expect(title, 'Nextalk — 设置');
+    service.onConfigurationClose!();
+    await run(tester, 1000);
+    expect(title, 'Nextalk');
   });
 
   group('错误卡片的重新下载', () {
