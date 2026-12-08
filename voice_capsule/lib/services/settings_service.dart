@@ -6,6 +6,7 @@ import 'package:yaml/yaml.dart';
 
 import '../constants/polish_constants.dart';
 import '../constants/settings_constants.dart';
+import 'asr/engine_initializer.dart';
 import 'text_post_processor.dart';
 import 'deepseek_settings_store.dart';
 import 'polish_settings_store.dart';
@@ -93,13 +94,21 @@ class SettingsService {
     // 加载 YAML 配置
     await _loadYamlConfig();
     final installed = _unsavedOrder.where(isInstalled);
-    if (savedEngineType == null && installed.isEmpty && !_isNewInstall) {
-      await _prefs!.setBool(SettingsConstants.keyNewInstall, true);
+    if (savedEngineType == null) {
+      final current = _newInstallEngine;
+      if (current == null && installed.isEmpty) {
+        await _setNewInstallEngine(SettingsConstants.defaultEngineType);
+      } else if (current != null &&
+          installed.isNotEmpty &&
+          !installed.contains(current)) {
+        // 只下载了别的模型：记下这次用的，以后再装别的也不切换
+        await _setNewInstallEngine(
+            EngineInitializer.fallbackOrder.firstWhere(installed.contains));
+      }
     }
 
     // 确保配置目录和文件存在
-    final engine = savedEngineType ??
-        (_isNewInstall ? SettingsConstants.defaultEngineType : installed.first);
+    final engine = savedEngineType ?? _newInstallEngine ?? installed.first;
     if (_ensureConfigFile(engine)) await _loadYamlConfig();
 
     _isInitialized = true;
@@ -112,9 +121,12 @@ class SettingsService {
     EngineType.zipformer,
   ];
 
-  /// 第一次启动时一个模型都没有，之后也没有选过引擎
-  bool get _isNewInstall =>
-      _prefs?.getBool(SettingsConstants.keyNewInstall) ?? false;
+  /// 新安装的人还没有选过引擎时使用的引擎；不是新安装时为 null
+  EngineType? get _newInstallEngine =>
+      _parseEngine(_prefs?.getString(SettingsConstants.keyUnsavedEngine));
+
+  Future<void> _setNewInstallEngine(EngineType type) => _prefs!
+      .setString(SettingsConstants.keyUnsavedEngine, _engineName(type));
 
   /// 配置文件不存在时按模板生成，写入 [engine]；返回是否生成了
   bool _ensureConfigFile(EngineType engine) {
@@ -258,7 +270,8 @@ class SettingsService {
   /// 获取当前引擎类型
   EngineType get engineType =>
       savedEngineType ??
-      (_prefs == null || _isNewInstall
+      _newInstallEngine ??
+      (_prefs == null
           ? SettingsConstants.defaultEngineType
           : _unsavedOrder.first);
 
@@ -273,13 +286,16 @@ class SettingsService {
     final yaml = model is Map ? model['engine'] : null;
     final choice = _prefs!.getString(SettingsConstants.keyEngineType);
     if (choice == null &&
-        _isNewInstall &&
+        _newInstallEngine != null &&
         yaml == _engineName(SettingsConstants.defaultEngineType)) {
       return null;
     }
-    final saved = choice ?? yaml;
-    final parsed = EngineType.values.where((e) =>
-        e.name == saved || (e == EngineType.qwen3Asr && saved == 'qwen3_asr'));
+    return _parseEngine(choice ?? yaml);
+  }
+
+  static EngineType? _parseEngine(Object? name) {
+    final parsed = EngineType.values
+        .where((e) => e.name == name || _engineName(e) == name);
     return parsed.isEmpty ? null : parsed.first;
   }
 

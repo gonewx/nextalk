@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:yaml/yaml.dart';
+import 'polish_settings_store.dart';
 
 /// 在 YAML 节点范围内修改配置，保留其余配置与注释。
 class DeepSeekSettingsStore {
@@ -69,15 +70,14 @@ class DeepSeekSettingsStore {
     final model = root.nodes['model'];
     final engineNode = model is YamlMap ? model.nodes['engine'] : null;
     String updated;
-    if (engineNode != null) {
+    if (engineNode != null && engineNode.value != null) {
       updated = source.replaceRange(engineNode.span.start.offset,
           engineNode.span.end.offset, jsonEncode(engine));
+    } else if (model == null || model.value == null || model is YamlMap) {
+      updated = PolishSettingsStore.setKey(source, 'model', 'engine', engine);
     } else {
       final values = Map<String, dynamic>.from(root);
-      values['model'] = {
-        ...?((model is YamlMap) ? Map<String, dynamic>.from(model) : null),
-        'engine': engine
-      };
+      values['model'] = {'engine': engine};
       updated = jsonEncode(values);
     }
     loadYaml(updated);

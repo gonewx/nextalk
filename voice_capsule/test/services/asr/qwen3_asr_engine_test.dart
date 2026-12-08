@@ -35,11 +35,14 @@ void main() {
   late Qwen3AsrEngine engine;
   setUp(() {
     temp = Directory.systemTemp.createTempSync('nextalk_qwen_test_');
+    // 解压前会清理标点模型留下的目录，不能碰用户的数据目录
+    ModelManager.dataHomeOverride = temp.path;
     models = _LocalModels(temp.path);
     engine = Qwen3AsrEngine();
   });
   tearDown(() {
     engine.dispose();
+    ModelManager.dataHomeOverride = null;
     temp.deleteSync(recursive: true);
   });
   void createModelFiles() {

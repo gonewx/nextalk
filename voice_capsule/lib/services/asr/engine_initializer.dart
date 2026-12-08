@@ -53,6 +53,13 @@ class EngineInitializer {
   final ModelManager _modelManager;
   final Future<void> Function(String message) _notify;
 
+  /// 首选的引擎不可用时依次尝试的引擎
+  static const fallbackOrder = [
+    EngineType.sensevoice,
+    EngineType.zipformer,
+    EngineType.qwen3Asr,
+  ];
+
   /// [notify] 发送桌面通知，测试可以替换
   EngineInitializer(this._modelManager,
       {Future<void> Function(String message)? notify})
@@ -98,11 +105,8 @@ class EngineInitializer {
     debugPrint('[EngineInitializer] ✗ 配置的引擎不可用: $preferredType');
 
     // 2. 按原有优先级尝试其余引擎，避免遗漏已安装的第三个引擎。
-    for (final fallbackType in [
-      EngineType.sensevoice,
-      EngineType.zipformer,
-      EngineType.qwen3Asr,
-    ].where((type) => type != preferredType)) {
+    for (final fallbackType
+        in fallbackOrder.where((type) => type != preferredType)) {
       final fallbackResult = await _tryInitializeEngine(
         fallbackType,
         enableDebugLog: enableDebugLog,

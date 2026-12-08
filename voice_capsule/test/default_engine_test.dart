@@ -210,6 +210,27 @@ void main() {
       expect(await startedEngine({q, z}), q);
     });
 
+    test('没有点选、一直在用 Qwen3-ASR，再装别的模型，不自动切换', () async {
+      for (final other in [EngineType.sensevoice, z]) {
+        await prefs.clear();
+        if (file.existsSync()) file.deleteSync();
+        await load(null);
+        for (final installed in [
+          {q},
+          {q, other},
+          {q, other}
+        ]) {
+          await restart(installed);
+          expect(await startedEngine(installed), q, reason: '$installed');
+        }
+        // 正在用的被删除，改用装着的
+        await restart({other});
+        expect(await startedEngine({other}), other);
+        expect(notices, isEmpty);
+        expect(settings.savedEngineType, isNull);
+      }
+    });
+
     test('用 Zipformer 之后再装别的模型，不自动切换', () async {
       for (final yaml in [null, 'model:\n  type: int8\n']) {
         await prefs.clear();
@@ -240,6 +261,24 @@ void main() {
       notices.clear();
       expect(await startedEngine({q}), q);
       expect(notices, isEmpty);
+    });
+
+    test('文件里没有 engine：点选后加上，注释和其他设置不变', () async {
+      await load('# 我的配置\nmodel:\n  type: int8 # 版本\ntext:\n  a: 1 # 别的\n', {q});
+      expect(await startedEngine({q}), q);
+      expect(await redirected(() => settings.switchEngineType(q)), isTrue);
+      expect(file.readAsStringSync(),
+          '# 我的配置\nmodel:\n  type: int8 # 版本\n  engine: "qwen3_asr"\ntext:\n  a: 1 # 别的\n');
+      expect(settings.savedEngineType, q);
+    });
+
+    test('engine 后面是空的：点选后填上', () async {
+      await load('model:\n  engine:\n  type: int8\ntext:\n  a: 1 # 别的\n', {q});
+      expect(await startedEngine({q}), q);
+      expect(await redirected(() => settings.switchEngineType(q)), isTrue);
+      final yaml = loadYaml(file.readAsStringSync());
+      expect(yaml['model'], {'engine': 'qwen3_asr', 'type': 'int8'});
+      expect(file.readAsStringSync(), contains('a: 1 # 别的'));
     });
 
     test('没有保存过的人切换失败：留在原来用的引擎', () async {

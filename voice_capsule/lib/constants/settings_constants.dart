@@ -41,8 +41,8 @@ class SettingsConstants {
   /// 引擎类型键名 (Story 2-7: zipformer | sensevoice | qwen3_asr | deepseek)
   static const String keyEngineType = '${keyPrefix}engine_type';
 
-  /// 新安装标记：第一次启动时没有保存引擎，也没有任何本地模型
-  static const String keyNewInstall = '${keyPrefix}new_install';
+  /// 新安装、还没有选过引擎时使用的引擎；有这个键表示启动时曾经一个本地模型都没有
+  static const String keyUnsavedEngine = '${keyPrefix}unsaved_engine';
 
   /// 音频输入设备名称键名 (Story 3-9)
   static const String keyAudioInputDevice = '${keyPrefix}audio_input_device';

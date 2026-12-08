@@ -23,7 +23,7 @@ class PolishSettingsStore {
     ];
     var updated = source;
     for (final (section, key, value) in edits) {
-      updated = _setKey(updated, section, key, value);
+      updated = setKey(updated, section, key, value);
     }
     // 先验证再覆盖文件：拒绝重复键、无效结构或丢失更新的结果。
     final checked = loadYaml(updated);
@@ -39,7 +39,8 @@ class PolishSettingsStore {
     return updated;
   }
 
-  static String _setKey(
+  /// 设置 [section] 下的 [key]，没有就加上；其余内容和注释不变
+  static String setKey(
       String source, String section, String key, Object value) {
     final root = loadYamlNode(source);
     final encoded = jsonEncode(value);
