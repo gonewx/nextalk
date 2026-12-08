@@ -38,7 +38,7 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
     * **SenseVoice offline engine (optional)**: Recognizes whole segments after VAD segmentation; high accuracy, multilingual, supports ITN (inverse text normalization).
     * **DeepSeek cloud engine (optional)**: Uploads the audio after recording stops; requires an API key.
     * Upgrading does not change the engine a user has saved.
-    * Engine and model variant are **hot-switchable** via tray menu, no app restart required.
+    * Engines are **hot-switchable** from Models, no app restart required; the Zipformer variant is chosen in Settings and takes effect after a restart.
     * **Audio Capture**: 16k mono; primary path `libpulse-simple` (device names match system settings, automatic resampling, PipeWire/PulseAudio integration), fallback path PortAudio (non-PulseAudio systems).
 * **FR3 [Core]: Intelligent Endpoint Detection** *(v1.5 update)*
     * **Qwen3-ASR and SenseVoice path**: Uses a standalone **silero VAD model** (`silero_vad.onnx`, loaded via sherpa-onnx VAD API) for speech segmentation; segmented recognition depends on VAD speech segments.

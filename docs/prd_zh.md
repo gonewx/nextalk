@@ -38,7 +38,7 @@ Linux 用户缺乏美观且实用的语音输入工具。本项目 **Nextalk** �
     *   **SenseVoice 离线引擎（可选）**：VAD 分段后整段识别，精度高，多语言，支持 ITN（逆文本正则化）。
     *   **DeepSeek 云端引擎（可选）**：停止录音后上传识别，需要 API Key。
     *   升级不改变用户已保存的引擎。
-    *   引擎与模型版本可通过托盘菜单**热切换**，无需重启应用。
+    *   引擎可在“模型选择”里**热切换**，无需重启应用；Zipformer 版本在设置里选择，重启后生效。
     *   **音频采集**：16k 单声道；主路径 `libpulse-simple`（设备名与系统设置一致，自动重采样，适配 PipeWire/PulseAudio），回退路径 PortAudio（非 PulseAudio 系统）。
 *   **FR3 [核心]: 智能端点检测** *(v1.5 更新)*
     *   **Qwen3-ASR 和 SenseVoice 路径**：使用独立的 **silero VAD 模型**（`silero_vad.onnx`，经 sherpa-onnx VAD API 加载）做语音分段，分段识别依赖 VAD 输出的语音段。

@@ -123,7 +123,7 @@ gnome-extensions enable nextalk@gonewx.com
 
 > **自动纠错**: 上屏前会自动修正全大写英文、口头禅（嗯、呃）、重复词和中文语境下的半角标点。可在 `~/.config/nextalk/settings.yaml` 的 `text:` 节调整开关，并通过 `replacements` 配置自定义纠错词典（如 `"派森": "Python"`）。
 
-> **首次运行**: 应用会打开模型选择窗口，可点击下载本地语音识别模型。推荐的 Zipformer 约 490MB，安装期间需 1.1GB 以上可用空间，装好后在后台另外下载约 62 MiB 的标点模型，下载失败不影响识别。更看重准确率、需要方言或热词时，可以选 Qwen3-ASR（约 840MB，需 1.8GB 以上可用空间，解压依赖系统 `tar` 与 `bzip2`）。也可配置 DeepSeek，无需下载本地模型。升级不会改变已经选好的引擎。
+> **首次运行**: 应用会打开模型选择窗口，可点击下载本地语音识别模型。推荐的 Zipformer 约 490MB，安装期间需 1.1GB 以上可用空间，装好后在后台另外下载约 62 MiB 的标点模型，下载失败不影响识别。更看重准确率、需要方言或热词时，可以选 Qwen3-ASR（约 840MB，需 1.8GB 以上可用空间）。也可配置 DeepSeek，无需下载本地模型。解压模型依赖系统 `tar` 与 `bzip2`。升级不会改变正在使用的引擎。
 
 ### 润色与翻译
 
@@ -205,7 +205,7 @@ gnome-extensions enable nextalk@gonewx.com
 | `sensevoice` | 离线引擎：VAD 分段后整段识别，速度快，自动标点，多语言 (zh/en/ja/ko/yue) |
 | `deepseek` | 云端引擎：需要 API Key 和网络，停止录音后上传识别，无需本地模型 |
 
-Zipformer 版本：`int8`（速度快、内存小）/ `standard`（精度更高）。
+Zipformer 版本：`standard`（默认，精度更高）/ `int8`（速度快、内存小），在设置里选择，重启应用后生效。
 
 ### DeepSeek 云端识别
 
@@ -230,7 +230,6 @@ model:
     custom_url: ""
 
   zipformer:
-    type: int8        # 模型版本: int8 | standard
     custom_url: ""    # 自定义模型下载地址 (留空使用默认)
 
   sensevoice:

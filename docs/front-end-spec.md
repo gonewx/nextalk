@@ -232,7 +232,7 @@ Finishing a download or a check does not switch models. While downloading, the u
 
 - **Icon**: Green checkmark (64px).
 - **Title**: "🎉 Initialization Complete!".
-- **Hint**: "Download complete. Select this model from the list to use it.", with small text below about binding the command `nextalk-toggle` if the hotkey does not work.
+- **Hint**: "The model is installed and ready to use." for the engine in use, otherwise "The model is installed. Select it from the model list to use it.", with small text below about binding the command `nextalk-toggle` if the hotkey does not work.
 - **Button**: "Back to models".
 
 ### 3.3 System Tray

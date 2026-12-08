@@ -368,9 +368,11 @@ To reduce installation package size, model files use a **"Download-on-Demand"** 
 
 The checksums are in the code and also apply to custom download URLs; files placed in the directory by hand are not verified. For downloading and configuring Qwen3-ASR see the [Qwen3-ASR guide](qwen3-asr.md). DeepSeek needs key configuration, with no local model files.
 
-The punctuation model is not on the download page. When Zipformer is in use and installed, it is downloaded in the background: at startup, after switching to Zipformer, when the download page finishes or detects the model, and when auto punctuation is turned on; until it succeeds, it is tried again after each recording. If the download fails there is just no punctuation; recognition and text submission are unaffected.
+The punctuation model is not on the download page. When Zipformer is in use and installed, it is downloaded in the background: at startup, after switching to Zipformer, when the download page finishes or detects the model, and when auto punctuation is turned on; if Zipformer was placed in the directory by hand, the download starts after the next recording. After a network error, the end of a recording triggers a retry at intervals of 1, 2, 4 … 60 minutes. After permission, disk, checksum, extraction or loading errors, recordings do not retry for the rest of this run; the other triggers still do. A damaged model file is deleted and downloaded again once. If the download fails there is just no punctuation; recognition and text submission are unaffected.
 
-3. **Startup Flow**: App starts → check integrity of required models → if missing, open Models for the user to download or configure an engine; otherwise initialize it. For users who never saved an engine, if the default Zipformer is not installed, another installed model is used directly and the window does not open. DeepSeek checks key configuration without downloading a model. Downloads show progress and processing stages and support cancellation.
+**Download and extraction**: a download that receives no data for 60 seconds counts as a network error and resumes where it stopped, with three attempts. Cancelling, or leaving a download page, stops only the download that page started. Archives are extracted with the system `tar` into a temporary directory next to the target, which is replaced only when all required files are present. If extraction fails, is cancelled, or the app is killed, the installed model stays usable; leftover directories are cleaned up at the next start or extraction. Paths and links in an archive cannot write outside the target directory.
+
+3. **Startup Flow**: App starts → check integrity of required models → if missing, open Models for the user to download or configure an engine; otherwise initialize it. Users who never saved an engine (no config file, no `engine`, or an invalid value) keep the engine they used before the default changed: Qwen3-ASR if installed, otherwise SenseVoice, then Zipformer; the window does not open. Only an installation without any local model counts as new and defaults to Zipformer. Installing other models later does not switch engines. The generated config file records the engine in use. DeepSeek checks key configuration without downloading a model. Downloads show progress and processing stages and support cancellation.
 4. **Model Source**: GitHub Releases (`k2-fsa/sherpa-onnx`).
 5. **Custom URL**: Per-engine (zipformer/sensevoice/qwen3_asr) custom download URLs supported via config file (fixed 2026-07-09: the SenseVoice field previously had no effect).
 6. **Known Limitation**: Models without a checksum (SenseVoice) get only existence/structure checks; supply-chain integrity relies on trusting the download source (see §6).
@@ -381,7 +383,7 @@ The settings service provides engine/model selection and advanced configuration 
 
 **Architecture Design**:
 * **Dual-layer Storage**: Runtime config uses `SharedPreferences`; advanced config uses a YAML file.
-* **Hot Switch**: Engine and model variant switchable at runtime without app restart.
+* **Hot Switch**: Engines switch at runtime without an app restart; a Zipformer variant chosen in Settings takes effect after a restart.
 * **XDG Spec**: Config file path follows the XDG Base Directory specification.
 
 **Config File Structure (v2.1, synced with implementation)**:
@@ -403,8 +405,7 @@ model:
 
   # Zipformer config (streaming engine)
   zipformer:
-    # Model variant: int8 | standard
-    type: int8
+    # Choose the model variant (INT8 or Standard) in Settings
     # Custom model download URL (empty = default)
     custom_url: ""
 

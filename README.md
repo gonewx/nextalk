@@ -119,7 +119,7 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 > **Auto-correction**: Before committing, Nextalk fixes all-caps English, filler words (um, uh, 嗯, 呃), repeated words and half-width punctuation in Chinese text. Tune it under `text:` in `~/.config/nextalk/settings.yaml`, and add your own fixes via `replacements` (e.g. `"get hub": "GitHub"`).
 
-> **First Run**: The app opens Models, where you can choose to download a local speech recognition model. The recommended Zipformer is ~490MB and needs 1.1GB+ free space during installation; a ~62 MiB punctuation model is then downloaded in the background, and recognition works even if that download fails. If accuracy matters more to you, or you need dialects or hotwords, choose Qwen3-ASR (~840MB, needs 1.8GB+ free space; extraction requires system `tar` and `bzip2`). Alternatively, configure DeepSeek without downloading a local model. Upgrading does not change the engine you already chose.
+> **First Run**: The app opens Models, where you can choose to download a local speech recognition model. The recommended Zipformer is ~490MB and needs 1.1GB+ free space during installation; a ~62 MiB punctuation model is then downloaded in the background, and recognition works even if that download fails. If accuracy matters more to you, or you need dialects or hotwords, choose Qwen3-ASR (~840MB, needs 1.8GB+ free space). Alternatively, configure DeepSeek without downloading a local model. Extracting models requires system `tar` and `bzip2`. Upgrading does not change the engine you already use.
 
 ### Polish & Translate
 
@@ -201,7 +201,7 @@ Open Models from the tray. Only ready engines can be selected; use the button be
 | `sensevoice` | Offline engine: recognizes per VAD segment, fast, auto punctuation, multilingual (zh/en/ja/ko/yue) |
 | `deepseek` | Cloud engine: requires an API key and network; uploads after recording stops, with no local model download |
 
-Zipformer variants: `int8` (faster, smaller memory) / `standard` (higher accuracy).
+Zipformer variants: `standard` (default, higher accuracy) / `int8` (faster, smaller memory). Choose one in Settings and restart the app.
 
 ### DeepSeek Cloud Recognition
 
@@ -226,7 +226,6 @@ model:
     custom_url: ""
 
   zipformer:
-    type: int8        # Model variant: int8 | standard
     custom_url: ""    # Custom model download URL (empty = default)
 
   sensevoice:
