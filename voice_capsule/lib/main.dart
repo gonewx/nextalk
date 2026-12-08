@@ -272,6 +272,20 @@ Future<void> _preInitializeEngine(ModelManager modelManager) async {
   }
 }
 
+/// 创建启动时使用的引擎，首选的引擎没有装好时改用已装的
+@visibleForTesting
+Future<EngineInitResult> createStartupEngine(ModelManager modelManager,
+        {Future<void> Function(String message)? notify}) =>
+    EngineInitializer(modelManager,
+            // 没有选过引擎时用已装的模型不算切换失败，不通知
+            notify: SettingsService.instance.savedEngineType == null
+                ? (_) async {}
+                : notify)
+        .initialize(
+      preferredType: SettingsService.instance.engineType,
+      enableDebugLog: false,
+    );
+
 /// Zipformer 模型装好后在后台确保标点模型并创建标点器，不阻塞启动和上屏。
 /// 失败时只是不补标点，下次调用再试
 @visibleForTesting
@@ -510,7 +524,9 @@ Future<void> main(List<String> args) async {
 
     _logStage('设置');
     // 2. 初始化设置服务 (必须在托盘服务之前)
-    await SettingsService.instance.initialize();
+    final modelManager = ModelManager();
+    await SettingsService.instance
+        .initialize(isInstalled: modelManager.isEngineReady);
     DiagnosticLogger.instance.info('main', '设置服务初始化完成');
 
     // Story 3-8: 初始化语言服务 (必须在托盘服务之前)
@@ -532,7 +548,6 @@ Future<void> main(List<String> args) async {
     await HotkeyService.instance.initialize();
 
     // 5. 检查/下载模型
-    final modelManager = ModelManager();
     if (!modelManager.hasAnyEngineReady) {
       // TODO: 显示下载进度 UI (Post-MVP)
       // ignore: avoid_print
@@ -584,18 +599,10 @@ Future<void> main(List<String> args) async {
 
     // Story 2-7: 使用 EngineInitializer 初始化引擎 (带回退逻辑)
     _logStage('创建识别引擎');
-    final engineInitializer = EngineInitializer(modelManager,
-        // 没有选过引擎时用已装的模型不算切换失败，不通知
-        notify: SettingsService.instance.savedEngineType == null
-            ? (_) async {}
-            : null);
     final configuredEngineType = SettingsService.instance.engineType;
 
     try {
-      final initResult = await engineInitializer.initialize(
-        preferredType: configuredEngineType,
-        enableDebugLog: false,
-      );
+      final initResult = await createStartupEngine(modelManager);
 
       _asrEngine = initResult.engine;
       // Story 2-7: 更新实际引擎类型 (单一来源: SettingsService)

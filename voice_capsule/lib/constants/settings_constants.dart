@@ -41,6 +41,9 @@ class SettingsConstants {
   /// 引擎类型键名 (Story 2-7: zipformer | sensevoice | qwen3_asr | deepseek)
   static const String keyEngineType = '${keyPrefix}engine_type';
 
+  /// 新安装标记：第一次启动时没有保存引擎，也没有任何本地模型
+  static const String keyNewInstall = '${keyPrefix}new_install';
+
   /// 音频输入设备名称键名 (Story 3-9)
   static const String keyAudioInputDevice = '${keyPrefix}audio_input_device';
 
@@ -113,11 +116,7 @@ model:
 
   # Zipformer 配置 (流式引擎)
   zipformer:
-    # 模型版本: int8 | standard
-    # int8: 量化版本，速度快，内存占用小
-    # standard: 标准版本，精度高
-    type: int8
-
+    # 模型版本 (INT8 或 Standard，默认 Standard) 在应用的“设置”里选择
     # 自定义模型下载地址 (留空使用默认地址)
     custom_url: ""
 
@@ -221,11 +220,7 @@ model:
 
   # Zipformer configuration (streaming engine)
   zipformer:
-    # Model version: int8 | standard
-    # int8: Quantized version, faster, less memory
-    # standard: Standard version, higher accuracy
-    type: int8
-
+    # Choose the model variant (INT8 or Standard, default Standard) in the app's Settings
     # Custom model download URL (leave empty for default)
     custom_url: ""
 

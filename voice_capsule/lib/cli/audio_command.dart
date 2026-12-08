@@ -2,6 +2,7 @@ import 'dart:io';
 import '../services/audio_device_service.dart';
 import '../services/settings_service.dart';
 import '../services/language_service.dart';
+import '../services/model_manager.dart';
 
 // ignore_for_file: avoid_print
 
@@ -20,7 +21,8 @@ class AudioCommand {
   /// 返回退出码: 0=成功, 1=错误
   static Future<int> execute(List<String> args) async {
     // 初始化设置服务
-    await SettingsService.instance.initialize();
+    await SettingsService.instance
+        .initialize(isInstalled: ModelManager().isEngineReady);
     await LanguageService.instance.initialize();
 
     final lang = LanguageService.instance;

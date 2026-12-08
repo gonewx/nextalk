@@ -182,10 +182,9 @@ void main() {
       expect(yaml.contains('hotkey:'), isFalse);
     });
 
-    test('zipformer 配置块包含 type 和 custom_url', () {
+    test('zipformer 配置块包含 custom_url，版本在设置里选，不写 type', () {
       final yaml = SettingsConstants.defaultSettingsYaml;
-      // 使用正则表达式验证 zipformer 配置块结构 (注意: 有注释行在中间)
-      expect(yaml, matches(RegExp(r'zipformer:[\s\S]*type:\s*int8')));
+      expect(yaml, isNot(matches(RegExp(r'^\s*type:', multiLine: true))));
       expect(yaml, matches(RegExp(r'zipformer:[\s\S]*custom_url:')));
     });
 

@@ -71,33 +71,66 @@ class SettingsService {
     return _actualEngineType != engineType;
   }
 
+  /// 仅测试使用：回到未初始化，模拟重启
+  @visibleForTesting
+  void resetForTest() {
+    _isInitialized = false;
+    _prefs = null;
+    _yamlConfig = null;
+    _actualEngineType = null;
+  }
+
   /// 初始化设置服务
-  Future<void> initialize() async {
+  ///
+  /// [isInstalled] 判断本地引擎的模型是否装好。没有保存引擎的人升级后继续用原来的
+  /// 引擎；一个模型都没有才是新安装，默认 Zipformer
+  Future<void> initialize(
+      {required bool Function(EngineType type) isInstalled}) async {
     if (_isInitialized) return;
 
     _prefs = await SharedPreferences.getInstance();
 
-    // 确保配置目录和文件存在
-    await _ensureConfigFile();
-
     // 加载 YAML 配置
     await _loadYamlConfig();
+    final installed = _unsavedOrder.where(isInstalled);
+    if (savedEngineType == null && installed.isEmpty && !_isNewInstall) {
+      await _prefs!.setBool(SettingsConstants.keyNewInstall, true);
+    }
+
+    // 确保配置目录和文件存在
+    final engine = savedEngineType ??
+        (_isNewInstall ? SettingsConstants.defaultEngineType : installed.first);
+    if (_ensureConfigFile(engine)) await _loadYamlConfig();
 
     _isInitialized = true;
   }
 
-  /// 确保配置文件存在
-  Future<void> _ensureConfigFile() async {
+  /// 没有保存引擎时的顺序，与默认改为 Zipformer 之前相同
+  static const _unsavedOrder = [
+    EngineType.qwen3Asr,
+    EngineType.sensevoice,
+    EngineType.zipformer,
+  ];
+
+  /// 第一次启动时一个模型都没有，之后也没有选过引擎
+  bool get _isNewInstall =>
+      _prefs?.getBool(SettingsConstants.keyNewInstall) ?? false;
+
+  /// 配置文件不存在时按模板生成，写入 [engine]；返回是否生成了
+  bool _ensureConfigFile(EngineType engine) {
     final configDir = Directory(SettingsConstants.configDir);
     if (!configDir.existsSync()) {
       configDir.createSync(recursive: true);
     }
 
     final settingsFile = File(SettingsConstants.settingsFilePath);
-    if (!settingsFile.existsSync()) {
-      settingsFile.writeAsStringSync(SettingsConstants.defaultSettingsYaml);
-      debugPrint('SettingsService: 创建默认配置文件');
-    }
+    if (settingsFile.existsSync()) return false;
+    settingsFile.writeAsStringSync(SettingsConstants.defaultSettingsYaml
+        .replaceFirst(
+            '  engine: ${_engineName(SettingsConstants.defaultEngineType)}\n',
+            '  engine: ${_engineName(engine)}\n'));
+    debugPrint('SettingsService: 创建默认配置文件');
+    return true;
   }
 
   /// 加载 YAML 配置
@@ -169,29 +202,33 @@ class SettingsService {
     debugPrint('SettingsService: 模型类型已设置为 $typeStr');
   }
 
-  /// 更新 YAML 文件中的模型类型
+  /// 更新 YAML 文件中已有的 `model.type` 和 `model.zipformer.type`，不添加也不改别的键
   Future<void> _updateYamlModelType(String typeStr) async {
     try {
       final settingsFile = File(SettingsConstants.settingsFilePath);
       if (!settingsFile.existsSync()) return;
 
       final content = settingsFile.readAsStringSync();
-      // 匹配 "type: xxx" 行 (保留缩进和注释)
-      final updatedContent = content.replaceFirstMapped(
-        RegExp(r'^(\s*type:\s*)\S+', multiLine: true),
-        (match) => '${match.group(1)}$typeStr',
-      );
-
-      if (content != updatedContent) {
-        settingsFile.writeAsStringSync(updatedContent);
-        // 更新内存缓存
-        if (_yamlConfig != null && _yamlConfig!['model'] != null) {
-          (_yamlConfig!['model'] as Map<String, dynamic>)['type'] = typeStr;
-        }
-        debugPrint('SettingsService: YAML 配置文件已更新');
+      final root = loadYamlNode(content);
+      final model = root is YamlMap ? root.nodes['model'] : null;
+      final zipformer = model is YamlMap ? model.nodes['zipformer'] : null;
+      final nodes = [
+        if (model is YamlMap) model.nodes['type'],
+        if (zipformer is YamlMap) zipformer.nodes['type'],
+      ].whereType<YamlScalar>().where((node) => node.value != null).toList()
+        // 从后往前改，前面的位置不变
+        ..sort((a, b) => b.span.start.offset - a.span.start.offset);
+      if (nodes.isEmpty) return;
+      var updated = content;
+      for (final node in nodes) {
+        updated = updated.replaceRange(
+            node.span.start.offset, node.span.end.offset, typeStr);
       }
+      settingsFile.writeAsStringSync(updated);
+      await _loadYamlConfig();
+      debugPrint('SettingsService: YAML 配置文件已更新');
     } catch (e) {
-      debugPrint('SettingsService: 更新 YAML 配置文件失败: $e');
+      debugPrint('SettingsService: 更新 YAML 配置文件失败: ${e.runtimeType}');
     }
   }
 
@@ -220,13 +257,27 @@ class SettingsService {
 
   /// 获取当前引擎类型
   EngineType get engineType =>
-      savedEngineType ?? SettingsConstants.defaultEngineType;
+      savedEngineType ??
+      (_prefs == null || _isNewInstall
+          ? SettingsConstants.defaultEngineType
+          : _unsavedOrder.first);
 
-  /// 保存过的引擎，SharedPreferences 优先于 YAML；没有保存或写法无效时为 null
+  static String _engineName(EngineType type) =>
+      type == EngineType.qwen3Asr ? 'qwen3_asr' : type.name;
+
+  /// 保存过的引擎，SharedPreferences 优先于 YAML；没有保存或写法无效时为 null。
+  /// 新安装时模板写入的默认引擎不是用户选的，也为 null
   EngineType? get savedEngineType {
     if (_prefs == null) return null;
-    final saved = _prefs!.getString(SettingsConstants.keyEngineType) ??
-        _yamlConfig?['model']?['engine'] as String?;
+    final model = _yamlConfig?['model'];
+    final yaml = model is Map ? model['engine'] : null;
+    final choice = _prefs!.getString(SettingsConstants.keyEngineType);
+    if (choice == null &&
+        _isNewInstall &&
+        yaml == _engineName(SettingsConstants.defaultEngineType)) {
+      return null;
+    }
+    final saved = choice ?? yaml;
     final parsed = EngineType.values.where((e) =>
         e.name == saved || (e == EngineType.qwen3Asr && saved == 'qwen3_asr'));
     return parsed.isEmpty ? null : parsed.first;
@@ -236,7 +287,7 @@ class SettingsService {
   Future<void> setEngineType(EngineType type) async {
     if (_prefs == null) return;
 
-    final typeStr = type == EngineType.qwen3Asr ? 'qwen3_asr' : type.name;
+    final typeStr = _engineName(type);
     // 先持久化文件，失败时不改变运行期选择。
     await _updateYamlEngineType(typeStr);
     if (!await _prefs!.setString(SettingsConstants.keyEngineType, typeStr)) {
@@ -257,9 +308,17 @@ class SettingsService {
   /// 切换引擎类型并触发回调 (AC5: 需销毁并重建 Pipeline)
   Future<bool> switchEngineType(EngineType newType) async {
     if (actualEngineType == newType && newType != EngineType.deepseek) {
-      return true;
+      if (savedEngineType == newType) return true;
+      // 正在用的是回退或默认得到的引擎：只保存这次选择，不重建
+      try {
+        await setEngineType(newType);
+        return true;
+      } catch (e) {
+        debugPrint('SettingsService: 保存引擎选择失败: ${e.runtimeType}');
+        return false;
+      }
     }
-    final previous = engineType;
+    final previous = savedEngineType ?? actualEngineType;
 
     try {
       // 1. 先保存配置 (确保回调读取到新值)
@@ -465,7 +524,7 @@ class SettingsService {
     }
 
     // 确保配置文件存在
-    await _ensureConfigFile();
+    _ensureConfigFile(savedEngineType ?? actualEngineType);
 
     await Process.run('xdg-open', [SettingsConstants.configDir]);
     debugPrint('SettingsService: 打开配置目录: ${SettingsConstants.configDir}');
