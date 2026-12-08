@@ -872,7 +872,10 @@ class HotkeyController {
   /// 上屏期间把 Esc 还给应用，还在屏幕上的卡片不再提示按它
   void _returnEsc() {
     CancelKeyService.instance.disarm();
-    if (_lastState.recognizedText.isNotEmpty && !_lastState.escReturned) {
+    // 窗口已经隐藏时不再发旧文字，否则下次显示会闪出来
+    if (WindowService.instance.showRequested &&
+        _lastState.recognizedText.isNotEmpty &&
+        !_lastState.escReturned) {
       _updateState(_lastState.copyWith(escReturned: true));
     }
   }

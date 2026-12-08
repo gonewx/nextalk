@@ -3950,6 +3950,29 @@ void main() {
       expect(shown(tester, 'Esc 取消'), isFalse);
     });
 
+    sessionTest('收尾时按下说话键，窗口隐藏后、还在上屏时松开：旧文字不回到界面', (tester) async {
+      await speak(tester);
+      fcitx.gate = Completer();
+      pipeline.stopGate = Completer();
+      await press(tester);
+      unawaited(controller.show());
+      await run(tester, 20);
+      pipeline.stopGate!.complete();
+      await run(tester, 100);
+      expect(mapped, isFalse);
+      final events = <CapsuleStateData>[];
+      final sub = states.stream.listen(events.add);
+      unawaited(controller.hide());
+      await run(tester, 20);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expect(events.where((e) => e.recognizedText.isNotEmpty), isEmpty);
+      unawaited(sub.cancel());
+      fcitx.gate!.complete();
+      await run(tester, 200);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
+
     sessionTest('润色完成、开始上屏后不再提示', (tester) async {
       await speak(tester);
       holdCommit();
