@@ -2976,7 +2976,7 @@ void main() {
             unawaited(controller.cancel());
             await run(tester, 10);
             interruptWith(cause);
-            await run(tester, cause == '读取卡住' ? 1990 : 100);
+            await run(tester, cause == '读取卡住' ? 2200 : 100);
             hideGate!.complete();
             hideGate = null;
             await run(tester, 800);
@@ -3814,6 +3814,22 @@ void main() {
     }
   });
 
+  sessionTest('收尾时按 Esc，识别随后出错：作废的文字不能从托盘取回', (tester) async {
+    await speak(tester);
+    pipeline
+      ..stopGate = Completer()
+      ..stopError = StateError('native');
+    await press(tester);
+    unawaited(controller.cancel());
+    await run(tester, 10);
+    pipeline.stopGate!.complete();
+    await run(tester, 300);
+    expectHidden();
+    expect(controller.lastOriginalText, isNull);
+    expect(controller.preservedText, isNull);
+    expect(fcitx.sent, isEmpty);
+  });
+
   group('Esc、按键、Esc 连按', () {
     final armed = CancelKeyService.instance;
     final keys = [
@@ -3880,6 +3896,33 @@ void main() {
           await run(tester, 300);
           expect(fcitx.sent, [original]);
           expectHidden();
+        });
+      }
+    }
+
+    for (final (where, prepare) in cancels) {
+      for (final (key, press) in keys) {
+        sessionTest('$where，Esc、$key，隐藏完成之前打开设置：不开始，Esc 归还', (tester) async {
+          await prepare(tester);
+          final starts = pipeline.starts;
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          press();
+          await run(tester, 10);
+          expect(armed.isArmed, isTrue);
+          tray.onShowSettings!();
+          await run(tester, 10);
+          expect(armed.isArmed, isFalse);
+          hideGate!.complete();
+          hideGate = null;
+          await run(tester, 1000);
+          expect(armed.isArmed, isFalse);
+          expect(pipeline.starts, starts);
+          expect(fcitx.sent, isEmpty);
+          // 已经空闲时设置会打开，不留给后面的用例
+          service.onConfigurationClose!();
+          await run(tester, 1000);
+          expect(pipeline.starts, starts);
         });
       }
     }

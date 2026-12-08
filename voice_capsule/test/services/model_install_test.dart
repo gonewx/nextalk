@@ -6,6 +6,7 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/main.dart' show cleanUpOnSignal;
+import 'package:voice_capsule/services/cancel_key_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 
 const _z = EngineType.zipformer;
@@ -37,12 +38,17 @@ void main() {
     dir = Directory.systemTemp.createTempSync('nextalk_install_');
     home = Directory('${dir.path}/home')..createSync();
     ModelManager.dataHomeOverride = home.path;
+    // cleanUpOnSignal 会归还 Esc，不能碰真实的会话
+    CancelKeyService.markerPathOverride = '${dir.path}/recording';
+    CancelKeyService.gnomeEnabled = false;
     base = Directory('${home.path}/nextalk/models')..createSync(recursive: true);
     models = _Models();
     target = models.getModelPathForEngine(_z);
   });
   tearDown(() {
     ModelManager.dataHomeOverride = null;
+    CancelKeyService.markerPathOverride = null;
+    CancelKeyService.gnomeEnabled = true;
     ModelManager.tarCommand = 'tar';
     ModelManager.exiting = CancelToken();
     dir.deleteSync(recursive: true);
