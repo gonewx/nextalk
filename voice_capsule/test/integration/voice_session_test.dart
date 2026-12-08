@@ -24,6 +24,7 @@ import 'package:voice_capsule/services/hotkey_controller.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
+import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/tray_service.dart';
 import 'package:voice_capsule/services/window_service.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
@@ -2950,6 +2951,48 @@ void main() {
       }
     }
 
+    // === 取消之后才中断：作废的文字不能回来 ===
+
+    for (final online in [false, true]) {
+      for (final cause in ['读取卡住', '麦克风断开', '采集出错']) {
+        for (final (how, begin) in [
+          ('切换键', () => unawaited(controller.toggle())),
+          ('按住说话', () => unawaited(controller.show())),
+        ]) {
+          sessionTest(
+              '${online ? '云端' : '本地'}，$how，Esc 之后窗口还没隐藏就$cause：文字作废，下一次按键开始新录音',
+              (tester) async {
+            useRealPipeline(online: online);
+            begin();
+            await run(tester, 400);
+            expect(controller.state, HotkeyState.recording);
+            hideGate = Completer();
+            unawaited(controller.cancel());
+            await run(tester, 10);
+            interruptWith(cause);
+            await run(tester, cause == '读取卡住' ? 1990 : 100);
+            hideGate!.complete();
+            hideGate = null;
+            await run(tester, 800);
+            expectHidden();
+            expect(controller.state, HotkeyState.idle);
+            expect(controller.preservedText, isNull);
+            expect(controller.lastOriginalText, isNull);
+            expect(cloud.uploaded, isEmpty);
+            recover();
+            unawaited(controller.hide());
+            await run(tester, 100);
+            begin();
+            await run(tester, 400);
+            expect(controller.state, HotkeyState.recording);
+            expect(mic.starts, 2);
+            expect(fcitx.sent, isEmpty);
+            await release(tester);
+          });
+        }
+      }
+    }
+
     /// 切换键开始的录音卡住，卡片已经显示
     Future<String> keptCard(WidgetTester tester, [String cause = '读取卡住']) async {
       useRealPipeline();
@@ -3636,6 +3679,429 @@ void main() {
           await run(tester, 200);
           expectHidden();
         }
+      });
+    }
+  });
+
+  EndpointEvent interrupted(
+          {bool lost = false, bool stalled = false, bool failed = false}) =>
+      EndpointEvent(
+        finalText: original,
+        isVadTriggered: false,
+        durationMs: 1000,
+        latencyStats: LatencyStats.empty(),
+        isDeviceLost: lost,
+        isStalled: stalled,
+        isFailed: failed,
+      );
+
+  group('取消之后收到中断事件', () {
+    for (final (name, event) in [
+      ('断开', interrupted(lost: true)),
+      ('没有反应', interrupted(stalled: true)),
+      ('出错', interrupted(failed: true)),
+    ]) {
+      sessionTest('收尾时按 Esc，再收到$name：文字作废', (tester) async {
+        for (final hiding in [false, true]) {
+          await speak(tester);
+          final starts = pipeline.starts;
+          pipeline.stopGate = Completer();
+          hideGate = Completer();
+          await press(tester);
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          // 收尾还没返回，或者已经返回、正在隐藏
+          if (hiding) {
+            pipeline.stopGate!.complete();
+            await run(tester, 10);
+          }
+          pipeline.endpoints.add(event);
+          await run(tester, 10);
+          if (!hiding) pipeline.stopGate!.complete();
+          hideGate!.complete();
+          pipeline.stopGate = hideGate = null;
+          await run(tester, 600);
+          expectHidden();
+          expect(controller.preservedText, isNull);
+          expect(controller.lastOriginalText, isNull);
+          await press(tester);
+          expect(controller.state, HotkeyState.recording);
+          expect(pipeline.starts, starts + 1);
+          expect(fcitx.sent, isEmpty);
+          unawaited(controller.cancel());
+          await run(tester, 300);
+        }
+      });
+
+      sessionTest('已经空闲才收到$name：不弹出卡片', (tester) async {
+        await speak(tester);
+        unawaited(controller.cancel());
+        await run(tester, 300);
+        pipeline.endpoints.add(event);
+        await run(tester, 300);
+        expectHidden();
+        expect(controller.preservedText, isNull);
+      });
+    }
+  });
+
+  group('复制上一次原文', () {
+    late int rebuilds;
+
+    Future<void> copyFromTray(WidgetTester tester) async {
+      tray.lastOriginalProvider = () => controller.lastOriginalText;
+      addTearDown(() => tray.lastOriginalProvider = null);
+      final item = tray.buildCopyLastOriginalItem();
+      expect(item.enabled, isTrue);
+      item.onClicked!(item);
+      await run(tester, 20);
+    }
+
+    for (final (name, event) in [
+      ('断开', interrupted(lost: true)),
+      ('没有反应', interrupted(stalled: true)),
+      ('采集出错', interrupted(failed: true)),
+      ('识别出错', null),
+    ]) {
+      sessionTest('$name时保住的文字，按键开始新录音后仍能从托盘取回', (tester) async {
+        rebuilds = 0;
+        controller.rebuildTrayMenu = () async => rebuilds++;
+        unawaited(controller.show());
+        await run(tester, 100);
+        pipeline.results.add(original);
+        await run(tester, 100);
+        if (event == null) pipeline.stopError = StateError('native');
+        if (event != null) pipeline.endpoints.add(event);
+        await run(tester, 200);
+        unawaited(controller.hide());
+        await run(tester, 300);
+        expectCard(find.text('"$original"'));
+        expect(rebuilds, 1, reason: '菜单项从禁用变为可用');
+        expect(clipboard, isEmpty, reason: '不自动写剪贴板');
+
+        pipeline
+          ..running = false
+          ..stopError = null;
+        unawaited(controller.show());
+        await run(tester, 100);
+        expect(controller.state, HotkeyState.recording);
+        await copyFromTray(tester);
+        expect(clipboard, [original]);
+
+        // 新录音作废：它的文字不能替换上一段
+        pipeline.results.add('不要的话');
+        await run(tester, 50);
+        unawaited(controller.cancel());
+        await run(tester, 300);
+        await copyFromTray(tester);
+        // 新录音没有文字
+        pipeline.transcript = '';
+        unawaited(controller.show());
+        await run(tester, 100);
+        unawaited(controller.hide());
+        await run(tester, 300);
+        await copyFromTray(tester);
+        expect(clipboard, [original, original, original]);
+        expect(fcitx.sent, isEmpty);
+        expectHidden();
+      });
+    }
+  });
+
+  group('Esc、按键、Esc 连按', () {
+    final armed = CancelKeyService.instance;
+    final keys = [
+      ('切换键', () => unawaited(controller.toggle())),
+      ('说话键', () => unawaited(controller.show())),
+    ];
+    // 开始取消，并停在还没完成的地方
+    final cancels = <(String, Future<void> Function(WidgetTester))>[
+      ('录音中', (tester) async {
+        await speak(tester);
+        hideGate = Completer();
+      }),
+      ('云端上传中', (tester) async {
+        pipeline.cloud = true;
+        await speak(tester);
+        pipeline.stopGate = Completer();
+        await press(tester);
+        hideGate = Completer();
+      }),
+      ('关闭错误卡片', (tester) async {
+        await failCommit(tester);
+        fcitx
+          ..sent.clear()
+          ..error = null;
+        hideGate = Completer();
+      }),
+    ];
+    for (final (where, prepare) in cancels) {
+      for (final (key, press) in keys) {
+        sessionTest('$where，$key：第二次 Esc 放弃这次开始，Esc 归还', (tester) async {
+          await prepare(tester);
+          final starts = pipeline.starts;
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          press();
+          await run(tester, 10);
+          expect(armed.isArmed, isTrue, reason: '第二次 Esc 不能落到用户的应用');
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          expect(armed.isArmed, isFalse);
+          hideGate!.complete();
+          await run(tester, 500);
+          expect(pipeline.starts, starts);
+          expect(fcitx.sent, isEmpty);
+          expectHidden();
+        });
+
+        sessionTest('$where，$key：不按第二次 Esc 时正常录音', (tester) async {
+          await prepare(tester);
+          final starts = pipeline.starts;
+          unawaited(controller.cancel());
+          await run(tester, 10);
+          press();
+          press();
+          await run(tester, 10);
+          hideGate!.complete();
+          await run(tester, 300);
+          expect(pipeline.starts, starts + 1);
+          expect(controller.state, HotkeyState.recording);
+          expect(armed.isArmed, isTrue);
+          pipeline.cloud = false;
+          pipeline.stopGate = null;
+          unawaited(controller.hide());
+          await run(tester, 300);
+          expect(fcitx.sent, [original]);
+          expectHidden();
+        });
+      }
+    }
+
+    sessionTest('收尾时 Esc、说话键：隐藏期间 Esc 仍然捕获，能放弃', (tester) async {
+      await speak(tester);
+      pipeline.stopGate = Completer();
+      hideGate = Completer();
+      await press(tester);
+      unawaited(controller.cancel());
+      await run(tester, 10);
+      unawaited(controller.show());
+      await run(tester, 10);
+      pipeline.stopGate!.complete();
+      await run(tester, 10);
+      expect(armed.isArmed, isTrue);
+      unawaited(controller.cancel());
+      await run(tester, 10);
+      hideGate!.complete();
+      await run(tester, 500);
+      expect(pipeline.starts, 1);
+      expect(fcitx.sent, isEmpty);
+      expectHidden();
+    });
+  });
+
+  group('Esc 的提示', () {
+    bool shown(WidgetTester tester, String hint) =>
+        Visibility.of(tester.element(find.text(hint)));
+
+    /// 卡片还在，停在探测 GNOME 扩展
+    void holdCommit() {
+      fcitx.available = false;
+      gnome.probeGate = Completer();
+    }
+
+    sessionTest('开始上屏后不再提示，卡片大小不变', (tester) async {
+      await speak(tester);
+      pipeline.stopGate = Completer();
+      holdCommit();
+      await press(tester);
+      // 等卡片展开完
+      await run(tester, 400);
+      expect(shown(tester, 'Esc 取消'), isTrue, reason: '识别中 Esc 有效');
+      final size = tester.getRect(card);
+      pipeline.stopGate!.complete();
+      await run(tester, 30);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expectCard(find.text(original));
+      expect(shown(tester, 'Esc 取消'), isFalse);
+      expect(tester.getRect(card), size);
+    });
+
+    sessionTest('等待新录音时 Esc 有效，仍然提示；松开后不再提示', (tester) async {
+      await speak(tester);
+      pipeline.stopGate = Completer();
+      holdCommit();
+      await press(tester);
+      unawaited(controller.show());
+      await run(tester, 10);
+      pipeline.stopGate!.complete();
+      await run(tester, 30);
+      expect(CancelKeyService.instance.isArmed, isTrue);
+      expect(shown(tester, 'Esc 取消'), isTrue);
+      unawaited(controller.hide());
+      await run(tester, 20);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expect(shown(tester, 'Esc 取消'), isFalse);
+    });
+
+    sessionTest('润色完成、开始上屏后不再提示', (tester) async {
+      await speak(tester);
+      holdCommit();
+      await press(tester, SubmitMode.polish);
+      polisher.onPartial(PolishStage.polishing, polished);
+      await run(tester, 400);
+      expect(shown(tester, 'Esc 用原话'), isTrue);
+      final size = tester.getRect(card);
+      polisher.gate!
+          .complete(const PolishOutcome(text: polished, usedOriginal: false));
+      await run(tester, 30);
+      expect(shown(tester, 'Esc 用原话'), isFalse);
+      expect(tester.getRect(card), size);
+    });
+
+    sessionTest('切换键上屏中断时保住的文字：没有捕获 Esc，不提示', (tester) async {
+      await speak(tester);
+      pipeline.endpoints.add(interrupted(lost: true));
+      await run(tester, 300);
+      holdCommit();
+      unawaited(controller.toggle());
+      await run(tester, 20);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      expectCard(find.text(original));
+      expect(shown(tester, 'Esc 取消'), isFalse);
+    });
+  });
+
+  group('设置窗口关闭途中按键', () {
+    /// 打开设置再关闭，停在隐藏设置窗口
+    Future<void> closing(WidgetTester tester) async {
+      tray.onShowSettings!();
+      await run(tester, 1000);
+      expect(find.byType(SettingsWindow), findsOneWidget);
+      hideGate = Completer();
+      service.onConfigurationClose!();
+      await run(tester, 20);
+      expect(controller.configurationOpen, isTrue);
+    }
+
+    Future<void> closed(WidgetTester tester) async {
+      hideGate!.complete();
+      hideGate = null;
+      await run(tester, 1000);
+      expect(find.byType(SettingsWindow), findsNothing);
+    }
+
+    for (final (key, press) in [
+      ('切换键', () => unawaited(controller.toggle())),
+      ('润色键', () => unawaited(controller.toggle(mode: SubmitMode.polish))),
+      ('说话键', () => unawaited(controller.show())),
+    ]) {
+      sessionTest('$key：关完就开始一次录音，照常上屏', (tester) async {
+        await closing(tester);
+        press();
+        press();
+        await run(tester, 20);
+        expect(pipeline.starts, 0);
+        expect(CancelKeyService.instance.isArmed, isTrue);
+        await closed(tester);
+        expect(pipeline.starts, 1);
+        expect(controller.state, HotkeyState.recording);
+        expectDot(tester, OrbPhase.preparing);
+        unawaited(controller.hide());
+        await run(tester, 300);
+        expect(fcitx.sent, [original]);
+        expectHidden(position: null);
+      });
+
+      for (final (how, drop) in [
+        ('松开', () => unawaited(controller.hide())),
+        ('按 Esc', () => unawaited(controller.cancel())),
+      ]) {
+        sessionTest('$key，关完之前又$how：不开始，Esc 归还', (tester) async {
+          await closing(tester);
+          press();
+          await run(tester, 20);
+          drop();
+          await run(tester, 20);
+          expect(CancelKeyService.instance.isArmed, isFalse);
+          await closed(tester);
+          expect(pipeline.starts, 0);
+          expectHidden(position: null);
+        });
+      }
+
+      sessionTest('$key，有上屏失败的文字：卡片回来，不开始', (tester) async {
+        await failCommit(tester);
+        await closing(tester);
+        press();
+        await closed(tester);
+        expectCard(find.text('"$original"'));
+        expect(pipeline.starts, 1);
+        expect(fcitx.sent, [original]);
+        expect(CancelKeyService.instance.isArmed, isFalse);
+      });
+
+      sessionTest('$key，原来是没有文字的错误：照常开始', (tester) async {
+        pipeline.startError = PipelineError.audioInitFailed;
+        unawaited(controller.toggle());
+        await run(tester, 300);
+        expectCard(find.text('刷新检测'));
+        pipeline.startError = PipelineError.none;
+        await closing(tester);
+        press();
+        await closed(tester);
+        expect(pipeline.starts, 2);
+        expect(controller.state, HotkeyState.recording);
+        expectDot(tester, OrbPhase.preparing);
+      });
+    }
+
+    sessionTest('放弃之后再按一次：开始一次', (tester) async {
+      await closing(tester);
+      unawaited(controller.show());
+      await run(tester, 10);
+      unawaited(controller.hide());
+      await run(tester, 10);
+      unawaited(controller.show());
+      await closed(tester);
+      expect(pipeline.starts, 1);
+      expect(controller.state, HotkeyState.recording);
+    });
+
+    sessionTest('设置开着时按键：照旧说明原因，不录音', (tester) async {
+      tray.onShowSettings!();
+      await run(tester, 1000);
+      unawaited(controller.toggle());
+      await run(tester, 500);
+      expect(pipeline.starts, 0);
+      expect(CancelKeyService.instance.isArmed, isFalse);
+      service.onConfigurationClose!();
+      await run(tester, 1000);
+      expect(pipeline.starts, 0, reason: '关闭之前的按键不补');
+    });
+  });
+
+  group('错误卡片的重新下载', () {
+    for (final (type, name) in [
+      (CapsuleErrorType.modelNotFound, '没有模型'),
+      (CapsuleErrorType.modelIncomplete, '模型不完整'),
+      (CapsuleErrorType.modelLoadFailed, '加载失败'),
+    ]) {
+      sessionTest('$name：打开正在用的引擎的页面', (tester) async {
+        final settings = SettingsService.instance..resetForTest();
+        addTearDown(settings.resetForTest);
+        settings.setActualEngineType(EngineType.sensevoice);
+        expect(settings.engineType, isNot(EngineType.sensevoice));
+        mapped = true;
+        unawaited(service.show());
+        states.add(CapsuleStateData.error(type));
+        await run(tester, 400);
+        await tester.tap(find.text('重新下载'));
+        await run(tester, 1000);
+        expect(
+            tester.widget<SettingsWindow>(find.byType(SettingsWindow))
+                .initialEngine,
+            EngineType.sensevoice);
       });
     }
   });

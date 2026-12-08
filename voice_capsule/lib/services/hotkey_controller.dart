@@ -90,12 +90,13 @@ class HotkeyController {
   /// 正在处理的按键，不为 null 时忽略新的按键。取消录音会放开它，
   /// 被取消的按键返回时据此不影响后来的按键
   Object? _keyOperation;
-  DateTime? _lastHotkeyTime; // 防抖：记录上次按键时间
-  static const _debounceMs = 300; // 防抖间隔（毫秒）
 
   /// 提交流程取消标志：用户按 Esc 放弃本次输入，文本直接丢弃，不保存、不上屏
   bool _submitCancelled = false;
   int _submissionId = 0;
+
+  /// 这个会话已经按 Esc 作废，迟到的中断事件不能把文字带回来
+  int? _discarded;
 
   /// 待开始的录音：记下它在等哪个会话结束，那个会话被取代后自动失效
   int? _pendingStart;
@@ -132,6 +133,10 @@ class HotkeyController {
 
   /// 最近一次发给界面的状态
   CapsuleStateData _lastState = CapsuleStateData.idle();
+
+  /// 设置窗口正在关闭，以及在等它关完的按键，见 [_waitForConfiguration]
+  bool _configurationClosing = false;
+  Completer<bool>? _configurationWait;
 
   bool _configurationOpen = false;
   bool get configurationOpen => _configurationOpen;
@@ -172,7 +177,7 @@ class HotkeyController {
   /// 期间 Esc / 任意快捷键只取消润色 (上屏原文)，不丢弃文本、不开始新录音
   PolishCancel? _polishCancel;
 
-  /// 最近一次上屏时的原文 (经过规则后处理，未经过润色)，只保存在内存中
+  /// 最近一次上屏或留在卡片里的原文 (经过规则后处理，未经过润色)，只保存在内存中
   String? _lastOriginalText;
 
   /// 润色回退为原文时回调 (用户取消除外)；在本次上屏结束后调用，避免抢焦点
@@ -190,7 +195,7 @@ class HotkeyController {
   /// Story 3-7: 获取保存的文本 (用于复制/重试)
   String? get preservedText => _lastRecognizedText;
 
-  /// 最近一次上屏时的原文 (未经过润色)
+  /// 最近一次上屏或留在卡片里的原文 (未经过润色)
   String? get lastOriginalText => _lastOriginalText;
 
   // ===== 公开的控制方法 (供 CommandServer 调用) =====
@@ -206,18 +211,10 @@ class HotkeyController {
   /// 显示窗口并开始录音；正在提交时等它结束再开始，不打断它
   Future<void> show() async {
     _talkKeyHeld = true;
-    final cancelling = _cancelOperation;
-    if (cancelling != null) {
-      // 取消完成之前又松开或按了 Esc，就不再开始
-      final session = _submissionId;
-      if (_pendingStart == session) return;
-      _pendingStart = session;
-      await cancelling;
-      if (_pendingStart != session) return;
-      _pendingStart = null;
-    }
+    if (_cancelOperation != null && !await _waitForCancel()) return;
     // 润色中：取消润色、上屏原文，不打断提交、不开始新录音
     if (_cancelPolish()) return;
+    if (_configurationClosing && !await _waitForConfiguration()) return;
     if (_copying != null && !await _waitForCopy()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
@@ -234,6 +231,41 @@ class HotkeyController {
       // 等待期间 Esc 也要能取消
       CancelKeyService.instance.arm();
     }
+  }
+
+  /// 取消还没完成时按了键：等它完成再开始，返回能不能开始
+  ///
+  /// 期间松开说话键、按 Esc 或打开设置都会放弃，见 [dropPendingStart]。
+  Future<bool> _waitForCancel() async {
+    final session = _submissionId;
+    if (_pendingStart == session) return false;
+    _pendingStart = session;
+    // 上一次的 Esc 已经归还，再按一次要能放弃这次开始
+    CancelKeyService.instance.arm();
+    await _cancelOperation;
+    if (_pendingStart != session) return false;
+    _pendingStart = null;
+    return true;
+  }
+
+  /// 归还 Esc；有待开始的录音时仍要能用它放弃
+  void _disarmUnlessPending() {
+    if (_pendingStart != _submissionId) CancelKeyService.instance.disarm();
+  }
+
+  /// 设置窗口正在关闭时按了键：等它关完，返回能不能开始
+  Future<bool> _waitForConfiguration() {
+    if (_configurationWait != null) return Future.value(false);
+    CancelKeyService.instance.arm();
+    return (_configurationWait = Completer<bool>()).future;
+  }
+
+  void _endConfigurationWait({required bool start}) {
+    final wait = _configurationWait;
+    if (wait == null) return;
+    _configurationWait = null;
+    CancelKeyService.instance.disarm();
+    wait.complete(start);
   }
 
   /// 复制卡片里的文字时按了键：等结果再开始录音，返回能不能开始
@@ -265,9 +297,13 @@ class HotkeyController {
   /// 放弃待开始的录音，正在提交的文字不受影响 (打开设置、退出应用时调用)
   void dropPendingStart() {
     _endCopyWait(start: false);
+    _endConfigurationWait(start: false);
     final pending = _pendingStart;
     _pendingStart = null;
-    if (pending != null && pending == _committing && pending == _submissionId) {
+    if (pending == null || pending != _submissionId) return;
+    if (pending == _committing) {
+      _returnEsc();
+    } else if (_cancelOperation != null) {
       CancelKeyService.instance.disarm();
     }
   }
@@ -334,12 +370,12 @@ class HotkeyController {
     _cloudLimitTimer?.cancel();
     if (configurationOpen) return;
     if (_pipeline?.isCloud == true && _state == HotkeyState.submitting) {
-      final id = ++_submissionId;
+      final id = _discarded = ++_submissionId;
       _keyOperation = null;
       _submitCancelled = true;
       await _pipeline?.cancel();
       if (id != _submissionId) return;
-      CancelKeyService.instance.disarm();
+      _disarmUnlessPending();
       await _hideAndBecomeIdle();
       return;
     }
@@ -350,7 +386,7 @@ class HotkeyController {
 
     switch (_state) {
       case HotkeyState.recording:
-        final cancelledSession = ++_submissionId;
+        final cancelledSession = _discarded = ++_submissionId;
         // 流水线可能还在启动，不能让它挡住之后的按键
         _keyOperation = null;
         CancelKeyService.instance.disarm();
@@ -373,6 +409,7 @@ class HotkeyController {
         break;
       case HotkeyState.submitting:
         _submitCancelled = true;
+        _discarded = _submissionId;
         // 麦克风没有反应时，作废不用等到时限
         _pipeline?.abandonStop();
         break;
@@ -442,16 +479,37 @@ class HotkeyController {
     await _hideAndBecomeIdle();
   }
 
+  /// 关闭设置窗口：[close] 进行期间的按键在关完之后生效，先让没有处理的文字回来
+  Future<void> closeConfiguration(Future<void> Function() close) async {
+    _configurationClosing = true;
+    try {
+      await close();
+    } finally {
+      _configurationClosing = false;
+      // 没有关成，设置还占着窗口
+      if (configurationOpen) _endConfigurationWait(start: false);
+    }
+    await restoreAfterConfiguration();
+  }
+
   /// 设置窗口关闭后，把还没处理的文字带回屏幕，不自动提交
   ///
   /// 没有文字的错误不再显示：原因可能已在设置里解决，下次按键会重新检查。
+  /// 关闭期间按过键时，文字没有回来才开始录音。
   Future<void> restoreAfterConfiguration() async {
     final notice = _lastState;
     if (_state != HotkeyState.idle || notice.state != CapsuleState.error) {
+      _endConfigurationWait(start: _state == HotkeyState.idle);
       return;
     }
     final text = notice.preservedText ?? '';
-    if (text.isEmpty || text != _lastRecognizedText) return dismissError();
+    if (text.isEmpty || text != _lastRecognizedText) {
+      // 不等隐藏完成：期间又按的键会先开始，等待的按键再执行就成了停止
+      final dismissed = dismissError();
+      _endConfigurationWait(start: true);
+      return dismissed;
+    }
+    _endConfigurationWait(start: false);
     // 先发状态再显示：显示期间按键开始的新录音不会被旧卡片覆盖
     _updateState(notice);
     // 在设置里切换识别引擎会把托盘恢复正常
@@ -517,10 +575,11 @@ class HotkeyController {
   /// AC2: 按下 Right Alt 键时自动开始录音
   /// AC3: 正在录音时再次按下 Right Alt 立即停止录音
   Future<void> _onHotkeyPressed({SubmitMode mode = SubmitMode.plain}) async {
-    await _cancelOperation;
+    if (_cancelOperation != null && !await _waitForCancel()) return;
     // 润色中按任意模式的快捷键：等同 Esc，取消润色、上屏原文
     // (须在 _keyOperation 之前判断：润色期间上一次按键仍在处理中)
     if (_cancelPolish()) return;
+    if (_configurationClosing && !await _waitForConfiguration()) return;
     if (configurationOpen) {
       await onRecordingBlocked?.call();
       return;
@@ -584,11 +643,14 @@ class HotkeyController {
   Future<void> _startRecording({bool heldToTalk = false}) async {
     await _cancelOperation;
     if (configurationOpen) {
+      CancelKeyService.instance.disarm();
       await onRecordingBlocked?.call();
       return;
     }
     if (SettingsService.instance.actualEngineType == EngineType.deepseek &&
         !SettingsService.instance.hasDeepSeekConfig) {
+      // 等待取消时已经捕获，没有开始就归还
+      CancelKeyService.instance.disarm();
       TrayService.instance.onShowDeepSeekSettings?.call();
       return;
     }
@@ -753,9 +815,11 @@ class HotkeyController {
     final submission = ++_submissionId;
     _state = HotkeyState.submitting;
     _submitCancelled = false;
-    _updateState(CapsuleStateData.processing(text: text));
-    // 润色期间要能用 Esc 取消
-    if (mode != SubmitMode.plain) CancelKeyService.instance.arm();
+    // 润色期间要能用 Esc 取消；普通键直接上屏，不捕获
+    final plain = mode == SubmitMode.plain;
+    _updateState(CapsuleStateData.processing(text: text)
+        .copyWith(escReturned: plain));
+    if (!plain) CancelKeyService.instance.arm();
     try {
       await _deliver(text, mode, submission);
     } finally {
@@ -778,23 +842,35 @@ class HotkeyController {
 
     // 即将上屏，把 Esc 还给应用；有待开始的录音时仍要能取消
     _committing = submission;
-    if (_pendingStart != submission) CancelKeyService.instance.disarm();
+    if (_pendingStart != submission) _returnEsc();
 
     // 记住本次上屏的原文 (供托盘"复制上一次原文")
-    if (finalText.isNotEmpty) {
-      final hadOriginal = _lastOriginalText?.isNotEmpty ?? false;
-      _lastOriginalText = finalText;
-      // 菜单项只在第一次有原文时从禁用变为可用，之后点击时才读取文本，无需每次重建
-      if (!hadOriginal) {
-        unawaited(rebuildTrayMenu().catchError((Object e) {
-          // ignore: avoid_print
-          print('[HotkeyController] ⚠️ 重建托盘菜单失败: $e');
-        }));
-      }
-    }
+    _rememberOriginal(finalText);
 
     await _commit(commitText, submission);
     _noticeIncomplete(submission);
+  }
+
+  /// 上屏期间把 Esc 还给应用，还在屏幕上的卡片不再提示按它
+  void _returnEsc() {
+    CancelKeyService.instance.disarm();
+    if (_lastState.recognizedText.isNotEmpty && !_lastState.escReturned) {
+      _updateState(_lastState.copyWith(escReturned: true));
+    }
+  }
+
+  /// 没有文字时保留上一次的
+  void _rememberOriginal(String text) {
+    if (text.isEmpty) return;
+    final hadOriginal = _lastOriginalText?.isNotEmpty ?? false;
+    _lastOriginalText = text;
+    // 菜单项只在第一次有原文时从禁用变为可用，之后点击时才读取文本，无需每次重建
+    if (!hadOriginal) {
+      unawaited(rebuildTrayMenu().catchError((Object e) {
+        // ignore: avoid_print
+        print('[HotkeyController] ⚠️ 重建托盘菜单失败: $e');
+      }));
+    }
   }
 
   /// 停止流水线，返回识别结果；已取消、已被取代或出错时处理好，返回 null
@@ -1009,6 +1085,8 @@ class HotkeyController {
           message: error.message(lang.isZh)));
     } else if (text.isNotEmpty) {
       _lastRecognizedText = text;
+      // 按键开始新录音会盖掉卡片，之后仍能从托盘取回
+      _rememberOriginal(text);
       _textIncomplete = error is RecordingFailedException ||
           error is MicrophoneStalledException;
       // 这个类型的卡片有复制、重试提交和放弃
@@ -1032,7 +1110,7 @@ class HotkeyController {
   Future<bool> _finishIfCancelled() async {
     if (!_submitCancelled) return false;
     _submitCancelled = false;
-    CancelKeyService.instance.disarm();
+    _disarmUnlessPending();
     // ignore: avoid_print
     print('[HotkeyController] 🚫 提交已被用户取消');
     await _hideAndBecomeIdle();
@@ -1238,6 +1316,8 @@ class HotkeyController {
 
   /// 录音途中断开、没有反应或出错，流水线已经停止采集。文字留在卡片里，不自动上屏
   void _onInterrupted(EndpointEvent event) {
+    // 取消从隐藏窗口开始，流水线随后才停，期间仍可能中断
+    if (_state == HotkeyState.idle || _discarded == _submissionId) return;
     if (event.isUploadPending) {
       // 已经在停止时，由停止的一方上传
       if (_state == HotkeyState.recording) unawaited(_uploadInterrupted(event));
@@ -1291,6 +1371,7 @@ class HotkeyController {
     }
     _lastPreviewText = '';
     _lastRecognizedText = text;
+    _rememberOriginal(text);
     _textIncomplete = true;
     _state = HotkeyState.idle; // 允许用户重新触发
     _updateState(CapsuleStateData.error(
@@ -1438,6 +1519,8 @@ class HotkeyController {
     _keyOperation = null;
     _lastState = CapsuleStateData.idle();
     _abandonCopy();
+    _endConfigurationWait(start: false);
+    _configurationClosing = false;
     _pendingStart = null;
     _talkKeyHeld = false;
     _submitCancelled = false;
@@ -1446,6 +1529,7 @@ class HotkeyController {
     _pendingPolishFallback = null;
     _polisher = null;
     _lastOriginalText = null;
+    _lastRecognizedText = null;
     _state = HotkeyState.idle;
   }
 }

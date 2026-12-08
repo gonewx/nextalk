@@ -508,14 +508,21 @@ class _VoiceCardState extends State<_VoiceCard> {
             color: CapsuleColors.success, fontSize: 13, height: 1.5, letterSpacing: 0),
       );
     }
-    // 收尾 (processing) 期间 Esc 仍会放弃本次输入，所以提示保留
-    return Text(
-      lang.tr(widget.data.state == CapsuleState.polishing
-          ? 'esc_use_original_hint'
-          : 'esc_cancel_hint'),
-      textAlign: TextAlign.right,
-      style: const TextStyle(
-          color: CapsuleColors.textHint, fontSize: 12, height: 1.6, letterSpacing: 0),
+    // 收尾 (processing) 期间 Esc 仍会放弃本次输入，所以提示保留；
+    // 开始上屏后不显示，但留着位置，卡片不变大小
+    return Visibility(
+      visible: !widget.data.escReturned,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: Text(
+        lang.tr(widget.data.state == CapsuleState.polishing
+            ? 'esc_use_original_hint'
+            : 'esc_cancel_hint'),
+        textAlign: TextAlign.right,
+        style: const TextStyle(
+            color: CapsuleColors.textHint, fontSize: 12, height: 1.6, letterSpacing: 0),
+      ),
     );
   }
 }

@@ -110,6 +110,7 @@ class CapsuleStateData {
     this.polishPartial = '',
     this.polishStage,
     this.toggleCommits = false,
+    this.escReturned = false,
   });
 
   final CapsuleState state;
@@ -135,6 +136,9 @@ class CapsuleStateData {
   /// 录音中断的卡片：用户可能没看到，还以为在录音，下一次切换键仍然是停止，
   /// 上屏 [preservedText]。卡片以任何方式结束，这个约定也就结束
   final bool toggleCommits;
+
+  /// 正在上屏，Esc 已经还给用户的应用：卡片不再提示按它
+  final bool escReturned;
 
   /// 错误卡片上是否有操作按钮
   /// Story 3-7 AC10: 有按钮的错误等用户处理，没有按钮的到时自动消失
@@ -269,6 +273,7 @@ class CapsuleStateData {
     String? polishPartial,
     PolishStage? polishStage,
     bool? toggleCommits,
+    bool? escReturned,
   }) {
     return CapsuleStateData(
       state: state ?? this.state,
@@ -281,6 +286,7 @@ class CapsuleStateData {
       polishPartial: polishPartial ?? this.polishPartial,
       polishStage: polishStage ?? this.polishStage,
       toggleCommits: toggleCommits ?? this.toggleCommits,
+      escReturned: escReturned ?? this.escReturned,
     );
   }
 
@@ -297,7 +303,8 @@ class CapsuleStateData {
         other.polished == polished &&
         other.polishPartial == polishPartial &&
         other.polishStage == polishStage &&
-        other.toggleCommits == toggleCommits;
+        other.toggleCommits == toggleCommits &&
+        other.escReturned == escReturned;
   }
 
   @override
@@ -311,7 +318,8 @@ class CapsuleStateData {
       polished.hashCode ^
       polishPartial.hashCode ^
       polishStage.hashCode ^
-      toggleCommits.hashCode;
+      toggleCommits.hashCode ^
+      escReturned.hashCode;
 
   @override
   String toString() =>

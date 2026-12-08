@@ -372,6 +372,10 @@ class _NextalkAppState extends State<NextalkApp> {
   Future<void> _closeSettings() async {
     if (!mounted || _windowTransition || _settingsBusy) return;
     _windowTransition = true;
+    await HotkeyController.instance.closeConfiguration(_hideSettings);
+  }
+
+  Future<void> _hideSettings() async {
     final window = WindowService.instance;
     try {
       await window.hide();
@@ -392,7 +396,6 @@ class _NextalkAppState extends State<NextalkApp> {
     } finally {
       _windowTransition = false;
     }
-    await HotkeyController.instance.restoreAfterConfiguration();
   }
 
   void _showInitWizard({EngineType? targetEngine}) {
@@ -627,8 +630,8 @@ class _NextalkAppState extends State<NextalkApp> {
               // 直接显示初始化向导，不需要先隐藏窗口
               // 恢复托盘状态
               TrayService.instance.updateStatus(TrayStatus.normal);
-              // 使用当前配置的引擎类型
-              final currentEngine = SettingsService.instance.engineType;
+              // 出错的是正在用的引擎，没有保存过引擎时与配置的可能不同
+              final currentEngine = SettingsService.instance.actualEngineType;
               _showInitWizard(targetEngine: currentEngine);
             },
             isPrimary: true,
@@ -667,8 +670,8 @@ class _NextalkAppState extends State<NextalkApp> {
             label: l10n?.actionRedownload ?? '重新下载',
             onPressed: () {
               TrayService.instance.updateStatus(TrayStatus.normal);
-              // 使用当前配置的引擎类型
-              final currentEngine = SettingsService.instance.engineType;
+              // 出错的是正在用的引擎，没有保存过引擎时与配置的可能不同
+              final currentEngine = SettingsService.instance.actualEngineType;
               _showInitWizard(targetEngine: currentEngine);
             },
             isPrimary: true,
