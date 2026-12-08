@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2024 Nextalk Project
- * SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-License-Identifier: MIT
  *
  * SCP-002 极简架构：
  * - 只保留文本接收和上屏功能

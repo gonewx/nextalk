@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2024 Nextalk Project
- * SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-License-Identifier: MIT
  *
  * Nextalk Fcitx5 Addon - 语音识别文本提交插件
  *
