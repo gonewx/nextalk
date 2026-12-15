@@ -17,6 +17,36 @@ typedef ModelSwitchCallback = Future<void> Function(ModelType newType);
 /// 引擎切换回调类型 (Story 2-7: Zipformer ↔ SenseVoice)
 typedef EngineSwitchCallback = Future<void> Function(EngineType newType);
 
+/// settings.yaml 读取失败的原因
+///
+/// 只保存行号和解析器的简短说明，不保存文件内容：文件里可能有 API Key
+class ConfigParseError {
+  const ConfigParseError({this.line, this.message});
+
+  /// 出错的行号 (从 1 开始)；不是格式问题 (如编码错误) 时为 null
+  final int? line;
+
+  /// 解析器给出的简短说明，不含文件内容
+  final String? message;
+
+  /// 给用户看的说明：哪里错了、现在用的是什么、怎么恢复
+  String describe({required bool isZh}) {
+    final path = SettingsConstants.settingsFilePath;
+    if (isZh) {
+      final where = line == null ? '无法读取' : '第 $line 行附近格式有误';
+      return '配置文件 $path $where，其中的设置都没有生效，'
+          '现在用的是默认设置。常见原因是引号没有成对，或用了中文引号“”。'
+          '改好后重启 Nextalk。';
+    }
+    final where = line == null
+        ? 'could not be read'
+        : 'has a format error near line $line';
+    return 'The config file $path $where. None of its settings are in effect; '
+        'defaults are used. A common cause is an unpaired quote or a '
+        'Chinese quote mark “”. Restart Nextalk after fixing it.';
+  }
+}
+
 /// 设置服务
 ///
 /// 管理应用配置，支持:
@@ -36,6 +66,10 @@ class SettingsService {
 
   // 由 YAML `text:` 节构建的文本后处理器 (配置重载时失效)
   TextPostProcessor? _textPostProcessor;
+
+  /// settings.yaml 读取失败时不为 null：文件里的设置都没有生效，用的是默认值。
+  /// 每次成功读取后清除
+  final ValueNotifier<ConfigParseError?> configParseError = ValueNotifier(null);
 
   /// 实际运行的引擎类型 (运行时状态，可能因回退与配置不同)
   /// 这是引擎状态的**单一来源**，所有组件都应从这里读取
@@ -79,6 +113,7 @@ class SettingsService {
     _prefs = null;
     _yamlConfig = null;
     _actualEngineType = null;
+    configParseError.value = null;
   }
 
   /// 初始化设置服务
@@ -179,12 +214,46 @@ class SettingsService {
         final yaml = loadYaml(content);
         if (yaml is YamlMap) {
           _yamlConfig = _yamlToMap(yaml);
+        } else if (yaml != null) {
+          // 顶层不是 `键: 值` (如写成了列表)，整份配置都用不上
+          _yamlConfig = null;
+          configParseError.value = const ConfigParseError(
+              line: 1, message: 'Top level is not a mapping.');
+          return;
         }
       }
-    } catch (e) {
-      debugPrint('SettingsService: 加载 YAML 配置失败，请检查格式');
+      configParseError.value = null;
+    } on YamlException catch (e) {
+      // 不用 e.toString()：它会带出文件里出错的那一行
+      final parsed = e.span == null ? null : e.span!.start.line + 1;
+      // 引号没闭合时解析器报在文件末尾，指向引号不成对的那一行更有用
+      final unpaired = _firstUnpairedQuoteLine();
+      final line = unpaired != null && (parsed == null || unpaired <= parsed)
+          ? unpaired
+          : parsed;
+      debugPrint('SettingsService: 加载 YAML 配置失败，第 $line 行附近: ${e.message}');
       _yamlConfig = null;
+      configParseError.value = ConfigParseError(line: line, message: e.message);
+    } catch (e) {
+      debugPrint('SettingsService: 加载 YAML 配置失败: ${e.runtimeType}');
+      _yamlConfig = null;
+      configParseError.value = const ConfigParseError();
     }
+  }
+
+  /// 第一个双引号个数为奇数的行 (从 1 开始)，跳过注释行；没有时为 null
+  int? _firstUnpairedQuoteLine() {
+    try {
+      final lines =
+          File(SettingsConstants.settingsFilePath).readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final text = lines[i];
+        if (text.trimLeft().startsWith('#')) continue;
+        final quotes = RegExp(r'(?<!\\)"').allMatches(text).length;
+        if (quotes.isOdd) return i + 1;
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// 将 YamlMap 转换为普通 Map

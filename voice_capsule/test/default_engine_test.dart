@@ -414,13 +414,20 @@ void main() {
                   onBusyChanged: (_) {})));
           await tester.pump();
           await choose();
-          expect(find.textContaining(text), findsOneWidget);
-          expect(find.textContaining('settings.yaml'), findsOneWidget);
+          // 顶部常驻的配置错误说明之外，切换失败也说明原因
+          final banner = find.byKey(const ValueKey('config-parse-error'));
+          int outsideBanner(Finder f) =>
+              f.evaluate().length -
+              find.descendant(of: banner, matching: f).evaluate().length;
+          expect(banner, findsOneWidget);
+          expect(outsideBanner(find.textContaining(text)), 1);
+          expect(outsideBanner(find.textContaining('settings.yaml')), 1);
           expect(file.readAsStringSync(), yaml);
 
           file.writeAsStringSync('model:\n  type: int8\n');
           await choose();
           expect(find.textContaining(text), findsNothing);
+          expect(banner, findsNothing);
           expect(settings.savedEngineType, s);
         }
       }

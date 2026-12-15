@@ -224,6 +224,29 @@ class _SettingsWindowState extends State<SettingsWindow> {
                   ]),
                 ])),
         const Divider(height: 1),
+        ValueListenableBuilder<ConfigParseError?>(
+            valueListenable: SettingsService.instance.configParseError,
+            builder: (context, error, _) => error == null
+                ? const SizedBox.shrink()
+                : Semantics(
+                    liveRegion: true,
+                    child: Container(
+                        key: const ValueKey('config-parse-error'),
+                        color: const Color(0xFF4A2323),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                        child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.error_outline,
+                                  color: Color(0xFFEF5350), size: 22),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                  child: SelectableText(
+                                      error.describe(isZh: isZh),
+                                      style: const TextStyle(
+                                          color: Colors.white))),
+                            ])))),
         if (widget.recordingRequested)
           RecordingBlockedNotice(
               key: ValueKey(widget.recordingHintRevision),

@@ -5,6 +5,7 @@ import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/services/hotkey_service.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
+import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/ui/settings/settings_window.dart';
 import 'package:voice_capsule/ui/settings/shortcut_section.dart';
 import 'package:voice_capsule/ui/settings/zipformer_section.dart';
@@ -138,5 +139,27 @@ void main() {
     ];
     expect(boxes.map((b) => b.left).toSet(), hasLength(1));
     expect(boxes.map((b) => b.right).toSet(), hasLength(1));
+  });
+
+  testWidgets('配置文件写错时在设置窗口顶部说明，改好后消失', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    LanguageService.instance.localeNotifier.value = const Locale('zh');
+    final error = SettingsService.instance.configParseError;
+    addTearDown(() => error.value = null);
+    error.value = const ConfigParseError(line: 24, message: 'Unexpected end of file.');
+    await tester.pumpWidget(MaterialApp(
+        home: SettingsWindow(
+            modelManager: _Models(),
+            onClose: () {},
+            onBusyChanged: (_) {},
+            initialGeneral: true)));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('config-parse-error')), findsOneWidget);
+    expect(find.textContaining('第 24 行附近格式有误'), findsOneWidget);
+    error.value = null;
+    await tester.pump();
+    expect(find.byKey(const ValueKey('config-parse-error')), findsNothing);
   });
 }

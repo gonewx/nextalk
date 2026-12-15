@@ -560,6 +560,18 @@ Future<void> main(List<String> args) async {
     await LanguageService.instance.initialize();
     DiagnosticLogger.instance.info('main', '语言服务初始化完成');
 
+    // settings.yaml 写错时整份配置都不生效，程序在托盘里看不出来，主动提醒
+    final configError = SettingsService.instance.configParseError.value;
+    if (configError != null) {
+      DiagnosticLogger.instance.warn(
+          'main',
+          configError.line == null
+              ? '配置文件无法读取'
+              : '配置文件格式有误，第 ${configError.line} 行附近');
+      unawaited(_notifyDesktop(configError.describe(isZh: true),
+          configError.describe(isZh: false)));
+    }
+
     // 3. 初始化托盘服务 (必须在 WindowService 和 SettingsService 之后)
     // 如果设置了 NEXTALK_NO_TRAY=1 环境变量，跳过托盘初始化 (解决某些环境下的段错误)
     _logStage('托盘');

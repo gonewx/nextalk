@@ -387,6 +387,7 @@ typedef AcceptWaveformDart = void Function(Pointer<Void> stream, int sampleRate,
 
 **架构设计**:
 * **双层存储**: 运行时配置用 `SharedPreferences`，高级配置用 YAML 文件。
+* **配置出错可见**: YAML 解析失败时整份文件不生效，`SettingsService.configParseError` 记下出错行号（引号没闭合时指向第一行双引号不成对的行）。启动时发桌面通知，设置窗口顶部常驻提示；只记行号和解析器说明，不记文件内容（文件里可能有 API Key）。
 * **热切换**: 支持运行时切换引擎，无需重启应用；在设置里选的 Zipformer 版本重启后生效。
 * **XDG 规范**: 配置文件路径遵循 XDG Base Directory 规范。
 

@@ -387,6 +387,7 @@ The settings service provides engine/model selection and advanced configuration 
 
 **Architecture Design**:
 * **Dual-layer Storage**: Runtime config uses `SharedPreferences`; advanced config uses a YAML file.
+* **Visible Config Errors**: When the YAML fails to parse, the whole file is ignored and `SettingsService.configParseError` records the line (for an unclosed quote, the first line with an unpaired `"`). A desktop notification is sent at startup and the settings window shows a banner at the top. Only the line and the parser's message are kept, never the file's contents, which may hold an API key.
 * **Hot Switch**: Engines switch at runtime without an app restart; a Zipformer variant chosen in Settings takes effect after a restart.
 * **XDG Spec**: Config file path follows the XDG Base Directory specification.
 

@@ -470,6 +470,19 @@ nextalk audio --list  # List devices detected by the app
 pactl list sources    # System-level debug command
 ```
 
+### Config Changes Have No Effect
+
+If `~/.config/nextalk/settings.yaml` has a format error, none of its settings take effect and defaults are used. Nextalk shows a desktop notification at startup, and the settings window shows the line with the error at the top. A common cause is an unpaired quote, or a Chinese quote mark `“”` in place of `"`:
+
+```yaml
+text:
+  replacements:
+    "get hub": "GitHub“   # wrong: ends with a Chinese quote mark
+    "get hub": "GitHub"   # right
+```
+
+Restart Nextalk after fixing it.
+
 ## Contributing
 
 Contributions, bug reports, and suggestions are welcome!
