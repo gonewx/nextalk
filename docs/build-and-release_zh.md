@@ -12,7 +12,7 @@
 
 ## v0.4.0 发布补充
 
-当前应用版本为 **0.4.0+1**，插件版本为 **0.3.1**。下文旧版本号用于演示递增规则；实际版本以 `version.yaml` 为准。
+下文旧版本号用于演示递增规则，实际应用和插件版本以 `version.yaml` 为准。
 
 - **先提交功能改动**：`release.sh` 仅提交 `version.yaml`、`README.md` 和 `README_zh.md`，不会代为提交功能代码。发布前也应同步中英文使用说明、架构文档、`CHANGELOG.md` 和 GitHub Release 正文。
 - **版本同步**：脚本不直接更新 `pubspec.yaml`，CI 构建时会同步。维护者应确保仓库中的 `pubspec.yaml` 也与新版本一致。

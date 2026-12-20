@@ -3,10 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/app/nextalk_app.dart';
-import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/state/capsule_state.dart';
 import 'package:voice_capsule/ui/voice_card.dart';
 import 'package:voice_capsule/ui/voice_orb.dart';
+
+import '../helpers/ready_model_manager.dart';
 
 /// 辅助函数: 验证文本显示在卡片中
 void expectTextInCard(WidgetTester tester, String text) {
@@ -23,25 +24,15 @@ void expectDotOnly(WidgetTester tester) {
   expect(find.byType(Text), findsNothing);
 }
 
-/// 测试用 ModelManager，模拟模型已就绪状态
-class TestModelManager extends ModelManager {
-  final bool _modelReady;
-
-  TestModelManager({bool modelReady = true}) : _modelReady = modelReady;
-
-  @override
-  bool get isModelReady => _modelReady;
-}
-
 void main() {
   group('NextalkApp', () {
     late StreamController<CapsuleStateData> stateController;
-    late TestModelManager testModelManager;
+    late ReadyModelManager testModelManager;
 
     setUp(() {
       stateController = StreamController<CapsuleStateData>.broadcast();
       // 默认模拟模型已就绪，显示正常胶囊 UI
-      testModelManager = TestModelManager(modelReady: true);
+      testModelManager = ReadyModelManager();
     });
 
     tearDown(() async {

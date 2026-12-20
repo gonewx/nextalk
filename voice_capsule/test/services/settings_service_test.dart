@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/services/settings_service.dart';
+import 'package:yaml/yaml.dart';
 
 /// Story 2-7 Task 5: 设置服务测试
 void main() {
@@ -163,24 +164,15 @@ void main() {
   });
 
   group('YAML 配置结构', () {
-    test('defaultSettingsYaml 是有效的 YAML 格式', () {
-      // 验证 YAML 结构可以被正确解析
-      // 这里只做基本格式检查，实际解析在 SettingsService 中
-      final yaml = SettingsConstants.defaultSettingsYaml;
-
-      // 检查缩进结构
-      expect(yaml.contains('\n  '), isTrue); // 二级缩进
-      expect(yaml.contains('\n    '), isTrue); // 三级缩进
-
-      // 检查关键配置项存在
-      expect(yaml.contains('model:'), isTrue);
-      expect(yaml.contains('engine:'), isTrue);
-      expect(yaml.contains('zipformer:'), isTrue);
-      expect(yaml.contains('sensevoice:'), isTrue);
-      // SCP-002 已移除配置侧快捷键同步，defaultSettingsYaml 不再含 hotkey 块。
-      // 保留负向断言，防止未来误混入 hotkey 配置块。
-      expect(yaml.contains('hotkey:'), isFalse);
-    });
+    for (final zh in [true, false]) {
+      test('${zh ? "中文" : "英文"}默认配置包含模型结构且没有快捷键配置块', () {
+        final config = loadYaml(SettingsConstants.settingsYaml(zh: zh)) as YamlMap;
+        final model = config['model'] as YamlMap;
+        expect(model.keys, containsAll(['engine', 'zipformer', 'sensevoice']));
+        // 英文注释也可能出现 hotkey:，只检查真正的配置键。
+        expect(config.containsKey('hotkey'), isFalse);
+      });
+    }
 
     test('zipformer 配置块包含 custom_url，版本在设置里选，不写 type', () {
       final yaml = SettingsConstants.defaultSettingsYaml;
