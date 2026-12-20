@@ -136,6 +136,7 @@ python3 tests/compatibility/run.py --suite kwin kwin-firefox --portal --strict -
 | --- | --- |
 | `case=session` 或没有后端记录 | 先读 `reason` 和该组的 `<suite>.log`，确认驱动、合成器和接收程序能启动。虚拟机改查 `prepare.log` 或 `test.log` |
 | KDE 无插件用例没有取得键盘权限 | 检查 KDE Portal 后端和 RemoteDesktop 键盘能力。如果桌面要求交互，改用可见模式 |
+| Firefox 还没有输入焦点 | `page_loaded` 表示浏览器已请求测试页，`page_reported` 表示脚本已回传状态。两项均为真时检查输入框焦点和 AT-SPI 窗口状态 |
 | `keyboard_authorized=true`，但未确认焦点 | 核对网页是否就绪、是否有首次启动弹窗，以及 AT-SPI 是否能找到活动窗口。缺少某个字段只表示没有记录该检查 |
 | `outcome=submitted`，用例仍然失败 | 对照 `expected_chars`、`received_chars` 和 `exact`。后端接受提交后，接收器仍需逐字校验。长度相同也可能内容不同 |
 | `outcome=uncertain` | 无法确认是否送达，先看目标内容，避免直接重发造成重复输入 |

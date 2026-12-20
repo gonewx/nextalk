@@ -111,7 +111,7 @@ def read_result(proc, timeout):
 def browser_page():
     """仅在回环接口提供一次性测试页，直接从 textarea 取值，避免窗口标题缓存。"""
     path = "/" + secrets.token_hex(16)
-    state = {"ready": False, "value": "", "seq": -1}
+    state = {"loaded": False, "ready": False, "value": "", "seq": -1}
     page = b"""<!doctype html><meta charset=utf-8><title>nt-browser</title>
     <textarea autofocus></textarea><script>
     const t = document.querySelector('textarea');
@@ -133,6 +133,7 @@ def browser_page():
             if self.path != path:
                 self.send_error(404)
                 return
+            state["loaded"] = True
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -500,7 +501,12 @@ class Session:
                 check(browser.poll() is None, "浏览器提前退出")
                 return state["ready"]
 
-            wait(ready, 30, "网页输入框未就绪")
+            try:
+                wait(ready, 60 if native else 30, "网页输入框未获焦")
+            finally:
+                self.row.update(
+                    page_loaded=state["loaded"], page_reported=state["seq"] >= 0
+                )
             if native:
 
                 def active_firefox():
@@ -811,6 +817,22 @@ class Session:
                                 target_display="Wayland",
                             )
                         if self.suite == "kwin-firefox":
+                            if not self.args.portal:
+                                # Xvfb 没有窗口管理器，显式聚焦本轮嵌套合成器。
+                                # Firefox 仍只能走 Wayland，网页与 AT-SPI 各自确认焦点。
+                                def kwin_window():
+                                    match = re.search(
+                                        r'(0x[0-9a-f]+) "[^"]*\(nt-wl\)[^"]*":',
+                                        run("xwininfo", "-root", "-tree"),
+                                    )
+                                    return match and match[1]
+
+                                wid = wait(kwin_window, 10, "未找到 KWin 嵌套显示窗口")
+                                wait(
+                                    lambda: "IsViewable" in run("xwininfo", "-id", wid),
+                                    8,
+                                )
+                                run("xdotool", "windowfocus", wid)
                             self.browser("firefox")
                             return
                         with self.editor() as actual:
