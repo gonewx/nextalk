@@ -15,6 +15,7 @@ import '../../ffi/sherpa_ffi.dart';
 import '../../ffi/sherpa_offline_bindings.dart';
 import '../../ffi/sherpa_vad_bindings.dart';
 import 'asr_engine.dart';
+import 'short_utterance.dart';
 
 /// SenseVoice 离线 ASR 引擎
 ///
@@ -49,6 +50,7 @@ class SenseVoiceEngine implements ASREngine {
 
   /// 配置缓存
   SenseVoiceConfig? _config;
+  ShortUtterance? _shortUtterance;
 
   /// 是否启用调试日志
   final bool enableDebugLog;
@@ -151,6 +153,7 @@ class SenseVoiceEngine implements ASREngine {
       return recognizerError;
     }
 
+    _shortUtterance = ShortUtterance(config.sampleRate);
     _isInitialized = true;
     _lastError = ASRError.none;
 
@@ -613,6 +616,7 @@ class SenseVoiceEngine implements ASREngine {
   void acceptWaveform(int sampleRate, Pointer<Float> samples, int n) {
     if (!_isInitialized || _vad == null) return;
 
+    _shortUtterance?.add(samples, n);
     // 将音频数据送入 VAD
     SherpaOnnxVadBindings.voiceActivityDetectorAcceptWaveform(_vad!, samples, n);
 
@@ -631,7 +635,8 @@ class SenseVoiceEngine implements ASREngine {
 
       if (segment != nullptr) {
         // 对语音段进行识别
-        final result = _recognizeSegment(segment);
+        _shortUtterance?.noteSegment(segment.ref.n);
+        final result = _recognizeSamples(segment.ref.samples, segment.ref.n);
         if (result.isNotEmpty) {
           // PTT 累积模式：将新段落追加到累积文本
           if (_accumulatedText.isNotEmpty) {
@@ -658,17 +663,8 @@ class SenseVoiceEngine implements ASREngine {
     }
   }
 
-  /// 对语音段进行离线识别
-  ASRResult _recognizeSegment(Pointer<SherpaOnnxSpeechSegment> segment) {
-    if (_recognizer == null || segment == nullptr) {
-      return ASRResult.empty();
-    }
-
-    // 获取语音段数据
-    final samples = segment.ref.samples;
-    final sampleCount = segment.ref.n;
-
-    if (samples == nullptr || sampleCount <= 0) {
+  ASRResult _recognizeSamples(Pointer<Float> samples, int sampleCount) {
+    if (_recognizer == null || samples == nullptr || sampleCount <= 0) {
       return ASRResult.empty();
     }
 
@@ -809,6 +805,7 @@ class SenseVoiceEngine implements ASREngine {
 
   /// 清空本会话累积状态 (语义与 reset() 的清理一致)
   void _clearSessionState() {
+    _shortUtterance?.reset();
     _lastResult = ASRResult.empty();
     _accumulatedText = '';
     _hasEndpoint = false;
@@ -858,6 +855,10 @@ class SenseVoiceEngine implements ASREngine {
 
     try {
       _flushVadAndProcess();
+      // 短词切段后可能连语言都判错，不能只在预览为空时重试。
+      // 用整段结果替换预览，避免重复拼接；整段无结果时保留原文。
+      final whole = _shortUtterance?.decode(_recognizeSamples);
+      if (whole != null && whole.isNotEmpty) return whole;
       return getResult();
     } finally {
       // 原生侧: 重置 VAD 内部窗口状态，防止残留音频并入下一次发话首段

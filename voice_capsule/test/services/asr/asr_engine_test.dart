@@ -135,7 +135,7 @@ void main() {
       expect(config.language, equals('auto'));
       expect(config.vadThreshold, equals(0.25));
       expect(config.minSilenceDuration, equals(0.5));
-      expect(config.minSpeechDuration, equals(0.5));
+      expect(config.minSpeechDuration, equals(0.25));
       expect(config.maxSpeechDuration, equals(10.0));
       expect(config.vadWindowSize, equals(512));
       expect(config.provider, equals('cpu'));
@@ -151,7 +151,7 @@ void main() {
         language: 'zh',
         vadThreshold: 0.5,
         minSilenceDuration: 1.0,
-        minSpeechDuration: 0.25,
+        minSpeechDuration: 0.5,
         maxSpeechDuration: 30.0,
         vadWindowSize: 256,
         provider: 'cuda',
@@ -165,7 +165,7 @@ void main() {
       expect(config.language, equals('zh'));
       expect(config.vadThreshold, equals(0.5));
       expect(config.minSilenceDuration, equals(1.0));
-      expect(config.minSpeechDuration, equals(0.25));
+      expect(config.minSpeechDuration, equals(0.5));
       expect(config.maxSpeechDuration, equals(30.0));
       expect(config.vadWindowSize, equals(256));
       expect(config.provider, equals('cuda'));

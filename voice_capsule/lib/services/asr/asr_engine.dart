@@ -149,7 +149,7 @@ class SenseVoiceConfig extends ASRConfig {
     this.language = 'auto',
     this.vadThreshold = 0.25,
     this.minSilenceDuration = 0.5,
-    this.minSpeechDuration = 0.5,
+    this.minSpeechDuration = 0.25,
     this.maxSpeechDuration = 10.0,
     this.vadWindowSize = 512,
     this.provider = 'cpu',
