@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.8.0（2026-12-20）
+
+### 免插件输入
+
+- 新增 Linux x86_64 便携包。下载 `nextalk-0.8.0-1-linux-x86_64.tar.gz`，解压后运行 `./nextalk/nextalk`。便携包不安装输入法插件，仍需系统运行库。
+- 设置中可选择自动、兼容粘贴、原生输入法或实验性 X11 逐字输入。X11 支持常见编辑器和终端，Wayland 可使用桌面提供的键盘通道。
+- KDE Wayland 下建议安装 `wl-clipboard`，在「设置 → 通用 → Wayland 自动粘贴」中授权键盘。授权仅在本次运行中有效。
+- 输入前检查焦点，保护富文本剪贴板和中途复制的新内容。无法确认送达时请先检查目标窗口，避免重复输入。兼容粘贴的内容可能出现在剪贴板历史中。
+
+### 诊断与兼容性
+
+- 新增分级日志、输入阶段耗时、日志轮转和本地脱敏报告。可在设置中导出，或运行 `nextalk doctor --export`。加上 `--self-test` 可执行隔离 X11 自检。
+- 新增桌面自动化回归，覆盖 X11、GNOME、Sway 和 KDE。KDE 无插件模式已在隔离 KWin 桌面验证 GTK 和 Firefox。Ubuntu 24.04、Debian 13 虚拟机验证范围为 Xvfb 下的 X11 用例。
+
+详见[输入方式与依赖](https://github.com/gonewx/nextalk/blob/v0.8.0/docs/linux-input.md)和[测试范围](https://github.com/gonewx/nextalk/blob/v0.8.0/docs/compatibility.md)。
+
 ## v0.7.2（2026-12-19）
 
 ### 修复

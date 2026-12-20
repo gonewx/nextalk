@@ -307,8 +307,8 @@ flowchart TD
     L2 --> L3[容器内: sync-version<br/>+ flutter build + cmake/make 插件]
     L3 --> L4[安装打包依赖<br/>dpkg-dev rpm imagemagick]
     L4 --> L5[Extract version<br/>pubspec 版本 + → -]
-    L5 --> L6["build-pkg.sh --deb/--rpm/--arch --skip-build"]
-    L6 --> L7[上传 artifacts<br/>deb / rpm / pkg.tar.zst 保留 30 天]
+    L5 --> L6["build-pkg.sh --deb/--rpm/--arch/--portable --skip-build"]
+    L6 --> L7[上传 artifacts<br/>deb / rpm / pkg.tar.zst / tar.gz 保留 30 天]
     L7 --> L8["创建 GitHub Release<br/>generate_release_notes: true"]
 ```
 
@@ -340,7 +340,7 @@ flowchart TD
 - [ ] 工作区干净（`git status` 无残留）
 - [ ] 运行 `./scripts/release.sh <patch|minor|major> "说明"`
 - [ ] 在 [GitHub Actions](https://github.com/gonewx/nextalk/actions) 观察 `release.yml` 跑通
-- [ ] 检查 Release 页的 DEB/RPM/Arch 产物与自动生成的 Release Notes
+- [ ] 检查 Release 页的 DEB/RPM/Arch 产物、免插件便携包与自动生成的 Release Notes
 - [ ] 在干净的目标发行版上验证安装：`sudo dpkg -i` / `sudo rpm -i` / `sudo pacman -U`
 
 ---
