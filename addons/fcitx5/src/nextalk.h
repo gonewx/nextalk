@@ -38,7 +38,7 @@ public:
     ~NextalkAddon() override;
 
     // 提交文本到当前焦点的输入上下文
-    void commitText(const std::string &text);
+    bool commitText(const std::string &text);
 
 private:
     // ===== Socket 服务器 (接收识别文本) =====

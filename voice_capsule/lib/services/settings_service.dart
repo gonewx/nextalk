@@ -47,6 +47,8 @@ class ConfigParseError {
   }
 }
 
+enum InjectionMode { auto, paste, native, unicode }
+
 /// 设置服务
 ///
 /// 管理应用配置，支持:
@@ -59,6 +61,13 @@ class SettingsService {
   static final SettingsService instance = SettingsService._();
 
   SharedPreferences? _prefs;
+  InjectionMode get injectionMode => InjectionMode.values.firstWhere(
+      (m) => m.name == _prefs?.getString("injection_mode"),
+      orElse: () => InjectionMode.auto);
+  Future<void> setInjectionMode(InjectionMode mode) async {
+    await _prefs?.setString("injection_mode", mode.name);
+  }
+
   bool _isInitialized = false;
 
   // 缓存的 YAML 配置
@@ -163,8 +172,8 @@ class SettingsService {
   EngineType? get _newInstallEngine =>
       _parseEngine(_prefs?.getString(SettingsConstants.keyUnsavedEngine));
 
-  Future<void> _setNewInstallEngine(EngineType type) => _prefs!
-      .setString(SettingsConstants.keyUnsavedEngine, _engineName(type));
+  Future<void> _setNewInstallEngine(EngineType type) =>
+      _prefs!.setString(SettingsConstants.keyUnsavedEngine, _engineName(type));
 
   /// 文件里是模板写的引擎时改成 [type]，以后按保存过的处理；文件没有写引擎时只记下
   Future<void> _saveUsedEngine(EngineType type) async {
@@ -244,8 +253,7 @@ class SettingsService {
   /// 第一个双引号个数为奇数的行 (从 1 开始)，跳过注释行；没有时为 null
   int? _firstUnpairedQuoteLine() {
     try {
-      final lines =
-          File(SettingsConstants.settingsFilePath).readAsLinesSync();
+      final lines = File(SettingsConstants.settingsFilePath).readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final text = lines[i];
         if (text.trimLeft().startsWith('#')) continue;

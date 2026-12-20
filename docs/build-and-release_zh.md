@@ -330,6 +330,8 @@ flowchart TD
 
 ## 六、发布 Checklist
 
+涉及 Linux 文字输入的版本，建议在发布前按[兼容性测试指南](compatibility.md)分别查看严格桌面矩阵、KDE 无插件和 KVM 结果。兼容性工作流与发布工作流独立运行。KVM 用例从只读 ISO 加载调试构建，安装包、桌面登录和升级仍需在目标系统上另行验证。
+
 正式发一个版本前，逐项确认：
 
 - [ ] 代码已合入 `main`，`make test` 与 `make analyze` 通过

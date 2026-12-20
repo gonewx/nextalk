@@ -8,7 +8,7 @@
 
 简体中文 | [English](README.md)
 
-将语音实时转换为文本，通过 Fcitx5 输入法框架输入到任意应用程序。默认使用本地模型离线识别；也可主动配置 DeepSeek 云端识别，停止录音后上传音频。
+将语音实时转换为文本，支持 Fcitx5、GNOME 扩展和免插件粘贴。默认使用本地模型离线识别；也可主动配置 DeepSeek 云端识别，停止录音后上传音频。
 
 ## 特性
 
@@ -58,25 +58,25 @@ sudo dnf install ./nextalk-0.7.2-1.x86_64.rpm
 sudo pacman -U ./nextalk-0.7.2-1-x86_64.pkg.tar.zst
 ```
 
-安装后 Fcitx5 会自动重启以加载插件。
+系统包只会尝试重启已经运行的 Fcitx5。使用免插件便携包时，解压后直接执行 `./nextalk/nextalk`。
 
 **GNOME (ibus) 发行版（如 Fedora）:**
 
-Fedora 等默认使用 ibus 的 GNOME 桌面上，fcitx5 未作为会话输入法运行，识别文本需通过随包安装的 GNOME Shell 扩展直接上屏。启用扩展并**注销重新登录**后生效：
+Fedora 等默认使用 ibus 的 GNOME 桌面上，fcitx5 未作为会话输入法运行，识别文本可通过随包安装的 GNOME Shell 扩展直接上屏。启用扩展并**注销重新登录**后生效：
 
 ```bash
 gnome-extensions enable nextalk@gonewx.com
 ```
 
-未启用扩展时应用自动退回剪贴板模式（见[非 Fcitx5 环境](#非-fcitx5-环境)）。**fcitx5 用户无需任何操作**。
+未启用扩展时应用会按环境尝试自动粘贴或提示手动粘贴（见[非 Fcitx5 环境](#非-fcitx5-环境)）。**fcitx5 用户无需任何操作**。
 
-> 注意：GNOME + ibus 下，扩展通过 IBus Panel 支持 Wayland 原生及 X11/XWayland 应用；扩展无法提交时回退剪贴板。纯 XIM 应用尚未验证（实测 VM 中 GNOME 的 ibus-daemon 未带 `--xim`），Qt-X11 和 Electron 也尚未验证。
+> 注意：GNOME + ibus 下，扩展通过 IBus Panel 支持 Wayland 原生及 X11/XWayland 应用；扩展无法提交时回退剪贴板。该扩展在纯 XIM、Qt-X11 和 Electron 中的提交路径仍待验证。兼容性矩阵中的 Qt 和 VS Code 用例使用 XTest。
 
 **运行时依赖:**
 
 | 依赖 | 说明 |
 |------|------|
-| `fcitx5` (≥ 5.0) | 必需，文本上屏通道（deb/rpm 已声明，包管理器自动安装） |
+| `fcitx5` (≥ 5.0) | 可选，提供原生上屏和 Esc 取消 |
 | `libgtk-3-0` / `gtk3` | 必需（包管理器自动安装） |
 | PulseAudio 或 PipeWire (`pipewire-pulse`) | 音频采集，主流发行版默认自带 |
 | `xdg-desktop-portal` + 桌面对应 backend | 快捷键自动注册所需（GNOME 48+/KDE 5.27+ 自带，无需手装） |
@@ -119,7 +119,7 @@ gnome-extensions enable nextalk@gonewx.com
 3. **说话** - 圆点展开成卡片显示识别的文字，最多三行，更长时显示最新的三行（Zipformer 逐字实时显示，Qwen3-ASR/SenseVoice 每段停顿后约 1–2 秒出字）
 4. **再次按下快捷键** - 停止录音，文字自动输入到当前应用
 5. **中途可以停顿** - 停顿只用来分段，不会结束录音，也不会上屏；用 `nextalk-toggle show` / `nextalk-toggle hide` 做按住说话时，松开说话键才上屏。DeepSeek 在停止录音后上传识别，录音中不显示实时转写，录满 120 秒自动停止并上屏
-6. **按 Esc 取消** - 录音中按 Esc 放弃本次输入，文字不会上屏（由 Fcitx5 插件或 GNOME 扩展捕获，其余时间 Esc 不受影响）
+6. **按 Esc 取消** - 录音中按 Esc 放弃本次输入，文字不会上屏（X11、Fcitx5 插件或 GNOME 扩展可捕获。均不可用时可绑定 `nextalk --cancel`）
 
 > **自动纠错**: 上屏前会自动修正全大写英文、口头禅（嗯、呃）、重复词和中文语境下的半角标点。可在 `~/.config/nextalk/settings.yaml` 的 `text:` 节调整开关，并通过 `replacements` 配置自定义纠错词典（如 `"派森": "Python"`）。
 
@@ -150,6 +150,7 @@ gnome-extensions enable nextalk@gonewx.com
 | `--toggle-polish` | 切换录音状态，结束时先润色再上屏 |
 | `--toggle-translate` | 切换录音状态，结束时润色并翻译后上屏 |
 | `--cancel` | 取消当前录音，不上屏 (等同录音中按 Esc) |
+| `doctor [--json] [--self-test] [--export]` | 检查输入能力，不申请权限。加 `--self-test` 在隔离 X11 窗口中验证输入 |
 | `audio` | 管理音频输入设备 (交互模式) |
 | `audio <序号>` | 按序号直接设置音频设备 |
 | `audio --list` | 列出可用设备 (机器可读格式) |
@@ -159,10 +160,14 @@ gnome-extensions enable nextalk@gonewx.com
 
 ### 非 Fcitx5 环境
 
-未运行 Fcitx5 时，GNOME + ibus 可通过随包 Shell 扩展的 IBus Panel 向 Wayland 原生及 X11/XWayland 应用上屏（见上文 [GNOME (ibus) 发行版](#快速开始)）。扩展不可用或无法提交（包括无文本输入焦点）时使用剪贴板模式。纯 XIM、Qt-X11 和 Electron 尚未验证：
-- 识别的文字会复制到系统剪贴板
-- UI 显示"已复制到剪贴板"提示
-- 手动粘贴 (`Ctrl+V`) 到目标应用
+在「设置 → 通用 → 文字输入方式」选择「兼容模式 · 自动粘贴」即可跳过输入法插件。默认的「自动选择」优先使用原生输入通道。
+
+- X11 使用 XTest。普通窗口发送 Ctrl+V，识别到的常见独立终端发送 Ctrl+Shift+V。
+- KDE Wayland 建议安装 `wl-clipboard`，在「设置 → 通用 → Wayland 自动粘贴」点击「授权键盘」。授权随本次运行结束。
+- Sway 建议安装 `wl-clipboard` 支持粘贴。自动模式还可用 `wtype` 向普通窗口直接输入短文本。无法确认目标窗口时会提示手动粘贴。
+- 自动粘贴会临时使用剪贴板，剪贴板历史可能保存识别内容。对隐私敏感的文字请优先使用原生输入通道，并留意手动粘贴兜底。
+
+运行 `nextalk doctor` 查看会话能力。用 `nextalk doctor --export` [导出本地诊断报告](docs/linux-input.md#输入日志与诊断报告)。`nextalk doctor --self-test` 只验证隔离 X11 输入。详见[输入模式与限制](docs/linux-input.md)和[桌面兼容性实测记录](docs/compatibility.md)。
 
 ### 系统托盘
 
@@ -188,7 +193,7 @@ gnome-extensions enable nextalk@gonewx.com
 | **操作系统** | Linux (Ubuntu 22.04+ 推荐) |
 | **显示服务** | X11 或 Wayland |
 | **音频系统** | PulseAudio 或 PipeWire（`pipewire-pulse`） |
-| **输入法** | Fcitx5 |
+| **输入法** | 可选，参见[文字输入方式](docs/linux-input.md) |
 | **磁盘空间** | 默认 Zipformer 模型下载约 490MB，安装期间需 1.1GB 以上可用空间，装好后连同标点模型约占 610MB；Qwen3-ASR 下载约 840MB，SenseVoice 约 1GB，安装期间分别需 1.8GB、2GB 以上 |
 | **CPU** | x86_64；Qwen3-ASR 为 0.6B 参数模型，CPU 越强出字越快 |
 
@@ -255,7 +260,7 @@ audio:
 
 ```bash
 # Ubuntu/Debian
-sudo apt install fcitx5 fcitx5-dev libportaudio2 portaudio19-dev cmake build-essential
+sudo apt install libxtst-dev libatspi2.0-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libportaudio2 portaudio19-dev cmake build-essential
 
 # 安装 Flutter: https://flutter.dev/docs/get-started/install/linux
 ```
@@ -268,7 +273,8 @@ make build
 
 # 或分步构建
 make build-flutter    # Flutter 客户端
-make build-addon      # Fcitx5 插件
+make build-addon      # 可选，需要 libfcitx5core-dev 和 libfcitx5utils-dev
+bash scripts/build-pkg.sh --portable --rebuild  # 免插件便携包
 ```
 
 ### Docker 构建 (跨发行版兼容)
@@ -356,6 +362,7 @@ nextalk/
 ├── addons/fcitx5/        # Fcitx5 C++ 插件
 ├── docs/                 # 设计文档
 ├── scripts/              # 构建脚本
+├── tests/compatibility/  # 隔离桌面和虚拟机测试
 ├── libs/                 # 预编译动态库
 ├── packaging/            # DEB/RPM 模板
 └── Makefile              # 构建入口
@@ -371,6 +378,16 @@ make analyze    # 代码分析
 make clean      # 清理构建
 make help       # 查看所有命令
 ```
+
+### Linux 桌面回归
+
+```bash
+make test-compatibility       # 本机隔离桌面，覆盖 X11 和 Wayland
+make test-compatibility-kde   # 单独验证 KDE 无插件 Portal 输入
+make test-compatibility-vm    # 使用已准备的 Ubuntu 和 Debian 云镜像
+```
+
+三个目标独立运行。`make test` 只运行 Flutter 测试。虚拟机各自运行 X11 用例，GNOME、KWin 和 Sway 在宿主机的私有会话中运行。[测试指南](docs/compatibility.md)列出了依赖、镜像准备步骤、严格模式和报告路径。
 
 ## 常见问题
 
@@ -430,7 +447,7 @@ ls ~/.local/share/fcitx5/addon/nextalk.conf
 fcitx5 -r  # 重启 Fcitx5
 ```
 
-未使用 Fcitx5 时，Nextalk 会尝试 GNOME 扩展（IBus Panel，再回退 inputMethod）；无法直接上屏时才使用剪贴板模式。
+未使用 Fcitx5 时，可运行 `nextalk doctor` 检查 GNOME 扩展和自动粘贴能力。
 
 ### 模型下载失败
 

@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fstream>
+#include <fcntl.h>
 #include <vector>
 
 // Maximum message size (1MB)
@@ -54,7 +55,6 @@ NextalkAddon::NextalkAddon(Instance *instance) : instance_(instance) {
         });
 
     NEXTALK_INFO() << "Nextalk addon initialized";
-    NEXTALK_INFO() << "Text socket: " << getSocketPath();
 }
 
 NextalkAddon::~NextalkAddon() {
@@ -143,7 +143,7 @@ void NextalkAddon::socketListenerLoop() {
         return;
     }
 
-    NEXTALK_INFO() << "Socket listening at: " << socketPath;
+    NEXTALK_DEBUG() << "Socket ready";
 
     while (running_) {
         int clientFd = accept(serverFd_, nullptr, nullptr);
@@ -200,7 +200,7 @@ void NextalkAddon::handleClient(int clientFd) {
         }
 
         // 限制最大长度
-        if (len > MAX_MESSAGE_SIZE) {
+        if (n != sizeof(len) || !len || len > MAX_MESSAGE_SIZE) {
             NEXTALK_WARN() << "Message too large: " << len;
             break;
         }
@@ -217,16 +217,21 @@ void NextalkAddon::handleClient(int clientFd) {
         }
 
         std::string text(buffer.data(), len);
-        NEXTALK_INFO() << "Received text: " << text.size() << " bytes";
+        NEXTALK_DEBUG() << "Received input request";
 
-        // 提交文本（需要在主线程执行）
-        dispatcher_.schedule([this, text]() {
-            commitText(text);
+        // 主线程回复时监听线程可能已经关闭并复用了 clientFd。
+        // 独立持有描述符，调度被取消时也会释放，不阻塞主循环。
+        int fd = fcntl(clientFd, F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) break;
+        auto reply = std::shared_ptr<int>(new int(fd), [](int *p) {
+            close(*p);
+            delete p;
         });
-
-        // 发送确认
-        uint8_t ack = 1;
-        send(clientFd, &ack, 1, 0);
+        dispatcher_.schedule([this, text, reply]() {
+            // 旧版 1 仅表示排队。2 明确未提交，3 已调用 commitString。
+            const uint8_t ack = commitText(text) ? 3 : 2;
+            send(*reply, &ack, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+        });
     }
 }
 
@@ -313,63 +318,34 @@ void NextalkAddon::sendCancelCommand() const {
     close(fd);
 }
 
-void NextalkAddon::commitText(const std::string &text) {
-    if (text.empty()) {
-        NEXTALK_DEBUG() << "Skipping empty text";
-        return;
-    }
-
-    InputContext *ic = instance_->mostRecentInputContext();
-
-    if (!ic) {
-        // 尝试遍历所有输入上下文，找到任何可用的
-        auto &icManager = instance_->inputContextManager();
-        icManager.foreach([&ic](InputContext *ctx) {
-            if (ctx && ctx->hasFocus()) {
-                ic = ctx;
-                return false;
-            }
-            return true;
-        });
-    }
-
-    if (!ic) {
-        // 仍然没有，尝试获取任意一个输入上下文
-        auto &icManager = instance_->inputContextManager();
-        icManager.foreach([&ic](InputContext *ctx) {
-            if (ctx) {
-                ic = ctx;
-                return false;
-            }
-            return true;
-        });
-
-        if (ic) {
-            NEXTALK_INFO() << "Using fallback input context (no focus)";
-        }
-    }
-
-    if (!ic) {
-        NEXTALK_WARN() << "No active input context available, text not committed: " << text.size() << " bytes";
-        return;
+bool NextalkAddon::commitText(const std::string &text) {
+    auto *ic = instance_->mostRecentInputContext();
+    // 多个 seat 可能同时有焦点，不能遍历选取任意上下文。
+    if (text.empty() || !ic || !ic->hasFocus()) {
+        NEXTALK_WARN() << "No focused input context";
+        return false;
     }
 
     // 模拟完整 IME 周期
     // Step 1: 设置 preedit
     ic->inputPanel().setClientPreedit(Text(text));
     ic->updatePreedit();
-    NEXTALK_DEBUG() << "Set preedit: " << text.size() << " bytes";
+    NEXTALK_DEBUG() << "Set preedit";
 
+    if (!ic->hasFocus()) {
+        ic->inputPanel().setClientPreedit(Text(""));
+        ic->updatePreedit();
+        return false;
+    }
     // Step 2: 提交文本
     ic->commitString(text);
-    NEXTALK_INFO() << "Committed text to: " << ic->program()
-                   << " hasFocus=" << ic->hasFocus()
-                   << " text=" << text.size() << " bytes";
+    NEXTALK_DEBUG() << "Input committed, hasFocus=" << ic->hasFocus();
 
     // Step 3: 清空 preedit
     ic->inputPanel().setClientPreedit(Text(""));
     ic->updatePreedit();
     NEXTALK_DEBUG() << "Cleared preedit";
+    return true;
 }
 
 } // namespace fcitx

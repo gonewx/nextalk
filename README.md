@@ -8,7 +8,7 @@
 
 [简体中文](README_zh.md) | English
 
-Convert speech to text in real-time, input to any application via the Fcitx5 input method framework. Local models run offline by default. Optionally configure DeepSeek cloud recognition, which uploads audio after recording stops.
+Convert speech to text in real-time, with optional Fcitx5 support. Local models run offline by default. Optionally configure DeepSeek cloud recognition, which uploads audio after recording stops.
 
 ## Features
 
@@ -58,7 +58,7 @@ sudo pacman -U ./nextalk-0.7.2-1-x86_64.pkg.tar.zst
 
 | Dependency | Notes |
 |------|------|
-| `fcitx5` (≥ 5.0) | Required, text commit channel (declared by deb/rpm, installed automatically by the package manager) |
+| `fcitx5` (≥ 5.0) | Optional |
 | `libgtk-3-0` / `gtk3` | Required (installed automatically by the package manager) |
 | PulseAudio or PipeWire (`pipewire-pulse`) | Audio capture, shipped by default on mainstream distros |
 | `xdg-desktop-portal` + your desktop's backend | Needed for shortcut auto-registration (bundled with GNOME 48+/KDE 5.27+, no manual install) |
@@ -66,7 +66,7 @@ sudo pacman -U ./nextalk-0.7.2-1-x86_64.pkg.tar.zst
 | `tar` + `bzip2` | Required to extract models (declared by deb/rpm since 0.3.0; installed automatically) |
 | `gnome-shell-extension-appindicator` | **GNOME only**: extension required to show the tray icon; enable it and re-log after installing (see [FAQ](#system-tray-icon-not-showing-gnomefedora)); KDE supports the tray natively |
 
-Fcitx5 will automatically restart after installation to load the plugin.
+Fcitx5 (if running) will automatically restart after installation to load the plugin.
 
 **GNOME (ibus) distros (e.g. Fedora):**
 
@@ -155,10 +155,7 @@ A local LLM (Qwen3.5, run through a bundled `llama-server`) can tidy up what you
 
 ### Non-Fcitx5 Environment
 
-Without Fcitx5, GNOME + ibus can commit to Wayland-native and X11/XWayland applications through the bundled Shell extension’s IBus Panel (see [GNOME (ibus) distros](#quick-start)). If the extension is unavailable or cannot commit, including when no text input is focused, the app uses clipboard mode. Pure XIM, Qt-X11 and Electron remain unverified:
-- Recognized text is copied to system clipboard
-- UI shows "Copied to clipboard" prompt
-- Manually paste (`Ctrl+V`) to target application
+[Linux 文字输入方式与免插件便携包](docs/linux-input.md) · [Linux 桌面兼容性测试与实测记录](docs/compatibility.md) · [导出本地诊断报告](docs/linux-input.md#输入日志与诊断报告) · `nextalk doctor --self-test --json`
 
 ### System Tray
 
@@ -184,7 +181,7 @@ While Settings is open, the recording hotkey shows a notice. Close Settings, cli
 | **OS** | Linux (Ubuntu 22.04+ recommended) |
 | **Display Server** | X11 or Wayland |
 | **Audio System** | PulseAudio or PipeWire (`pipewire-pulse`) |
-| **Input Method** | Fcitx5 |
+| **Input Method** | Fcitx5 (optional) |
 | **Disk Space** | Default Zipformer model: ~490MB download, 1.1GB+ free space during installation, ~610MB afterwards including the punctuation model; Qwen3-ASR is a ~840MB download and SenseVoice ~1GB, needing 1.8GB+ and 2GB+ during installation |
 | **CPU** | x86_64; Qwen3-ASR is a 0.6B-parameter model, a faster CPU means faster output |
 
@@ -251,7 +248,7 @@ On supported environments the hotkey is auto-registered via XDG Desktop Portal (
 
 ```bash
 # Ubuntu/Debian
-sudo apt install fcitx5 fcitx5-dev libportaudio2 portaudio19-dev cmake build-essential
+sudo apt install libxtst-dev libatspi2.0-dev libgtk-3-dev libfcitx5core-dev libfcitx5utils-dev libportaudio2 portaudio19-dev cmake build-essential
 
 # Install Flutter: https://flutter.dev/docs/get-started/install/linux
 ```

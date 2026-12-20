@@ -50,19 +50,6 @@ _nextalk_restart_fcitx5_pid() {
     echo "$user"
 }
 
-_nextalk_restart_fcitx5() {
-    local pid user
-    for pid in $(pgrep -x fcitx5 2>/dev/null); do
-        if user=$(_nextalk_restart_fcitx5_pid "$pid"); then
-            if _nextalk_is_chinese; then
-                echo "  已为用户 $user 重启 Fcitx5"
-            else
-                echo "  Restarted Fcitx5 for user $user"
-            fi
-        fi
-    done
-}
-
 post_install() {
     echo ""
     echo "═══════════════════════════════════════════════════════════"
@@ -71,7 +58,7 @@ post_install() {
         echo "═══════════════════════════════════════════════════════════"
         echo ""
         echo "正在重启 Fcitx5..."
-        _nextalk_restart_fcitx5
+        /bin/bash /opt/nextalk/restart-fcitx5.sh
         echo ""
         echo "运行 'nextalk' 启动应用。"
         echo ""
@@ -87,7 +74,7 @@ post_install() {
         echo "═══════════════════════════════════════════════════════════"
         echo ""
         echo "Restarting Fcitx5..."
-        _nextalk_restart_fcitx5
+        /bin/bash /opt/nextalk/restart-fcitx5.sh
         echo ""
         echo "Run 'nextalk' to start the application."
         echo ""
@@ -109,7 +96,7 @@ post_upgrade() {
     else
         echo "Restarting Fcitx5..."
     fi
-    _nextalk_restart_fcitx5
+    /bin/bash /opt/nextalk/restart-fcitx5.sh
 }
 
 pre_remove() {

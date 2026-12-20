@@ -540,7 +540,7 @@ class PortalHotkeyService {
       // fire-and-forget：显式吞掉并记录异常，避免逃逸为未处理的异步错误。
       unawaited(spec.first.onActivated().catchError((Object e) {
         DiagnosticLogger.instance
-            .warn('PortalHotkey', '${event.shortcutId} 执行异常: $e');
+            .warn('PortalHotkey', '快捷键执行异常: ${e.runtimeType}');
       }));
     });
 
@@ -557,7 +557,7 @@ class PortalHotkeyService {
   ) {
     _registered = false;
     _fallbackReason = reason;
-    DiagnosticLogger.instance.warn('PortalHotkey', '⚠️ 降级到系统快捷键: $reason');
+    DiagnosticLogger.instance.warn('PortalHotkey', '⚠️ 降级到系统快捷键: ${result.name}');
     return result;
   }
 

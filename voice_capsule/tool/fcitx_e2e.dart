@@ -1,4 +1,4 @@
-// voice_capsule/test/e2e/fcitx_e2e_test.dart
+// voice_capsule/tool/fcitx_e2e.dart
 //
 // 端到端测试脚本 - 需要在桌面环境中手动运行
 // 前置条件:
@@ -7,7 +7,7 @@
 //   3. 打开一个文本编辑器（如 gedit）并获取焦点
 //
 // 运行方式:
-//   cd voice_capsule && dart run test/e2e/fcitx_e2e_test.dart
+//   cd voice_capsule && dart run tool/fcitx_e2e.dart
 //
 
 import 'dart:io';

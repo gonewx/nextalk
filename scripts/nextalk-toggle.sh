@@ -218,6 +218,11 @@ run_app() {
   exec env GDK_BACKEND="${GDK_BACKEND:-x11,wayland}" "$@"
 }
 
+# 便携包优先启动同目录程序，避免误用系统安装的旧版本。
+sibling="$(dirname "$(readlink -f "$0")")/nextalk"
+if [[ -x "$sibling" ]]; then
+  run_app "$sibling" "--${CMD}"
+fi
 if command -v nextalk >/dev/null 2>&1; then
   run_app nextalk "--${CMD}"
 fi

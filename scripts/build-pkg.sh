@@ -65,6 +65,7 @@ Nextalk Package Builder v${VERSION}
 Usage: $(basename "$0") [OPTIONS] [FORMAT]
 
 Format:
+  --portable    构建免输入法插件的 tar.gz（单独使用）
   --deb         Build DEB package (Debian/Ubuntu)
   --rpm         Build RPM package (Fedora/CentOS/RHEL)
   --arch        Build Arch Linux package (makepkg, or archlinux Docker image)
@@ -340,6 +341,15 @@ assemble_common() {
     info "  Copying hotkey trigger..."
     cp "$SCRIPT_DIR/nextalk-toggle.sh" "$staging_dir/opt/nextalk/nextalk-toggle"
     chmod 755 "$staging_dir/opt/nextalk/nextalk-toggle"
+
+    if [[ ! -x "$staging_dir/opt/nextalk/lib/nextalk-input" ]]; then
+        error "缺少输入辅助程序，请用 --rebuild 重新构建"
+        return 1
+    fi
+    if [[ "${3:-}" == portable ]]; then
+        return 0
+    fi
+    install -m 644 "$PACKAGING_DIR/restart-fcitx5.sh" "$staging_dir/opt/nextalk/"
 
     # Copy Fcitx5 plugin
     info "  Copying Fcitx5 plugin..."
@@ -640,6 +650,7 @@ show_summary() {
 # Main
 # ==============================================================================
 main() {
+    local portable=false
     local do_rebuild=false
     local do_skip_build=false
     local build_deb_flag=false
@@ -649,6 +660,7 @@ main() {
     # Parse arguments
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --portable) portable=true; shift ;;
             --deb)
                 build_deb_flag=true
                 shift
@@ -694,6 +706,26 @@ main() {
                 ;;
         esac
     done
+
+    if [[ "$portable" == true ]]; then
+        if [[ "$build_deb_flag" == true || "$build_rpm_flag" == true || "$build_arch_flag" == true ]]; then
+            error "--portable 请单独使用"
+            exit 1
+        fi
+        extract_version
+        local bundle="$VOICE_CAPSULE_DIR/build/linux/x64/release/bundle"
+        if [[ "$do_skip_build" != true && ( "$do_rebuild" == true || ! -x "$bundle/lib/nextalk-input" ) ]]; then
+            build_flutter
+        fi
+        local staging="$BUILD_DIR/portable"
+        local archive="$OUTPUT_DIR/nextalk-$PACKAGE_VERSION-linux-x86_64.tar.gz"
+        rm -rf "$staging"
+        mkdir -p "$OUTPUT_DIR"
+        assemble_common "$staging" /usr/lib portable
+        tar -czf "$archive" -C "$staging/opt" nextalk
+        success "已生成免插件包 $archive"
+        return
+    fi
 
     # Default to --deb if no format specified
     if [[ "$build_deb_flag" == "false" ]] && [[ "$build_rpm_flag" == "false" ]] && [[ "$build_arch_flag" == "false" ]]; then
@@ -769,7 +801,7 @@ main() {
         success "Using existing build artifacts (--skip-build)"
         echo ""
     else
-        if [[ "$do_rebuild" == "true" ]] || [[ ! -f "$flutter_bundle" ]]; then
+        if [[ "$do_rebuild" == "true" || ! -f "$flutter_bundle" || ! -x "$(dirname "$flutter_bundle")/lib/nextalk-input" ]]; then
             build_flutter
         else
             success "Flutter build exists, skipping (use --rebuild to force)"

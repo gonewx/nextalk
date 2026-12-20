@@ -1,3 +1,4 @@
+#include "paste_clipboard.h"
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
@@ -11,6 +12,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -314,6 +317,7 @@ static void nextalk_set_input_region(GtkWindow* window, FlValue* args) {
 
 // 胶囊默认不抢焦点；配置表单需要显式允许键盘输入。
 static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
+  if (handle_paste_clipboard(call)) return;
   g_autoptr(FlMethodResponse) response = nullptr;
   if (g_strcmp0(fl_method_call_get_name(call), "setConfigurationMode") == 0) {
     FlValue* args = fl_method_call_get_args(call);
@@ -520,10 +524,20 @@ static void nextalk_log_startup(const char* stage) {
   if (g_getenv(kNoStartupLog) != nullptr) return;
   g_autofree gchar* dir =
       g_build_filename(g_get_user_data_dir(), "nextalk", "logs", nullptr);
-  g_mkdir_with_parents(dir, 0755);
+  const auto* level = g_getenv("NEXTALK_LOG_LEVEL");
+  if (level && (!g_ascii_strcasecmp(level, "WARN") ||
+                !g_ascii_strcasecmp(level, "ERROR") ||
+                !g_ascii_strcasecmp(level, "FATAL"))) return;
+  if (g_mkdir_with_parents(dir, 0700) != 0 ||
+      g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) return;
   g_autofree gchar* path = g_build_filename(dir, "diagnostic.log", nullptr);
-  FILE* log = fopen(path, "a");
-  if (log == nullptr) return;
+  const int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return;
+  FILE* log = fdopen(fd, "a");
+  if (!log) {
+    close(fd);
+    return;
+  }
   g_autoptr(GDateTime) now = g_date_time_new_now_local();
   g_autofree gchar* time = g_date_time_format(now, "%Y-%m-%dT%H:%M:%S");
   fprintf(log, "[%s.%06d] [INFO] [startup] 进程 %d：%s\n", time,

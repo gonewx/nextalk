@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y \
     # C++ 编译工具链
     build-essential clang cmake ninja-build pkg-config \
     # Flutter Linux 桌面依赖
-    libgtk-3-dev liblzma-dev libstdc++-12-dev \
+    libgtk-3-dev libxtst-dev libatspi2.0-dev libwayland-dev libxkbcommon-dev liblzma-dev libstdc++-12-dev \
     # System Tray 依赖 (ayatana-appindicator 或 appindicator)
     libayatana-appindicator3-dev \
     # Fcitx5 开发库 (5.0.14 稳定版)

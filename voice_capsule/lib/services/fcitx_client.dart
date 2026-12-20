@@ -14,6 +14,7 @@ enum FcitxConnectionState {
 }
 
 enum FcitxError {
+  noFocus,
   socketNotFound,
   connectionFailed,
   connectionTimeout,
@@ -27,6 +28,8 @@ enum FcitxError {
 extension FcitxErrorExtension on FcitxError {
   String get localizedMessage {
     switch (this) {
+      case FcitxError.noFocus:
+        return '没有输入焦点';
       case FcitxError.socketNotFound:
         return '输入法插件未运行或未加载';
       case FcitxError.connectionFailed:
@@ -60,6 +63,7 @@ class FcitxClient {
 
   /// 正在写入的连接
   Socket? _writing;
+  Completer<int>? _reply;
   final _stateController = StreamController<FcitxConnectionState>.broadcast();
   FcitxConnectionState _state = FcitxConnectionState.disconnected;
   bool _inDegradedMode = false;
@@ -183,7 +187,14 @@ class FcitxClient {
 
       // 监听 socket 断开事件 (连接断开检测)
       _socketSubscription = socket.listen(
-        (_) {}, // 服务端只发送确认，忽略
+        (data) {
+          final reply = _reply;
+          if (identical(_writing, socket) &&
+              reply != null &&
+              !reply.isCompleted) {
+            reply.complete(data.length == 1 ? data.single : 0);
+          }
+        },
         onDone: () => _handleSocketClosed(socket),
         onError: (e) => _handleSocketClosed(socket),
         cancelOnError: true,
@@ -209,10 +220,18 @@ class FcitxClient {
     }
   }
 
+  void _failPending(Socket? socket) {
+    final reply = _reply;
+    if (identical(_writing, socket) && reply != null && !reply.isCompleted) {
+      reply.complete(0);
+    }
+  }
+
   // [FIX-M4] 提取清理逻辑到单独方法，支持同步回调和异步 dispose
   /// 已经换成别的连接时，旧连接的关闭不影响它
   void _handleSocketClosed(Socket socket) {
     if (_isDisposed || !identical(_socket, socket)) return;
+    _failPending(socket);
     _socket = null;
     // 在回调上下文中不 await，但订阅会被后续 dispose 清理
     _socketSubscription?.cancel();
@@ -251,7 +270,9 @@ class FcitxClient {
 
   /// 发送文本。连接可能要十几秒，[isCancelled] 在写入之前一刻再问一次，
   /// 已取消就不写，返回 false；开始写入之后不再询问
-  Future<bool> sendText(String text, {bool Function()? isCancelled}) =>
+  Future<bool> sendText(String text,
+          {bool Function()? isCancelled,
+          Future<bool> Function()? focusChanged}) =>
       _exclusive(() async {
         bool cancelled() => isCancelled?.call() ?? false;
         if (_state != FcitxConnectionState.connected &&
@@ -259,6 +280,10 @@ class FcitxClient {
           return false;
         }
 
+        // 重连可能耗时数秒，写入前重新核对录音时的目标。
+        if (focusChanged != null && await focusChanged()) {
+          throw FcitxError.noFocus;
+        }
         // 从这里到写入不能有 await
         if (cancelled()) return false;
         // [FIX-H2] 在使用前检查 socket 是否有效，避免竞态条件下的空指针
@@ -269,19 +294,26 @@ class FcitxClient {
 
         final message = _encodeMessage(text);
         _writing = socket;
+        final reply = _reply = Completer<int>();
         try {
           socket.add(message);
           await socket.flush().timeout(_flushTimeout);
-          _writing = null;
+          final ack = await reply.future.timeout(_flushTimeout);
+          if (ack == 2) throw FcitxError.noFocus;
+          // 兼容旧插件的排队确认。未知回复、断线或超时都不能自动重发。
+          if (ack != 1 && ack != 3) throw FcitxError.sendFailed;
           // 写的时候对方已经关闭，这个连接不会再用
           if (!identical(_socket, socket)) socket.destroy();
           return true;
         } catch (e) {
+          if (e == FcitxError.noFocus) rethrow;
           // 丢掉还没写出去的部分，否则可能在用户重试之后又送达
-          _writing = null;
           socket.destroy();
           _handleSocketClosed(socket);
           throw FcitxError.sendFailed;
+        } finally {
+          _writing = null;
+          _reply = null;
         }
       });
 
@@ -338,6 +370,7 @@ class FcitxClient {
   Future<void> dispose() async {
     if (_isDisposed) return; // 幂等性: 多次调用不报错
     _isDisposed = true;
+    _failPending(_socket);
 
     // 先更新状态 (在关闭 controller 之前)
     _state = FcitxConnectionState.disconnected;

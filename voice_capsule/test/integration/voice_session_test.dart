@@ -195,7 +195,7 @@ class _Fcitx extends FcitxClient {
   Future<bool> isAvailable() async => available;
 
   @override
-  Future<bool> sendText(String text, {bool Function()? isCancelled}) async {
+  Future<bool> sendText(String text, {bool Function()? isCancelled, Future<bool> Function()? focusChanged}) async {
     await connectGate?.future;
     if (isCancelled?.call() ?? false) return false;
     if (connectError != null) throw connectError!;

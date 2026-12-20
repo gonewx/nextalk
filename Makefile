@@ -281,6 +281,9 @@ help:
 	@echo "测试命令:"
 	@echo "  make test               - 运行所有测试"
 	@echo "  make test-flutter       - 运行 Flutter 测试"
+	@echo "  make test-compatibility - 在隔离桌面中逐字校验文字提交"
+	@echo "  make test-compatibility-vm - 运行已准备好的 KVM 测试镜像"
+	@echo "  make test-compatibility-kde - 无头 KWin 下验证无插件 Portal 输入"
 	@echo "  make analyze            - 运行 Flutter 代码分析"
 	@echo ""
 	@echo "安装命令:"
@@ -319,3 +322,21 @@ help:
 	@echo "  make deps-upgrade       - 更新 Flutter 依赖"
 	@echo "  make sync-version       - 同步版本号"
 	@echo "  make help               - 显示此帮助信息"
+
+# Linux 文字注入回归。默认在私有 Xvfb 和会话总线内运行。
+.PHONY: compatibility-build test-compatibility test-compatibility-vm
+compatibility-build:
+	bash tests/compatibility/build.sh
+
+test-compatibility: compatibility-build
+	python3 tests/compatibility/run.py $(COMPAT_ARGS)
+
+test-compatibility-vm: compatibility-build
+	@set -e; for os in $(VM_PROFILES); do python3 tests/compatibility/vm.py "$$os"; done
+
+VM_PROFILES ?= ubuntu debian
+
+.PHONY: test-compatibility-kde
+test-compatibility-kde: export COMPAT_SKIP_ADDON=1
+test-compatibility-kde: compatibility-build
+	python3 tests/compatibility/run.py --suite kwin kwin-firefox --headless-portal --strict --out build/compat/kde-portal

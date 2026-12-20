@@ -8,6 +8,7 @@ class MockFcitxServer {
   final List<String> decodedTexts = []; // 解码后的文本 (用于验证)
   final String socketPath;
   Socket? _lastClient;
+  int? reply = 3;
 
   // [FIX-M3] TCP 分包缓冲区
   final List<int> _buffer = [];
@@ -31,13 +32,13 @@ class MockFcitxServer {
       client.listen((data) {
         // [FIX-M3] 添加到缓冲区并尝试解析完整消息
         _buffer.addAll(data);
-        _processBuffer();
+        _processBuffer(client);
       });
     });
   }
 
   // [FIX-M3] 处理缓冲区中的完整消息
-  void _processBuffer() {
+  void _processBuffer(Socket client) {
     while (_buffer.length >= 4) {
       // 读取消息长度
       final byteData =
@@ -52,6 +53,7 @@ class MockFcitxServer {
       // 提取完整消息
       final messageBytes = Uint8List.fromList(_buffer.sublist(0, 4 + length));
       receivedMessages.add(messageBytes);
+      if (reply != null) client.add([reply!]);
 
       // 解码文本
       try {

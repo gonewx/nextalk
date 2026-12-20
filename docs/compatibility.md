@@ -1,0 +1,176 @@
+# Linux 桌面兼容性测试
+
+**只有 Ubuntu 和 Debian 的 X11 回归使用独立系统镜像。** 标准桌面矩阵和 KDE 无插件测试在宿主机上启动私有桌面会话。要检查自己安装的 Nextalk，先做[隔离自检](#在安装了-nextalk-的电脑上自检)。
+
+## 2026-12-20 本地验证记录
+
+宿主为 Ubuntu 24.04.5 LTS，架构为 x86_64。以下是该轮工作区构建的结果。每行独立计数，相同用例在多个系统上重复执行，不能相加作为独立场景总数。
+
+| 测试范围 | 本轮结果 | 运行环境与验证内容 |
+| --- | --- | --- |
+| 标准桌面矩阵 | 25/25 | 宿主机隔离会话。15 项 X11、4 项应用、Fcitx5、GNOME 扩展、2 项 KWin 插件和 2 项 Sway 用例 |
+| KDE 无插件 | 2/2 | 嵌套 KWin 5.27，Portal 向 GTK 3 和 Firefox 原生 Wayland 窗口提交文字 |
+| Ubuntu 24.04.5 LTS | 15/15 | KVM，基于 `noble-server-cloudimg-amd64.img` 的临时磁盘 |
+| Debian 13 | 15/15 | KVM，基于 `debian-13-genericcloud-amd64.qcow2` 的临时磁盘 |
+| Flutter | 1881 通过，12 跳过 | 未启用真实麦克风测试 |
+
+标准矩阵使用 `--strict --repeat 100`。其中连续输入用例提交 100 次，最后比对完整拼接结果。KDE 无插件 Firefox 和 Sway 强制粘贴又各自独立复测 5 次，均通过。Sway 多行用例读回 330 个字符，还验证了原剪贴板恢复、富文本保护和用户中途复制。
+
+本轮没有验证在每个发行版安装完整桌面、安装或升级发布包、登录后冷启动、全局快捷键及录音识别全链路。Fedora、Plasma 6、Hyprland 和开启剪贴板历史的日常桌面仍需单独验证。无头 KDE 测试中后端直接授予临时键盘会话，未验证需要用户点击确认的桌面流程。
+
+## 在安装了 Nextalk 的电脑上自检
+
+```bash
+nextalk doctor --self-test --json
+```
+
+普通 `doctor` 只探测本机会话能力。`--self-test` 额外启动临时 Xvfb、D-Bus 和 GTK 3 窗口，用安装包的输入辅助程序验证中文、表情、粘贴和键盘映射恢复。退出码 0 表示通过，1 表示失败，2 表示缺少依赖，详见 `isolatedX11`。即使宿主运行 Wayland，这一步也只验证隔离 X11。分享诊断时只复制 JSON 对象，调试版启动日志可能包含本机调试地址。
+
+Ubuntu 自检需要 `python3-gi gir1.2-gtk-3.0 xvfb xauth dbus-x11 xdotool xclip x11-xserver-utils`。这些是可选测试依赖。
+
+## 哪些用例使用独立系统镜像
+
+| 执行入口 | 运行位置 | 覆盖范围 |
+| --- | --- | --- |
+| `make test-compatibility` | 当前系统的私有显示和会话总线 | Xvfb、桌面应用、Fcitx5、嵌套 GNOME Shell 和 KWin、无头 Sway |
+| `make test-compatibility-kde` | 当前系统的私有 KWin 和 XWayland | GTK 和 Firefox 原生 Wayland 窗口，单独验证无插件 Portal 路径 |
+| `make test-compatibility-vm` | 每个发行版独立的 QEMU/KVM 实例 | 该系统的运行库、Xvfb、GTK 和 Qt。每台机器执行同一组 15 项 X11 测试 |
+
+标准矩阵和 KVM 测试分开执行。报告的系统名称和运行位置一起看，避免将宿主机上的嵌套桌面结果算作每个发行版的完整桌面验证。
+
+## 运行标准桌面矩阵
+
+在 Linux x86_64 上用普通用户从仓库根目录运行。需要 Flutter、CMake 和项目的构建依赖。Ubuntu 的完整核心包列表见 [CI 配置](../.github/workflows/compatibility.yml)。应用测试使用已安装的原生程序，沙箱版应用可能无法访问临时配置或测试页。
+
+```bash
+# 严格运行标准矩阵，重复次数只影响 X11 连续输入用例
+make test-compatibility COMPAT_ARGS="--strict --repeat 100"
+# 只运行 CI 核心组，保留上一步的完整报告
+make test-compatibility COMPAT_ARGS="--suite x11 fcitx5 --strict --out build/compat/core"
+# 已构建且代码未变时，可单独重测
+python3 tests/compatibility/run.py --suite gnome kwin sway sway-paste --strict --out build/compat/wayland
+tests/compatibility/nextalk-test inject '样本 Nextalk 😀' --backend xtest
+```
+
+`make compatibility-build` 在 `build/compat/app` 构建独立 Flutter 调试程序，系统具备 Fcitx5 开发库时另编译插件。改动 Dart 或原生代码后需重新构建。测试程序调用生产 `TextInjectionService`，用固定样本替代麦克风、识别和润色，不注册全局控制入口。每组使用独立的临时 HOME、运行目录、会话总线和显示服务。桌面进程仍运行在当前用户下，可能访问网络。自定义样本会进入命令行和进程参数，只使用无敏感信息的测试文字。
+
+| 组 | 验证内容 |
+| --- | --- |
+| x11 | GTK 3/4、Qt 5/6 文本读回，Unicode 键位恢复，多行、千字、万字、连续输入，失焦、取消、富文本保护和剪贴板被接管 |
+| apps | GNOME Terminal 的原始输入流、Firefox 和 Chrome/Chromium 本地网页文本框、VS Code 保存的文件。终端运行接收器，不执行样本文字 |
+| fcitx5 | 独立 Fcitx5 实例加载本次构建的插件，无焦点时拒绝提交，有焦点时从 GTK 3 读回 |
+| gnome | 在嵌套 GNOME Shell 中加载仓库的扩展，向原生 Wayland 窗口提交并读回 |
+| kwin | 在嵌套 KWin 中确认 GTK 3 窗口和 Fcitx5 输入上下文均已获焦，再经插件提交并逐字读回 |
+| kwin-firefox | 移除 Firefox 进程的 DISPLAY，强制使用原生 Wayland，经 Fcitx5 提交，用 AT-SPI 确认活动窗口后从网页输入框直接读回内容 |
+| sway | 无头 Sway 下验证自动模式的短文本直输 |
+| sway-paste | 通过标准键盘映射和 Wayland 原生剪贴板提交多行文本，验证内容、恢复、富文本保护和用户接管 |
+
+扩展矩阵按需安装 GNOME Shell、KWin、Sway、XWayland、wtype、wl-clipboard、AT-SPI 和目标应用。浏览器用例只在 127.0.0.1 的随机端口提供临时测试页。页面用一次性地址回传焦点状态和固定样本文本，测试结束后关闭服务。Firefox 只使用当前测试新建的临时配置，关闭首次启动通知和数据提交，不读取个人配置或写入条款接受记录。网页取得焦点后才允许提交，等待超时计为失败。Fcitx5 用例在隔离总线上通过 Controller1.DebugInfo 确认目标输入上下文，不通过重发解决焦点竞争。
+
+单独验证 KWin、Firefox 和插件可运行以下命令。两种 KWin 用例默认需要插件，应用组的 Firefox 在 X11 下使用 XTest。
+
+```bash
+python3 tests/compatibility/run.py --suite kwin kwin-firefox apps fcitx5 --strict --out build/compat/kde
+```
+
+## 单独运行 KDE 无插件输入
+
+在仓库根目录执行以下命令。该目标跳过插件构建，在私有 Xvfb、会话总线、KWin 和 XWayland 中单独测试 GTK 3 和 Firefox。它不需要切换登录桌面，也不会连接当前桌面的 Fcitx5。
+
+```bash
+make test-compatibility-kde
+cat build/compat/kde-portal/report.md
+```
+
+除核心构建依赖外，Ubuntu 24.04 测试环境使用 `kwin-wayland xwayland xdg-desktop-portal xdg-desktop-portal-kde qtwayland5 plasma-framework wl-clipboard at-spi2-core gir1.2-atspi-2.0` 和可直接启动的原生 Firefox。若使用项目本地解压的 KDE 软件包，保持其 usr 和 etc 目录结构，放在 `build/compat/deps/` 下。测试不会为你安装系统包。
+
+驱动在 XWayland 上运行，两种接收器均使用原生 Wayland。测试要求 Portal 返回键盘权限，且实际提交后端为 `portal`，输入框内容逐字相同。GTK 还验证纯文本恢复、富文本保护、外部复制优先，Firefox 验证空剪贴板恢复。查看同目录的 `results.json` 获取逐项证据。缺少应用、权限或读回不符均无法通过严格模式。
+
+无头测试只请求本次键盘会话，不模拟点击系统授权按钮。部分 KDE 后端会直接授予隔离会话，要求人工确认的版本请改用下面的可见桌面命令。
+
+```bash
+python3 tests/compatibility/run.py --suite kwin kwin-firefox --portal --strict --out build/compat/kde-interactive
+```
+
+可见模式需要外层 X11 或 XWayland、Xephyr、对应的桌面 Portal 服务。运行 `python3 tests/compatibility/run.py --suite gnome --portal --strict` 或将 `gnome` 换为 `kwin`、`kwin-firefox`。KDE 需要 `xdg-desktop-portal-kde`。这条路径不会启动测试插件，先检查 RemoteDesktop 是否提供键盘，再请求授权。只在嵌套测试窗口中确认请求。拒绝、超时或服务不可用将导致测试失败。默认矩阵和 CI 不请求授权。
+
+## 复测两条容易混淆的路径
+
+先运行 `make compatibility-build`。每轮使用独立输出目录，避免新结果覆盖上次的失败证据。下面的循环遇到失败会停止，保留失败轮次。
+
+```bash
+(
+  for n in 1 2 3 4 5; do
+    python3 tests/compatibility/run.py --suite kwin-firefox --headless-portal \
+      --strict --out "build/compat/recheck-$n/firefox" || exit 1
+    python3 tests/compatibility/run.py --suite sway --mode paste \
+      --strict --out "build/compat/recheck-$n/sway" || exit 1
+  done
+)
+```
+
+- **Firefox**。只传 `--suite kwin-firefox` 会走 Fcitx5。加 `--headless-portal` 才是无插件路径。先确认网页输入框获焦，再核对 AT-SPI 活动窗口。测试页直接回传输入框的值，避免窗口标题更新滞后。
+- **Sway**。默认 `--suite sway` 用 `wtype` 直输短文本。`--mode paste` 强制对同一样本使用粘贴，`--suite sway-paste` 则使用更长的多行样本。原生辅助程序使用标准 V 键位，在 GTK 异步读取期间保持剪贴板内容可用。
+
+## 读懂结果和日志
+
+先看 `report.md`，再看同目录的 `results.json`。报告由本地运行生成，未随仓库提交。使用 `--out` 可保留不同轮次。
+
+| 测试入口 | 默认报告目录 |
+| --- | --- |
+| 标准矩阵 | `build/compat/reports/` |
+| KDE 无插件 | `build/compat/kde-portal/` |
+| 虚拟机 | `build/compat/vm/ubuntu/`、`build/compat/vm/debian/` |
+
+默认模式出现失败或全部跳过时返回非零。`--strict` 还会拒绝任何跳过和部分验证。判断覆盖范围时一起核对 `system`、`environment` 和 `summary`。P50、P95 只统计读回校验通过的提交调用，不含 ASR、启动和读回耗时。CPU 用时和峰值内存来自调试驱动的 `/proc` 数据，不能推算发布版资源消耗。
+
+### 对照测试阶段和应用日志
+
+失败行的 `stage` 标出测试执行到哪一步，例如 `authorize`、`focus`、`submit`、`readback` 或 `restore`。到达驱动后，可在 JSON 中按 `trace_id` 找到该次提交，结合 `mode`、`expected`、`outcome` 和 `steps` 查看实际后端、阶段结果和耗时。重复测试保留最后一次主提交的阶段明细，全部成功提交的耗时样本在 `samples_ms`。用例在启动或授权阶段失败时可能没有提交 ID。
+
+`diagnostic` 给出提交过程中的异常或保护原因。失焦拦截等用例期望手动处理，出现该字段也可能通过。测试驱动直接使用正式输入服务的阶段记录，隔离会话的 ID 与日常桌面上的提交相互独立。排查正式应用时参见[导出本地诊断报告](linux-input.md#输入日志与诊断报告)。
+
+### 失败时从哪里查起
+
+| 现象或字段 | 排查步骤 |
+| --- | --- |
+| `case=session` 或没有后端记录 | 先读 `reason` 和该组的 `<suite>.log`，确认驱动、合成器和接收程序能启动。虚拟机改查 `prepare.log` 或 `test.log` |
+| KDE 无插件用例没有取得键盘权限 | 检查 KDE Portal 后端和 RemoteDesktop 键盘能力。如果桌面要求交互，改用可见模式 |
+| `keyboard_authorized=true`，但未确认焦点 | 核对网页是否就绪、是否有首次启动弹窗，以及 AT-SPI 是否能找到活动窗口。缺少某个字段只表示没有记录该检查 |
+| `outcome=submitted`，用例仍然失败 | 对照 `expected_chars`、`received_chars` 和 `exact`。后端接受提交后，接收器仍需逐字校验。长度相同也可能内容不同 |
+| `outcome=uncertain` | 无法确认是否送达，先看目标内容，避免直接重发造成重复输入 |
+| 已读回文字但剪贴板检查失败 | 查看 `clipboard_restored`、`rich_protected` 和 `takeover_preserved`，区分恢复失败、覆盖富文本和覆盖用户新复制内容 |
+
+可用以下命令筛出未通过的用例，只显示排查所需的字段。将文件路径换成对应测试的 `results.json`。
+
+```bash
+python3 - build/compat/reports/results.json <<'PYTHON'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    report = json.load(f)
+print(report["system"], report["environment"], report["summary"])
+keys = ("suite", "case", "status", "backend", "outcome", "stage", "trace_id", "diagnostic", "expected_chars", "received_chars")
+for row in report["tests"]:
+    if row["status"] != "passed":
+        print({key: row[key] for key in keys if key in row})
+PYTHON
+```
+
+安装 ImageMagick 后，默认样本失败时还会尝试保存隔离显示截图，纯 Wayland 窗口可能无法截取。分享故障时，优先提供复现命令、环境、失败用例、后端、结果和原因。先检查 `reason` 是否含有本机路径或命令参数。原始日志可能包含目标应用名、进程号、临时目录或调试地址，截图可能含输入文字。请先脱敏，不要直接上传整个 `build/compat/`。
+
+### 持续集成
+
+CI 只上传 JSON 和 Markdown 报告，不上传本地日志或截图。PR 和主分支运行 Flutter 测试以及严格 X11、Fcitx5 回归，周一、手动触发和 v 标签额外运行扩展矩阵。标签测试与发布工作流独立。
+
+## 在其他发行版复测
+
+宿主需有可访问的 /dev/kvm、qemu-system-x86_64、qemu-img 和 genisoimage。准备官方 x86_64 cloud-init qcow2 镜像，先核对发行方校验值。镜像路径需长期保留，写时复制快照依赖其原始内容。
+
+```bash
+python3 tests/compatibility/vm.py ubuntu --prepare /path/to/noble-server-cloudimg-amd64.img
+python3 tests/compatibility/vm.py debian --prepare /path/to/debian-13-genericcloud-amd64.qcow2
+make test-compatibility-vm
+make test-compatibility-vm VM_PROFILES=debian
+```
+
+首次准备允许虚拟机联网安装依赖。后续从快照创建临时磁盘，断网启动，通过只读 ISO 传入同一份构建，以普通用户运行严格 X11 矩阵。报告在 `build/compat/vm/<发行版>/`。这些虚拟机覆盖发行版运行库和 X11 控件，不覆盖完整登录桌面。Ubuntu 24.04 和 Debian 13 已验证，Fedora 配置尚未验证。

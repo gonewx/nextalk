@@ -3,7 +3,10 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../constants/settings_constants.dart';
+import '../../services/input_doctor.dart';
 import '../../services/model_manager.dart';
+import '../../services/paste_portal.dart';
+import '../../services/text_injection_service.dart';
 import '../../services/audio_device_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/language_service.dart';
@@ -49,6 +52,38 @@ class SettingsWindow extends StatefulWidget {
 class _SettingsWindowState extends State<SettingsWindow> {
   late EngineType? _detail = widget.initialEngine;
   bool _busy = false;
+  bool _exporting = false;
+  Future<void> _exportDiagnostics() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    String message;
+    try {
+      final path = await exportDiagnostics();
+      message = tr('诊断报告已保存到 $path', 'Diagnostics saved to $path');
+    } catch (_) {
+      message = tr('诊断报告导出失败，请检查日志目录权限。', 'Cannot save diagnostics. Check log directory permissions.');
+    }
+    if (!mounted) return;
+    setState(() => _exporting = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _authorizing = false;
+  bool _portalFailed = false;
+
+  Future<void> _toggleKeyboard() async {
+    if (_authorizing) return;
+    final portal = PastePortal.instance;
+    setState(() => _authorizing = true);
+    if (portal.authorized) {
+      await portal.close();
+      _portalFailed = false;
+    } else {
+      _portalFailed = !await portal.authorize();
+    }
+    if (mounted) setState(() => _authorizing = false);
+  }
+
   late bool _general = widget.initialGeneral;
   String? _message;
   EngineType? _loadingEngine;
@@ -113,7 +148,8 @@ class _SettingsWindowState extends State<SettingsWindow> {
           : SettingsService.instance.configInvalid
               ? tr('切换失败：配置文件 settings.yaml 格式有误，没有改动它。请修改后重试。',
                   'Switch failed: settings.yaml has an invalid format and was left unchanged. Fix it and retry.')
-              : tr('切换失败，请检查模型后重试。', 'Switch failed. Check the model and retry.'));
+              : tr('切换失败，请检查模型后重试。',
+                  'Switch failed. Check the model and retry.'));
     } catch (_) {
       _messageError = true;
       if (mounted) {
@@ -368,7 +404,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
                       _general && _detail == null
                           ? ''
                           : tr('配置或下载不会自动切换模型',
-                          'Configuring or downloading does not switch models'),
+                              'Configuring or downloading does not switch models'),
                       style: const TextStyle(
                           color: Colors.white54, fontSize: 12))),
               TextButton(
@@ -428,10 +464,52 @@ class _SettingsWindowState extends State<SettingsWindow> {
                       await TrayService.instance.rebuildMenu();
                       if (mounted) setState(() {});
                     })),
+            SettingsRow(
+              title: tr('文字输入方式', 'Text input'),
+              note: Text(tr('自动模式优先使用输入法。自动粘贴会临时使用剪贴板，历史管理器可能保存内容。',
+                  'Auto prefers native input. Clipboard history may retain pasted text.')),
+              control: SettingsDropdown<InjectionMode>(
+                value: SettingsService.instance.injectionMode,
+                items: {
+                  InjectionMode.auto: tr('自动选择', 'Automatic'),
+                  InjectionMode.paste:
+                      tr('兼容模式 · 自动粘贴', 'Compatibility · paste'),
+                  InjectionMode.native: tr('原生输入法', 'Native input'),
+                  if (!DesktopInput.wayland ||
+                      SettingsService.instance.injectionMode ==
+                          InjectionMode.unicode)
+                    InjectionMode.unicode:
+                        tr('X11 逐字输入（实验）', 'X11 typing (experimental)'),
+                },
+                onChanged: (mode) async {
+                  await SettingsService.instance.setInjectionMode(mode);
+                  if (mode == InjectionMode.native) {
+                    await PastePortal.instance.close();
+                  }
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            if (DesktopInput.wayland)
+              SettingsRow(
+                title: tr('Wayland 自动粘贴', 'Wayland paste'),
+                note: Text(_portalFailed
+                    ? tr('未取得授权，可手动粘贴。',
+                        'Permission unavailable. Paste manually.')
+                    : tr('允许本次运行模拟键盘，不申请录屏。',
+                        'Allow keyboard control for this run. No screen capture.')),
+                control: OutlinedButton(
+                  onPressed: _authorizing ? null : _toggleKeyboard,
+                  child: Text(_authorizing
+                      ? tr('等待授权', 'Waiting')
+                      : PastePortal.instance.authorized
+                          ? tr('结束授权', 'Disconnect')
+                          : tr('授权键盘', 'Allow keyboard')),
+                ),
+              ),
             _audioSettings(),
           ]),
-          ShortcutSection(
-              isZh: isZh, mode: HotkeyService.instance.hotkeyMode),
+          ShortcutSection(isZh: isZh, mode: HotkeyService.instance.hotkeyMode),
           PolishSettingsSection(
               isZh: isZh,
               model: SettingsService.instance.polishModel,
@@ -461,6 +539,12 @@ class _SettingsWindowState extends State<SettingsWindow> {
           Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
+                  onPressed: _exporting ? null : _exportDiagnostics,
+                  icon: const Icon(Icons.file_download_outlined, size: 16),
+                  label: Text(tr('导出本地诊断报告', 'Export local diagnostics')))),
+          Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
                   onPressed: () async {
                     await Directory(SettingsConstants.configDir)
                         .create(recursive: true);
@@ -468,8 +552,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
                         'xdg-open', [SettingsConstants.configDir]);
                   },
                   icon: const Icon(Icons.open_in_new, size: 16),
-                  label: Text(
-                      tr('打开配置文件夹', 'Open configuration folder')))),
+                  label: Text(tr('打开配置文件夹', 'Open configuration folder')))),
         ]),
       ]);
 }

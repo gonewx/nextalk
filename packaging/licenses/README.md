@@ -5,6 +5,8 @@ Nextalk itself is MIT-licensed (see `LICENSE`). The native libraries in the pack
 
 | 组件 / Component | 版本 / Version | 许可证 / License | 原文 / Text | 源码 / Source |
 |---|---|---|---|---|
+| Wayland 虚拟键盘协议 | v1 | MIT | `wayland-protocols.txt` | https://github.com/atx/wtype/blob/master/protocol/virtual-keyboard-unstable-v1.xml |
+| Wayland 数据控制协议 | v1 | 协议自带许可 | `wayland-protocols.txt` | https://github.com/swaywm/wlr-protocols/blob/master/unstable/wlr-data-control-unstable-v1.xml |
 | sherpa-onnx (`libsherpa-onnx-c-api.so`) | 2.0.1 | Apache-2.0 | `Apache-2.0.txt` | https://github.com/k2-fsa/sherpa-onnx |
 | ├ kaldi-native-fbank | 1.22.4 | Apache-2.0 | `Apache-2.0.txt` | https://github.com/csukuangfj/kaldi-native-fbank |
 | ├ kaldi-decoder | 0.3.0 | Apache-2.0 | `Apache-2.0.txt` | https://github.com/k2-fsa/kaldi-decoder |

@@ -5,6 +5,7 @@ import 'package:dbus/dbus.dart';
 import 'package:flutter/foundation.dart';
 
 import 'gnome_inject_client.dart';
+import 'text_injection_service.dart';
 
 /// Esc 取消键服务
 ///
@@ -65,10 +66,32 @@ class CancelKeyService {
     return '/tmp/nextalk-recording';
   }
 
+  Process? _grab;
+  int _generation = 0;
+
+  Future<void> _grabEscape(int generation) async {
+    try {
+      final child = await Process.start(DesktopInput.helper, ['escape']);
+      if (generation != _generation) {
+        await child.stdin.close();
+        return;
+      }
+      _grab = child;
+      final code = await child.exitCode;
+      if (identical(child, _grab)) _grab = null;
+      if (generation == _generation && code == 0) _onGnomeCancel();
+    } catch (_) {
+      // 已被桌面抢占时，继续依赖原有取消路径。
+    }
+  }
+
   /// 开始捕获 Esc (进入录音状态时调用)
   void arm() {
     if (_armed) return;
     _armed = true;
+    if (!DesktopInput.wayland && DesktopInput.installed) {
+      unawaited(_grabEscape(++_generation));
+    }
 
     // 同步写入：录音一开始用户就可能按 Esc，不能让写文件落后于按键
     try {
@@ -86,6 +109,9 @@ class CancelKeyService {
   void disarm() {
     if (!_armed) return;
     _armed = false;
+    _generation++;
+    _grab?.kill();
+    _grab = null;
     _deleteMarker();
     unawaited(_gnome?.setGrab(false));
   }

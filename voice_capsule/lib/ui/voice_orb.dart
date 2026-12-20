@@ -101,7 +101,7 @@ class VoiceOrb extends StatefulWidget {
     } catch (e) {
       final logger = DiagnosticLogger.instance;
       if (logger.isInitialized) {
-        logger.warn('VoiceOrb', '着色器加载失败，使用平面圆点: $e');
+        logger.warn('VoiceOrb', '着色器加载失败，使用平面圆点: ${e.runtimeType}');
       }
     }
   }

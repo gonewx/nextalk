@@ -97,6 +97,7 @@ class DBusGnomeInjectBackend implements GnomeInjectBackend {
 
 /// GNOME 注入客户端（可用性缓存 + 失败降级语义）
 class GnomeInjectClient {
+  bool uncertain = false;
   /// [backend] 可注入 fake 用于测试；缺省时首次使用才懒加载真实 D-Bus 连接
   /// （避免在无 session bus 的环境构造即抛异常）。
   /// [negativeCacheTtl] 负结果缓存有效期，测试可传 Duration.zero 立即过期。
@@ -138,8 +139,7 @@ class GnomeInjectClient {
       _availableCache = await _obtainBackend().probe();
     } catch (e) {
       // 非 GNOME 桌面 / 扩展未启用 / D-Bus 超时：静默降级
-      // ignore: avoid_print
-      print('[GnomeInjectClient] 探测失败，GNOME 注入不可用: $e');
+      // doctor --json 的标准输出必须只包含诊断结果。
       _availableCache = false;
     }
     if (_availableCache == false) {
@@ -152,16 +152,18 @@ class GnomeInjectClient {
   ///
   /// 空文本不调用后端直接返回 false（由调用方收尾）；
   /// 任何失败（D-Bus 超时/异常/扩展返回 ERR）返回 false 并使可用性缓存失效，
-  /// 调用方据此走剪贴板 fallback，文本不丢失。
+  /// D-Bus 异常时 uncertain 为 true，调用方保留文字并等待确认。
   Future<bool> commitText(String text) async {
+    uncertain = false;
     if (_isDisposed || text.isEmpty) return false;
 
     try {
       final result = await _obtainBackend().commitText(text);
       if (result == 'OK') return true;
       // ignore: avoid_print
-      print('[GnomeInjectClient] ❌ CommitText 返回失败: $result');
+      print('[GnomeInjectClient] ❌ CommitText 返回失败');
     } catch (e) {
+      uncertain = true;
       // ignore: avoid_print
       print('[GnomeInjectClient] ❌ CommitText 调用异常: ${e.runtimeType}');
     }

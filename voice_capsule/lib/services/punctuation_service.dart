@@ -147,7 +147,7 @@ class PunctuationService {
           _retryAt = clock() + Duration(minutes: minutes.clamp(1, 60));
         }
         if (error != ModelError.none) {
-          DiagnosticLogger.instance.warn('punctuation', '标点模型准备失败: $error');
+          DiagnosticLogger.instance.warn('punctuation', '标点模型准备失败: ${error.runtimeType}');
           return;
         }
         _networkFailures = 0;

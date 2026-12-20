@@ -1,0 +1,60 @@
+name: Linux 桌面兼容性
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.0'
+          cache: true
+      - name: 构建和隔离桌面依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config rsync libgtk-3-dev libxtst-dev \
+            libatspi2.0-dev libwayland-dev libxkbcommon-dev libayatana-appindicator3-dev portaudio19-dev \
+            libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev fcitx5 fcitx5-frontend-gtk3 \
+            xvfb xauth xdotool xclip x11-utils x11-xserver-utils dbus-x11 \
+            libgl1-mesa-dri libegl1 python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
+            python3-pyqt5 python3-pyqt6 fonts-noto-cjk
+      - name: Flutter 回归
+        working-directory: voice_capsule
+        run: |
+          flutter pub get
+          flutter test --no-pub --concurrency=4 -r expanded
+      - name: 兼容性报告与脱敏回归
+        run: python3 -m unittest discover -s tests/compatibility
+      - name: 核心矩阵要求全部通过
+        run: make test-compatibility COMPAT_ARGS="--suite x11 fcitx5 --strict --out build/compat/core"
+      - name: 扩展桌面和应用矩阵
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-terminal gnome-shell \
+            sway wtype wl-clipboard xwayland kwin-wayland at-spi2-core gir1.2-atspi-2.0
+          python3 tests/compatibility/run.py --repeat 100
+      - name: 仅保存汇总报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-compatibility
+          if-no-files-found: warn
+          path: |
+            build/compat/core/results.json
+            build/compat/core/report.md
+            build/compat/reports/results.json
+            build/compat/reports/report.md

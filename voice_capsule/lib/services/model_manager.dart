@@ -1045,7 +1045,7 @@ models/vad/
     if (exitCode == 0) return;
     final text = message.toString();
     DiagnosticLogger.instance.warn(
-        'model', '解压失败 ($exitCode): ${text.split('\n').first}');
+        'model', '解压失败 ($exitCode)');
     // tar 启动了，但它找不到 bzip2
     if (text.contains('bzip2: Cannot exec')) {
       throw const _MissingProgram(ModelError.bzip2Missing);

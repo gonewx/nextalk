@@ -109,6 +109,9 @@ jobs:
           # makepkg 在 archlinux:base-devel 容器中运行
           ./scripts/build-pkg.sh --arch --skip-build
 
+      - name: 构建免插件便携包
+        run: ./scripts/build-pkg.sh --portable --skip-build
+
       - name: List artifacts
         run: |
           echo "=== Build Artifacts ==="
@@ -135,6 +138,14 @@ jobs:
           path: dist/*.pkg.tar.zst
           retention-days: 30
 
+      - name: 上传免插件便携包
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextalk-portable
+          path: dist/*-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == 'true'
         uses: softprops/action-gh-release@v1
@@ -143,6 +154,7 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/*.pkg.tar.zst
+            dist/*-linux-x86_64.tar.gz
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref, '-alpha') || contains(github.ref, '-beta') || contains(github.ref, '-rc') }}

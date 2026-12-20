@@ -10,7 +10,7 @@ int main(int argc, char** argv) {
   //
   // 为什么优先 x11: Wayland 原生后端下 gtk_window_move() 完全 no-op、
   // gtk_window_get_position() 恒返回 (0,0)。胶囊的默认定位与位置记忆
-  // 全部失效，还会把脏值 (0,0) 写进 prefs。项目 .desktop 早已选定
+  // 全部失效，还会把脏值 (0,0) 写进 prefs。项目 .desktop 优先选定
   // x11 路线，这里让所有启动入口（.desktop / nextalk-toggle 冷启动回退 /
   // 直接执行二进制）后端一致。
   //

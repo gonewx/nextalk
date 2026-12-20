@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 仅运行于专用 Xvfb，禁止将识别结果作为测试素材。
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ ${1:-} != inject || -z "${2:-}" ]]; then
+    echo "用法：nextalk-test inject '测试文字' [--backend auto|xtest|unicode|fcitx5|gnome|portal|wtype]" >&2
+    exit 2
+fi
+text=$2
+shift 2
+if [[ $# != 0 && ( $# != 2 || $1 != --backend ) ]]; then exit 2; fi
+case "${2:-auto}" in
+    auto) args=(--suite x11 --mode auto) ;;
+    xtest) args=(--suite x11 --mode paste) ;;
+    unicode) args=(--suite x11 --mode unicode) ;;
+    fcitx5) args=(--suite fcitx5) ;;
+    gnome) args=(--suite gnome) ;;
+    portal) args=(--suite gnome --portal) ;;
+    wtype) args=(--suite sway) ;;
+    *) echo "未知后端" >&2; exit 2 ;;
+esac
+exec python3 tests/compatibility/run.py "${args[@]}" --strict --out build/compat/inject --text="$text"

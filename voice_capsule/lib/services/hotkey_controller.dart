@@ -2,6 +2,8 @@ import 'dart:async';
 
 import '../constants/settings_constants.dart';
 import 'language_service.dart';
+import 'text_injection_service.dart';
+export 'text_injection_service.dart' show decideInjectBackend, InjectBackend;
 import 'asr/deepseek_asr_client.dart';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -25,32 +27,6 @@ enum HotkeyState {
   idle, // 空闲 (窗口隐藏)
   recording, // 录音中 (窗口显示，红灯呼吸)
   submitting, // 提交中 (处理文本上屏)
-}
-
-/// 注入后端（三级注入链决策结果）
-enum InjectBackend {
-  fcitx, // fcitx5 socket 直接上屏
-  gnome, // GNOME Shell 扩展 D-Bus 上屏 (Fedora/ibus 等无 fcitx5 环境)
-  clipboard, // 剪贴板 fallback
-}
-
-/// 三级注入链决策：fcitx5 socket → GNOME 扩展 → 剪贴板
-///
-/// 纯逻辑函数，供单测覆盖 spec I/O 矩阵。探测按需短路：
-/// - fcitx5 可用时不探测 GNOME（Debian 路径零回归）
-/// - 空文本不探测 GNOME（不调用注入后端，走剪贴板路径直接收尾）
-///
-/// 注：剪贴板模式的组合语义（"任一直接注入后端可用即非剪贴板模式"）
-/// 在此层体现；FcitxClient.isClipboardMode 保持只反映 fcitx5 自身状态。
-Future<InjectBackend> decideInjectBackend({
-  required String text,
-  required Future<bool> Function() fcitxAvailable,
-  required Future<bool> Function() gnomeAvailable,
-}) async {
-  if (await fcitxAvailable()) return InjectBackend.fcitx;
-  if (text.isEmpty) return InjectBackend.clipboard;
-  if (await gnomeAvailable()) return InjectBackend.gnome;
-  return InjectBackend.clipboard;
 }
 
 /// 快捷键业务控制器 - Story 3-5 (重构版)
@@ -78,6 +54,7 @@ class HotkeyController {
   AudioInferencePipeline? _pipeline;
   FcitxClient? _fcitxClient;
   GnomeInjectClient? _gnomeClient;
+  final _injection = TextInjectionService();
   Polisher? _polisher;
   StreamController<CapsuleStateData>? _stateController;
 
@@ -451,6 +428,7 @@ class HotkeyController {
 
     _abandonCopy();
     final submission = ++_submissionId;
+    _injection.captureTarget();
     _committing = submission;
     _state = HotkeyState.submitting;
     _submitCancelled = false;
@@ -673,6 +651,7 @@ class HotkeyController {
       return;
     }
     final session = ++_submissionId;
+    _injection.captureTarget();
     _heldToTalk = heldToTalk;
     _textIncomplete = false;
     _cloudLimitTimer?.cancel();
@@ -822,7 +801,8 @@ class HotkeyController {
     _lastPreviewText = '';
 
     // ignore: avoid_print
-    print('[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
+    print(
+        '[HotkeyController] 📝 最终文本: ${finalText.length} 字 (原始: ${rawText.length} 字)');
 
     await _deliver(finalText, mode, submission);
   }
@@ -835,8 +815,8 @@ class HotkeyController {
     _submitCancelled = false;
     // 润色期间要能用 Esc 取消；普通键直接上屏，不捕获
     final plain = mode == SubmitMode.plain;
-    _updateState(CapsuleStateData.processing(text: text)
-        .copyWith(escReturned: plain));
+    _updateState(
+        CapsuleStateData.processing(text: text).copyWith(escReturned: plain));
     if (!plain) CancelKeyService.instance.arm();
     try {
       await _deliver(text, mode, submission);
@@ -851,9 +831,7 @@ class HotkeyController {
     // 润色/翻译 (仅由润色键或翻译键结束时)；期间保持 Esc 捕获，任何非成功都上屏原文
     var commitText = finalText;
     final polisher = _polisher;
-    if (mode != SubmitMode.plain &&
-        polisher != null &&
-        finalText.isNotEmpty) {
+    if (mode != SubmitMode.plain && polisher != null && finalText.isNotEmpty) {
       commitText = await _polish(polisher, finalText, mode, submission);
       if (submission != _submissionId) return;
     }
@@ -937,37 +915,55 @@ class HotkeyController {
   /// 最终状态由得出结果的分支写：失败和“已复制”的提示要留在屏幕上，
   /// 调用方返回后不能再写。Fcitx5 可能已经收到文本才报告失败，这里绝不自动重发。
   Future<void> _commit(String text, int submission) async {
-    // 4. SCP-002: 三级注入链决策 (fcitx5 → GNOME 扩展 → 剪贴板)
-    final backend = await decideInjectBackend(
-      text: text,
-      fcitxAvailable: _fcitxClient!.isAvailable,
-      gnomeAvailable: _gnomeClient!.isAvailable,
-    );
-
+    if (text.isEmpty) return _hideAndBecomeIdle();
+    bool cancelled() => submission != _submissionId || _submitCancelled;
+    var hidden = false;
+    var result = Delivery.uncertain;
+    FcitxError? error;
+    try {
+      result = await _injection.inject(
+        text: text,
+        mode: SettingsService.instance.injectionMode,
+        fcitx: _fcitxClient!,
+        gnome: _gnomeClient!,
+        cancelled: cancelled,
+        prepare: () async {
+          hidden = true;
+          await _hideWindow();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        },
+      );
+    } on FcitxError catch (e) {
+      error = e;
+    } catch (_) {
+      // 可能已发送，保留文本供用户核对。
+    }
     if (submission != _submissionId) return;
-    if (await _finishIfCancelled()) return;
-    if (backend != InjectBackend.fcitx) {
-      // GNOME 扩展或剪贴板模式
-      // ignore: avoid_print
-      print('[HotkeyController] Fcitx5 不可用，注入后端: $backend');
-      await _submitViaGnomeOrClipboard(text, backend, session: submission);
+    if (result == Delivery.submitted) {
+      _onCommitted();
       return;
     }
-
-    // 5. Fcitx5 模式：先隐藏窗口 (Wayland 焦点修复)
-    // 在 Wayland 下，必须先隐藏窗口让原应用恢复焦点，
-    // 否则 Fcitx5 的 commitString 无法生效
-    await _hideWindow();
-
-    // 6. 等待焦点恢复 (关键！)
-    await Future.delayed(const Duration(milliseconds: 100));
-
-    // 7. 等待焦点期间可能按了 Esc
-    if (submission != _submissionId) return;
-    if (await _finishIfCancelled()) return;
-
-    // 8. 提交文本到 Fcitx5 (AC4)
-    await _submitTextToFcitx(text, session: submission);
+    if (result == Delivery.uncertain) {
+      // 写入期间的取消不能抹去可能只发送了一部分的文本。
+      _submitCancelled = false;
+    }
+    if (await _finishIfCancelled() || submission != _submissionId) return;
+    if (hidden) await _showWindow();
+    if (submission != _submissionId || await _finishIfCancelled()) return;
+    if (result == Delivery.manual) {
+      await _copyToClipboardWithPrompt(text, session: submission);
+      return;
+    }
+    _lastRecognizedText = text;
+    final zh = LanguageService.instance.isZh;
+    _updateState(CapsuleStateData.error(CapsuleErrorType.socketError,
+        fcitxError: error,
+        message: result == Delivery.protectedClipboard
+            ? (zh ? '已保留原剪贴板，请手动复制' : 'Clipboard preserved. Copy manually.')
+            : (zh ? '请核对输入结果后再重试' : 'Check the input before retrying.'),
+        preservedText: text));
+    TrayService.instance.updateStatus(TrayStatus.warning);
+    _state = HotkeyState.idle;
   }
 
   /// 润色中时取消润色 (最终上屏原文)，返回 true 表示本次操作已被处理
@@ -1044,49 +1040,6 @@ class HotkeyController {
       // ignore: avoid_print
       print('[HotkeyController] ⚠️ onPolishFallback 异常: ${e.runtimeType}');
     }
-  }
-
-  /// GNOME 扩展或剪贴板提交 (fcitx5 不可用时的二级注入链)
-  ///
-  /// GNOME 路径复用 fcitx5 的"隐藏窗口 → 等待焦点恢复 → 取消检查"流程
-  /// （焦点不在目标应用时 Main.inputMethod.commit 无效）；
-  /// 任何失败恢复窗口并走剪贴板 fallback，保证文本不丢失。
-  /// 剪贴板模式与现状一致：保持窗口显示，直接复制。
-  Future<void> _submitViaGnomeOrClipboard(String text, InjectBackend backend,
-      {int? session}) async {
-    final submission = session ?? _submissionId;
-    if (submission != _submissionId) return;
-    if (backend != InjectBackend.gnome) {
-      // 剪贴板模式：保持窗口显示，直接复制（空文本在其内部直接收尾）
-      await _copyToClipboardWithPrompt(text, session: submission);
-      return;
-    }
-
-    // GNOME 模式：先隐藏窗口，等待焦点恢复 (与 fcitx5 路径一致)
-    await _hideWindow();
-    await Future.delayed(const Duration(milliseconds: 100));
-
-    // 焦点等待期间可能按了 Esc
-    if (submission != _submissionId) return;
-    if (await _finishIfCancelled()) return;
-
-    final committed = await _gnomeClient!.commitText(text);
-    if (submission != _submissionId) return;
-    if (committed) {
-      // ignore: avoid_print
-      print('[HotkeyController] ✅ 文本已通过 GNOME 扩展提交');
-      _onCommitted();
-      return;
-    }
-    if (await _finishIfCancelled()) return;
-
-    // 失败：恢复窗口，走剪贴板 fallback (文本不丢失)
-    // ignore: avoid_print
-    print('[HotkeyController] ❌ GNOME 扩展提交失败，降级剪贴板');
-    await _showWindow();
-    if (submission != _submissionId) return;
-    if (await _finishIfCancelled()) return;
-    await _copyToClipboardWithPrompt(text, session: submission);
   }
 
   /// 收尾识别失败：已经识别出的文字留在卡片里，由用户决定是否上屏
@@ -1199,82 +1152,6 @@ class HotkeyController {
     _committed = _submissionId;
     _lastRecognizedText = null;
     _becomeIdle();
-  }
-
-  /// 提交文本到 Fcitx5 (仅用于 Fcitx5 可用时)
-  /// Story 3-7: 增强错误处理，保护提交失败的文本 (AC15)
-  Future<void> _submitTextToFcitx(String text, {int? session}) async {
-    final submission = session ?? _submissionId;
-    if (submission != _submissionId) return;
-    if (text.isEmpty) {
-      _becomeIdle();
-      return;
-    }
-
-    try {
-      final sent = await _fcitxClient!.sendText(text,
-          isCancelled: () => submission != _submissionId || _submitCancelled);
-      if (submission != _submissionId) return;
-      if (!sent) {
-        // 连接期间按了 Esc，文字没有发出
-        await _finishIfCancelled();
-        return;
-      }
-      // ignore: avoid_print
-      print('[HotkeyController] ✅ 文本已提交');
-      _onCommitted();
-    } on FcitxError catch (e) {
-      if (submission != _submissionId) return;
-      // 连接失败时先尝试 GNOME 扩展，再降级剪贴板 (三级注入链)
-      if (e == FcitxError.connectionFailed ||
-          e == FcitxError.reconnectFailed ||
-          e == FcitxError.socketNotFound) {
-        if (await _finishIfCancelled()) return;
-        // 此时窗口已隐藏、焦点已回到目标应用，可直接尝试 GNOME 提交
-        final available = await _gnomeClient!.isAvailable();
-        if (submission != _submissionId) return;
-        if (await _finishIfCancelled()) return;
-        final committed = available && await _gnomeClient!.commitText(text);
-        if (submission != _submissionId) return;
-        if (committed) {
-          // ignore: avoid_print
-          print('[HotkeyController] ✅ 文本已通过 GNOME 扩展提交 (fcitx5 fallback)');
-          _onCommitted();
-          return;
-        }
-        if (await _finishIfCancelled()) return;
-        // 重新显示窗口（已隐藏），使用剪贴板模式
-        await _showWindow();
-        if (submission != _submissionId) return;
-        if (await _finishIfCancelled()) return;
-        await _copyToClipboardWithPrompt(text, session: submission);
-        return;
-      }
-
-      // 其他错误：保存文本，显示错误
-      _lastRecognizedText = text;
-      // ignore: avoid_print
-      print('[HotkeyController] ❌ 文本提交失败 (FcitxError): $e');
-      // 重新显示窗口显示错误
-      await _showWindow();
-      if (submission != _submissionId) return;
-      _updateState(CapsuleStateData.error(
-        CapsuleErrorType.socketError,
-        fcitxError: e,
-        preservedText: text,
-      ));
-      // 更新托盘图标为警告状态
-      TrayService.instance.updateStatus(TrayStatus.warning);
-      // 不自动隐藏，等待用户操作 (AC15)
-      _state = HotkeyState.idle; // 允许用户重新触发
-    } catch (e) {
-      if (submission != _submissionId) return;
-      // 其他异常：重新显示窗口，使用剪贴板 fallback
-      await _showWindow();
-      if (submission != _submissionId) return;
-      if (await _finishIfCancelled()) return;
-      await _copyToClipboardWithPrompt(text, session: submission);
-    }
   }
 
   /// SCP-002: 剪贴板模式 - 保持窗口显示，复制文本并显示提示

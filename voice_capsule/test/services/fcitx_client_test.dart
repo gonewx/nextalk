@@ -24,6 +24,34 @@ void main() {
       await server.stop();
     });
 
+    test('明确无焦点后仍可在同一连接上提交，兼容旧回复', () async {
+      server.reply = 2;
+      await expectLater(client.sendText('一'), throwsA(FcitxError.noFocus));
+      server.reply = 1;
+      expect(await client.sendText('二'), isTrue);
+      expect(server.decodedTexts, ['一', '二']);
+    });
+
+    for (final ack in [null, 99]) {
+      test('确认缺失或无效 ($ack) 不重发', () async {
+        server.reply = ack;
+        final sender = FcitxClient(
+            socketPath: server.socketPath,
+            flushTimeout: const Duration(milliseconds: 100));
+        addTearDown(sender.dispose);
+        await expectLater(
+            sender.sendText('一次'), throwsA(FcitxError.sendFailed));
+        expect(server.decodedTexts, ['一次']);
+      });
+    }
+
+    test('连接后发现焦点已变，不发送任何正文', () async {
+      await expectLater(client.sendText('不应送达', focusChanged: () async => true),
+          throwsA(FcitxError.noFocus));
+      await client.sendText('再次提交');
+      expect(server.decodedTexts, ['再次提交']);
+    });
+
     group('connect', () {
       test('应该成功连接到 Mock Server', () async {
         // Act
@@ -357,11 +385,13 @@ void main() {
         expect(received, lessThan(long.length));
 
         // 用户重试走新的连接
-        await sender.sendText('重试');
+        final retry = sender.sendText('重试');
         while (clients.length < 2) {
           await Future<void>.delayed(Duration.zero);
         }
         expect(await clients.last.first, hasLength(4 + 6));
+        clients.last.add([3]);
+        expect(await retry, isTrue);
       });
 
       test('正在连接时又要连接，连接失败：两个都得到结果', () async {
@@ -579,6 +609,7 @@ class _SerialServer {
               .getUint32(0, Endian.little);
           if (buffer.length < 4 + length) break;
           texts.add(utf8.decode(buffer.sublist(4, 4 + length)));
+          client.add([3]);
           buffer.removeRange(0, 4 + length);
         }
       }

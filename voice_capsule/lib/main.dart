@@ -17,6 +17,7 @@ import 'services/cancel_key_service.dart';
 import 'services/fcitx_client.dart';
 import 'services/hotkey_controller.dart';
 import 'services/hotkey_service.dart';
+import 'services/input_doctor.dart';
 import 'services/language_service.dart';
 import 'services/model_manager.dart';
 import 'services/polish/llama_server_process.dart';
@@ -69,6 +70,12 @@ Future<bool> _handleCommandLineArgs(List<String> args) async {
   }
 
   final command = args[0];
+  if (command == 'doctor') {
+    exit(await inputDoctor(
+        json: args.contains('--json'),
+        selfTest: args.contains('--self-test'),
+        export: args.contains('--export')));
+  }
 
   // help / --help / -h: 显示帮助
   if (command == 'help' || command == '--help' || command == '-h') {
@@ -202,7 +209,7 @@ void _runPendingStartupCommand() {
       HotkeyController.instance.toggle();
     }
   } catch (e) {
-    DiagnosticLogger.instance.warn('main', '冷启动补执行 $command 失败(不影响应用运行): $e');
+    DiagnosticLogger.instance.warn('main', '冷启动补执行 $command 失败(不影响应用运行): ${e.runtimeType}');
   }
 }
 
@@ -215,6 +222,7 @@ Nextalk - Linux 离线语音输入
 用法:
   nextalk                    启动应用
   nextalk help               显示此帮助
+  nextalk doctor [--json] [--self-test] [--export]  检查输入能力、隔离自检或导出诊断报告
   nextalk version            显示版本信息
   nextalk audio [子命令]      音频设备配置
 
@@ -269,7 +277,7 @@ Future<void> _preInitializeEngine(ModelManager modelManager) async {
       _warmupEngineWithSilence(engine);
     }
   } else {
-    DiagnosticLogger.instance.warn('main', '⚠️ ASR 引擎预初始化失败: $error');
+    DiagnosticLogger.instance.warn('main', '⚠️ ASR 引擎预初始化失败: ${error.runtimeType}');
   }
 }
 
@@ -349,7 +357,7 @@ void _warmupEngineWithSilence(ASREngine engine) {
     DiagnosticLogger.instance
         .info('main', '✅ 引擎推理预热完成 (${sw.elapsedMilliseconds}ms)');
   } catch (e) {
-    DiagnosticLogger.instance.warn('main', '⚠️ 引擎推理预热失败(不影响使用): $e');
+    DiagnosticLogger.instance.warn('main', '⚠️ 引擎推理预热失败(不影响使用): ${e.runtimeType}');
   } finally {
     calloc.free(silence);
   }
@@ -415,7 +423,7 @@ Future<void> _notifyDesktop(String zh, String en) async {
       LanguageService.instance.isZh ? zh : en,
     ]);
   } catch (e) {
-    DiagnosticLogger.instance.warn('main', '发送通知失败: $e');
+    DiagnosticLogger.instance.warn('main', '发送通知失败: ${e.runtimeType}');
   }
 }
 
@@ -429,12 +437,12 @@ Future<void> _downloadPolishModelWithNotice(ModelManager modelManager) async {
       await _notifyDesktop('润色模型下载完成，可以使用润色/翻译了',
           'Polish model downloaded. Polish and translate are ready');
     } else {
-      DiagnosticLogger.instance.warn('main', '润色模型下载失败: $error');
+      DiagnosticLogger.instance.warn('main', '润色模型下载失败: ${error.runtimeType}');
       await _notifyDesktop('润色模型下载失败，请检查网络后重试',
           'Polish model download failed. Check the network and retry');
     }
   } catch (e) {
-    DiagnosticLogger.instance.warn('main', '润色模型下载异常: $e');
+    DiagnosticLogger.instance.warn('main', '润色模型下载异常: ${e.runtimeType}');
   } finally {
     _polishModelDownloading = false;
   }
@@ -463,7 +471,7 @@ Future<void> _setupPortalHotkey() async {
       HotkeyService.instance.hotkeyMode = HotkeyMode.system;
       DiagnosticLogger.instance.info(
         'main',
-        'Portal 不可用，使用系统快捷键回退 (原因: ${service.fallbackReason})',
+        'Portal 不可用，使用系统快捷键回退 (${result.name})',
       );
       // 已降级则无需保活连接，释放
       await service.dispose();
@@ -472,7 +480,7 @@ Future<void> _setupPortalHotkey() async {
   } catch (e) {
     // 探测/注册意外异常也不能影响启动
     HotkeyService.instance.hotkeyMode = HotkeyMode.system;
-    DiagnosticLogger.instance.warn('main', 'Portal 快捷键装配异常，回退到系统快捷键: $e');
+    DiagnosticLogger.instance.warn('main', 'Portal 快捷键装配异常，回退到系统快捷键: ${e.runtimeType}');
     // 立即释放半开的连接，避免运行期泄漏（与正常降级路径行为一致）
     await service.dispose();
     _portalHotkeyService = null;
@@ -484,7 +492,7 @@ Future<void> _setupPortalHotkey() async {
   try {
     await TrayService.instance.rebuildMenu();
   } catch (e) {
-    DiagnosticLogger.instance.warn('main', '刷新托盘菜单失败（不影响快捷键功能）: $e');
+    DiagnosticLogger.instance.warn('main', '刷新托盘菜单失败（不影响快捷键功能）: ${e.runtimeType}');
   }
 }
 
@@ -623,14 +631,13 @@ Future<void> main(List<String> args) async {
                 : 'Configured audio device "$configuredDevice" not found, using default device',
           ]);
         } catch (e) {
-          DiagnosticLogger.instance.warn('main', '发送通知失败: $e');
+          DiagnosticLogger.instance.warn('main', '发送通知失败: ${e.runtimeType}');
         }
       }
     } else {
       DiagnosticLogger.instance.warn('main', '⚠️ 音频设备预热失败: $warmupError');
       audioErrorDetail = _audioCapture!.lastErrorDetail;
       if (audioErrorDetail != null) {
-        DiagnosticLogger.instance.warn('main', '📋 $audioErrorDetail');
         DiagnosticLogger.instance.warn(
             'main', '💡 可能原因: 1) PulseAudio/PipeWire 未运行 2) 设备被占用 3) 权限不足');
       }
@@ -651,7 +658,7 @@ Future<void> main(List<String> args) async {
         DiagnosticLogger.instance.warn(
           'main',
           '引擎回退: $configuredEngineType → ${initResult.actualEngineType}, '
-              '原因: ${initResult.fallbackReason}',
+              '已使用备用引擎',
         );
         // 重建托盘菜单以显示实际引擎标记
         await TrayService.instance.rebuildMenu();
@@ -662,7 +669,7 @@ Future<void> main(List<String> args) async {
     } on EngineNotAvailableException catch (e) {
       // 所有引擎都不可用，创建一个空壳引擎 (实际使用配置的类型)
       DiagnosticLogger.instance
-          .warn('main', '${e.message}, 尝试的引擎: ${e.triedEngines}');
+          .warn('main', '无法使用引擎，尝试的引擎: ${e.triedEngines}');
       _asrEngine = ASREngineFactory.create(
           _toASREngineType(configuredEngineType),
           enableDebugLog: false);
@@ -709,7 +716,7 @@ Future<void> main(List<String> args) async {
 
     // 9.1 设置单实例命令回调 (SCP-002: 系统快捷键 + --toggle 参数支持)
     SingleInstance.instance.onCommand = (command) {
-      DiagnosticLogger.instance.info('main', '收到命令: $command');
+      DiagnosticLogger.instance.info('main', '收到控制命令');
       if (command == 'toggle') {
         // 触发与快捷键相同的动作
         HotkeyController.instance.toggle();
@@ -759,7 +766,7 @@ Future<void> main(List<String> args) async {
       try {
         await _llamaServer?.stop().timeout(const Duration(seconds: 3));
       } catch (e) {
-        DiagnosticLogger.instance.warn('main', '停止 llama-server 失败: $e');
+        DiagnosticLogger.instance.warn('main', '停止 llama-server 失败: ${e.runtimeType}');
       }
 
       // 释放 Esc 取消键 (删除录音标记、归还 GNOME 扩展的 Esc 抢占)
@@ -879,11 +886,14 @@ Future<void> main(List<String> args) async {
     // Story 3-7: 捕获未处理异常 (AC17, AC18)
     DiagnosticLogger.instance.exception('Unhandled', error, stackTrace);
 
-    // ignore: avoid_print
-    print('[main] 致命错误: $error');
-    print(stackTrace);
+    stderr.writeln('Nextalk 发生未处理异常，请查看诊断日志。');
 
     // 注意: 这里无法显示 FatalErrorDialog，因为可能在 runApp 之前崩溃
     // 真正的致命错误对话框需要在 MaterialApp 的 builder 中处理
-  });
+  }, zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
+    // 旧组件的调试输出只在显式调试时显示，命令行帮助和 doctor 不经过此处。
+    if (DiagnosticLogger.enabled(DiagnosticLogger.levelDebug)) {
+      parent.print(zone, DiagnosticLogger.sanitize(line));
+    }
+  }));
 }

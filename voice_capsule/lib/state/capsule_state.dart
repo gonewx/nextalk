@@ -163,6 +163,7 @@ class CapsuleStateData {
     // Socket 错误使用 FcitxError 细化消息
     if (errorType == CapsuleErrorType.socketError && fcitxError != null) {
       return switch (fcitxError!) {
+        FcitxError.noFocus => lang.isZh ? "没有输入焦点" : "No input focus",
         FcitxError.socketNotFound => lang.tr('error_fcitx_not_running'),
         FcitxError.connectionFailed => lang.tr('error_fcitx_connect'),
         FcitxError.connectionTimeout => lang.tr('error_fcitx_timeout'),

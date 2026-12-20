@@ -1,0 +1,402 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+
+import '../utils/input_trace.dart';
+import 'fcitx_client.dart';
+import 'gnome_inject_client.dart';
+import 'paste_portal.dart';
+import 'settings_service.dart';
+import 'wayland_clipboard.dart';
+
+/// 注入后端（三级注入链决策结果）
+enum InjectBackend {
+  fcitx, // fcitx5 socket 直接上屏
+  gnome, // GNOME Shell 扩展 D-Bus 上屏 (Fedora/ibus 等无 fcitx5 环境)
+  clipboard, // 剪贴板 fallback
+}
+
+/// 三级注入链决策：fcitx5 socket → GNOME 扩展 → 剪贴板
+///
+/// 纯逻辑函数，供单测覆盖 spec I/O 矩阵。探测按需短路：
+/// - fcitx5 可用时不探测 GNOME（Debian 路径零回归）
+/// - 空文本不探测 GNOME（不调用注入后端，走剪贴板路径直接收尾）
+///
+/// 注：剪贴板模式的组合语义（"任一直接注入后端可用即非剪贴板模式"）
+/// 在此层体现；FcitxClient.isClipboardMode 保持只反映 fcitx5 自身状态。
+Future<InjectBackend> decideInjectBackend({
+  required String text,
+  required Future<bool> Function() fcitxAvailable,
+  required Future<bool> Function() gnomeAvailable,
+}) async {
+  if (await fcitxAvailable()) return InjectBackend.fcitx;
+  if (text.isEmpty) return InjectBackend.clipboard;
+  if (await gnomeAvailable()) return InjectBackend.gnome;
+  return InjectBackend.clipboard;
+}
+
+enum Delivery { submitted, manual, cancelled, uncertain, protectedClipboard }
+
+class DesktopInput {
+  static String get helper =>
+      '${File(Platform.resolvedExecutable).parent.path}/lib/nextalk-input';
+  static bool get installed => File(helper).existsSync();
+  static bool get wayland =>
+      Platform.environment['XDG_SESSION_TYPE'] == 'wayland' ||
+      (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty;
+  static bool get virtualKeyboard =>
+      wayland &&
+      RegExp('sway|hyprland|river|wayfire', caseSensitive: false)
+          .hasMatch(Platform.environment['XDG_CURRENT_DESKTOP'] ?? '') &&
+      File('/usr/bin/wtype').existsSync();
+
+  static bool get swayPaste =>
+      wayland &&
+      installed &&
+      WaylandClipboard.supported(portal: false, virtualKeyboard: true);
+
+  static Future<String?> probe(String action) async {
+    if (!installed) return null;
+    try {
+      final process = await Process.start(helper, [action]);
+      unawaited(process.stderr.drain<void>());
+      final output = process.stdout.transform(utf8.decoder).join();
+      final code = await process.exitCode
+          .timeout(const Duration(milliseconds: 750), onTimeout: () {
+        process.kill();
+        return 2;
+      });
+      final value = await output;
+      if (code == 0) return value;
+    } catch (_) {
+      // 未安装、显示服务不可达、辅助功能不可用。
+    }
+    return null;
+  }
+
+  Future<String?> focus() => probe(wayland ? 'accessible' : 'focus');
+
+  static bool terminal(String target) {
+    final name = target.split(':').skip(1).join(':').toLowerCase();
+    return RegExp(
+            r'(^|[. _-])(terminal|gnome-terminal|kgx|console|konsole|kitty|alacritty|wezterm|ghostty|tilix|terminator|xfce4-terminal|lxterminal|mate-terminal|foot|ptyxis|deepin-terminal|st)([. _-]|$)')
+        .hasMatch(name);
+  }
+
+  static bool manualOnly(String target, String text) =>
+      RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(text) ||
+      RegExp(r'xterm|urxvt|rxvt|nextalk|voice_capsule', caseSensitive: false)
+          .hasMatch(target) ||
+      (terminal(target) && RegExp(r'[\r\n]').hasMatch(text));
+
+  static bool canTypeDirectly(String target, String text) =>
+      !manualOnly(target, text) &&
+      !terminal(target) &&
+      text.isNotEmpty &&
+      text.runes.length <= 64 &&
+      !RegExp(r'[\r\n\t]').hasMatch(text);
+
+  static const _channel = MethodChannel('nextalk/window');
+  final _waylandClipboard = WaylandClipboard();
+  bool _usingWaylandClipboard = false;
+  Future<bool> clipboard(String action, [String? text]) async {
+    if (action == 'Begin') {
+      _usingWaylandClipboard = wayland &&
+          WaylandClipboard.supported(
+              portal: PastePortal.instance.authorized,
+              virtualKeyboard: swayPaste);
+    }
+    if (_usingWaylandClipboard) {
+      return switch (action) {
+        'Begin' => _waylandClipboard.begin(helper, text!),
+        'Ready' => _waylandClipboard.ready(),
+        'Read' => _waylandClipboard.read(),
+        'End' => _waylandClipboard.end(),
+        _ => throw ArgumentError(action)
+      };
+    }
+    return await _channel
+            .invokeMethod<bool>('pasteClipboard$action', text)
+            .timeout(const Duration(seconds: 2)) ??
+        false;
+  }
+
+  Future<Delivery> send(String target, String text, InjectionMode mode,
+      bool Function() cancelled) async {
+    final trace = InputTrace.current;
+    final isTerminal = terminal(target);
+    if (manualOnly(target, text)) {
+      trace?.mark('route', 'blocked');
+      return Delivery.manual;
+    }
+    // wlroots 下后台客户端可能无法取得剪贴板所有权。只对普通窗口
+    // 的短单行文本使用虚拟键盘直输，不把正文放到进程参数里。
+    final direct = mode == InjectionMode.auto &&
+        virtualKeyboard &&
+        !PastePortal.instance.authorized &&
+        canTypeDirectly(target, text);
+    if (direct || mode == InjectionMode.unicode) {
+      trace?.mark('route', 'ok', route: direct ? 'wtype' : 'unicode');
+      if (!direct && (wayland || !canTypeDirectly(target, text))) {
+        trace?.mark('route', 'blocked');
+        return Delivery.manual;
+      }
+      trace?.mark("send", "start");
+      final process = direct
+          ? await Process.start('/usr/bin/wtype', ['-'])
+          : await Process.start(helper, ['unicode', target]);
+      if (cancelled()) {
+        await process.stdin.close();
+        return Delivery.cancelled;
+      }
+      process.stdin.add(utf8.encode(text));
+      await process.stdin.close();
+      final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
+        if (cancelled()) process.kill();
+      });
+      try {
+        final delivery = switch (await process.exitCode) {
+          0 => Delivery.submitted,
+          2 when !direct => Delivery.manual,
+          _ => Delivery.uncertain
+        };
+        if (delivery != Delivery.submitted) trace?.mark('send', delivery.name);
+        return delivery;
+      } finally {
+        timer.cancel();
+      }
+    }
+
+    final portal = PastePortal.instance;
+    trace?.mark('route', 'ok',
+        route: !wayland
+            ? 'xtest'
+            : portal.authorized
+                ? 'portal'
+                : swayPaste
+                    ? 'wayland-keyboard'
+                    : virtualKeyboard
+                        ? 'wtype'
+                        : 'none');
+    if (wayland && !portal.authorized && !virtualKeyboard && !swayPaste) {
+      trace?.mark("authorize", "unavailable");
+      return Delivery.manual;
+    }
+    if (!wayland && await probe('probe') == null) {
+      trace?.mark('route', 'unavailable');
+      return Delivery.manual;
+    }
+    if (cancelled()) return Delivery.cancelled;
+    trace?.mark('clipboard', 'start');
+    if (!await clipboard('Begin', text)) {
+      trace?.mark('clipboard', 'blocked');
+      return Delivery.protectedClipboard;
+    }
+    trace?.mark('clipboard', 'ok');
+    try {
+      if (await focus() != target) {
+        trace?.mark('focus', 'changed');
+        return Delivery.protectedClipboard;
+      }
+      if (!await clipboard('Ready')) {
+        trace?.mark('clipboard', 'changed');
+        return Delivery.protectedClipboard;
+      }
+      if (cancelled()) return Delivery.cancelled;
+      trace?.mark('send', 'start');
+      if (wayland && portal.authorized) {
+        await portal.paste(isTerminal);
+      } else if (swayPaste) {
+        final result = await Process.run(helper,
+            [isTerminal ? 'wayland-terminal' : 'wayland-paste', target]);
+        if (result.exitCode == 2) {
+          trace?.mark('send', 'rejected');
+          return Delivery.manual;
+        }
+        if (result.exitCode != 0) {
+          trace?.mark('send', 'uncertain');
+          return Delivery.uncertain;
+        }
+      } else {
+        final result = wayland
+            ? await Process.run('/usr/bin/wtype', [
+                '-M',
+                'ctrl',
+                if (isTerminal) ...['-M', 'shift'],
+                '-k',
+                'v',
+                if (isTerminal) ...['-m', 'shift'],
+                '-m',
+                'ctrl'
+              ])
+            : await Process.run(
+                helper, [isTerminal ? 'terminal' : 'paste', target]);
+        if (result.exitCode != 0) {
+          trace?.mark('send', 'uncertain');
+          return Delivery.uncertain;
+        }
+      }
+      trace?.mark('send', 'ok');
+      trace?.mark('read', 'start');
+      // 观察真实读取请求。剪贴板管理器也可能读取，不能当作应用回执。
+      for (var i = 0; i < 30; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        if (await clipboard('Read')) {
+          trace?.mark('read', 'ok');
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          return Delivery.submitted;
+        }
+      }
+      trace?.mark('read', 'timeout');
+      return Delivery.uncertain;
+    } catch (_) {
+      trace?.mark(trace.stage, 'failed', level: 'ERROR');
+      rethrow;
+    } finally {
+      trace?.mark('restore', 'start');
+      final restored = await clipboard('End');
+      trace?.mark('restore', restored ? 'ok' : 'changed');
+    }
+  }
+}
+
+/// 仅在确定没有发出文本时尝试下一个后端。
+class TextInjectionService {
+  TextInjectionService({DesktopInput? desktop})
+      : desktop = desktop ?? DesktopInput();
+  final DesktopInput desktop;
+  Future<String?> _target = Future.value(null);
+
+  Future<void> get targetCaptured async {
+    await _target;
+  }
+
+  void captureTarget() {
+    _target = desktop.focus();
+  }
+
+  Future<Delivery> inject({
+    required String text,
+    required InjectionMode mode,
+    required FcitxClient fcitx,
+    required GnomeInjectClient gnome,
+    required bool Function() cancelled,
+    required Future<void> Function() prepare,
+    InputTrace? trace,
+  }) {
+    final event = trace ?? InputTrace();
+    return event.run(() async {
+      event.mark('focus', 'start');
+      try {
+        final result =
+            await _inject(text, mode, fcitx, gnome, cancelled, prepare, event);
+        event.mark('finish', result.name);
+        return result;
+      } catch (_) {
+        event.mark(
+            event.failure?.endsWith('.failed') == true ? 'finish' : event.stage,
+            'failed',
+            level: 'ERROR');
+        rethrow;
+      }
+    });
+  }
+
+  Future<Delivery> _inject(
+      String text,
+      InjectionMode mode,
+      FcitxClient fcitx,
+      GnomeInjectClient gnome,
+      bool Function() cancelled,
+      Future<void> Function() prepare,
+      InputTrace trace) async {
+    final target = await _target;
+    trace.mark('focus', target == null ? 'missing' : 'ok', level: 'DEBUG');
+    if (target != null &&
+        DesktopInput.terminal(target) &&
+        RegExp(r'[\n\r\t]').hasMatch(text)) {
+      trace.mark('route', 'blocked');
+      return Delivery.manual;
+    }
+    trace.mark('route', 'start');
+    final native = mode == InjectionMode.auto || mode == InjectionMode.native;
+    final backend = native
+        ? await decideInjectBackend(
+            text: text,
+            fcitxAvailable: fcitx.isAvailable,
+            gnomeAvailable: gnome.isAvailable)
+        : InjectBackend.clipboard;
+    final plugin = backend == InjectBackend.fcitx;
+    final extension = backend == InjectBackend.gnome;
+    if (cancelled()) return Delivery.cancelled;
+    if (!plugin &&
+        !extension &&
+        (target == null || mode == InjectionMode.native)) {
+      if (target == null) {
+        trace.mark('focus', 'missing');
+      } else {
+        trace.mark('route', 'unavailable');
+      }
+      return Delivery.manual;
+    }
+    trace.mark('route', 'ok',
+        route: plugin
+            ? 'fcitx5'
+            : extension
+                ? 'gnome'
+                : 'none');
+    trace.mark('prepare', 'start');
+    await prepare();
+    trace.mark('prepare', 'ok');
+    Future<bool> moved() async {
+      final changed = target != null && await desktop.focus() != target;
+      trace.mark('focus', changed ? 'changed' : 'ok');
+      return changed;
+    }
+
+    if (cancelled()) return Delivery.cancelled;
+    if (plugin) {
+      trace.mark('send', 'start', route: 'fcitx5');
+      try {
+        return await fcitx.sendText(text,
+                isCancelled: cancelled, focusChanged: moved)
+            ? Delivery.submitted
+            : Delivery.cancelled;
+      } on FcitxError catch (e) {
+        if (e == FcitxError.noFocus) {
+          trace.mark('focus', 'missing');
+          return Delivery.manual;
+        }
+        trace.mark('send',
+            e == FcitxError.connectionTimeout ? 'timeout' : 'unavailable');
+        if (![
+          FcitxError.connectionFailed,
+          FcitxError.reconnectFailed,
+          FcitxError.socketNotFound
+        ].contains(e)) {
+          rethrow;
+        }
+      } catch (_) {
+        trace.mark("send", "failed", level: "ERROR");
+        // 未知插件异常只复制，不再通过另一个后端自动输入。
+        return Delivery.manual;
+      }
+    }
+    if (extension || (plugin && await gnome.isAvailable())) {
+      if (await moved()) return Delivery.manual;
+      if (cancelled()) return Delivery.cancelled;
+      trace.mark('send', 'start', route: 'gnome');
+      if (await gnome.commitText(text)) return Delivery.submitted;
+      trace.mark('send', gnome.uncertain ? 'uncertain' : 'rejected');
+      if (gnome.uncertain) return Delivery.uncertain;
+      return Delivery.manual;
+    }
+    if (mode == InjectionMode.native || target == null) return Delivery.manual;
+    if (cancelled()) return Delivery.cancelled;
+    if (await moved()) return Delivery.manual;
+    if (cancelled()) return Delivery.cancelled;
+    return desktop.send(target, text, mode, cancelled);
+  }
+}

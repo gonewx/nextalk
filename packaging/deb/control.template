@@ -4,7 +4,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Installed-Size: {{INSTALLED_SIZE}}
-Depends: fcitx5 (>= 5.0), libgtk-3-0 (>= 3.24), libc6 (>= 2.34), libgomp1, libssl3, libayatana-appindicator3-1, tar, bzip2
+Suggests: fcitx5 (>= 5.0), wtype, wl-clipboard
+Depends: libwayland-client0, libxkbcommon0, libxtst6, libatspi2.0-0, libgtk-3-0 (>= 3.24), libc6 (>= 2.34), libgomp1, libssl3, libayatana-appindicator3-1, tar, bzip2
 Recommends: pulseaudio | pipewire-pulse, gnome-shell-extension-appindicator
 Maintainer: Nextalk Team <lgq502@gmail.com>
 Homepage: https://github.com/gonewx/nextalk

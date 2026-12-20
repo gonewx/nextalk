@@ -165,18 +165,9 @@ class FatalErrorDialog extends StatelessWidget {
 
   /// 复制诊断信息到剪贴板
   Future<void> _copyDiagnostics(BuildContext context) async {
-    final report = await DiagnosticLogger.instance.exportReport();
-    final fullReport = '''
-=== 致命错误 ===
-$error
-
-=== 堆栈跟踪 ===
-${stackTrace ?? '(无堆栈信息)'}
-
-$report
-''';
-
-    await Clipboard.setData(ClipboardData(text: fullReport));
+    final report = await DiagnosticLogger.instance.exportReport(error: error);
+    // 不把异常原文、用户目录或堆栈带入可分享内容。
+    await Clipboard.setData(ClipboardData(text: report));
 
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
