@@ -25,6 +25,7 @@
 #include <fcitx-utils/handlertable.h>
 #include <fcitx/event.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <atomic>
@@ -64,7 +65,10 @@ private:
     // 文本接收 Socket
     std::thread listenerThread_;
     std::atomic<bool> running_{false};
+    // 监听线程拥有并关闭描述符；主线程只在锁内 shutdown 唤醒阻塞调用。
+    std::mutex socketMutex_;
     int serverFd_{-1};
+    int clientFd_{-1};
     // 本实例绑定的 socket 文件身份，退出时仅删除自己创建的文件，
     // 避免 `fcitx5 -r` 新旧实例交替时旧实例误删新实例的 socket
     dev_t socketDev_{0};

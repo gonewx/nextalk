@@ -6,6 +6,8 @@ import 'dart:typed_data';
 /// 服务端消息大小限制 (来自 Story 1-1)
 const int maxMessageSize = 1024 * 1024; // 1MB
 
+enum FcitxAvailability { missing, stale, listening, unknown }
+
 enum FcitxConnectionState {
   disconnected,
   connecting,
@@ -121,14 +123,41 @@ class FcitxClient {
     return '/tmp/nextalk-fcitx5.sock';
   }
 
-  /// 检查 Fcitx5 插件是否可用
-  Future<bool> isAvailable() async {
-    try {
-      final socketFile = File(_socketPath);
-      return await socketFile.exists();
-    } catch (e) {
-      return false;
+  /// 只查监听状态。插件串行处理客户端，额外建立探测连接会占用队列。
+  Future<FcitxAvailability> availability() async {
+    if (_isDisposed) return FcitxAvailability.missing;
+    final path = _socketPath;
+    final stat = await FileStat.stat(path);
+    if (stat.type == FileSystemEntityType.notFound) {
+      return FcitxAvailability.missing;
     }
+    if ((stat.mode & 0xf000) != 0xc000) return FcitxAvailability.stale;
+    if (_socket != null) return FcitxAvailability.listening;
+    try {
+      final entries =
+          await File('/proc/net/unix').readAsLines(encoding: latin1);
+      final suffix = ' ${latin1.decode(utf8.encode(path))}';
+      for (final line in entries) {
+        if (!line.endsWith(suffix)) continue;
+        final fields = line.split(RegExp(r'\s+'));
+        if (fields.length >= 8 &&
+            fields[3] == '00010000' &&
+            fields[4] == '0001' &&
+            fields[5] == '01') {
+          return FcitxAvailability.listening;
+        }
+      }
+      return FcitxAvailability.stale;
+    } on FileSystemException {
+      // 受限环境无法读取 procfs，交给实际连接判断。
+      return FcitxAvailability.unknown;
+    }
+  }
+
+  Future<bool> isAvailable() async {
+    final status = await availability();
+    return status == FcitxAvailability.listening ||
+        status == FcitxAvailability.unknown;
   }
 
   /// 检查并更新剪贴板模式状态
@@ -335,9 +364,11 @@ class FcitxClient {
   /// 返回 false 表示已取消，不再重试
   Future<bool> _reconnectWithRetry(bool Function() cancelled) async {
     if (cancelled()) return false;
-    // 降级模式生效 - 不再自动重连
+    // 只在写入前恢复。插件重启后下一次提交可自动重连，不重发上次的内容。
     if (_inDegradedMode) {
-      throw FcitxError.reconnectFailed;
+      if (!await isAvailable()) throw FcitxError.reconnectFailed;
+      if (cancelled()) return false;
+      resetDegradedMode();
     }
 
     for (var i = 0; i < _maxRetries; i++) {

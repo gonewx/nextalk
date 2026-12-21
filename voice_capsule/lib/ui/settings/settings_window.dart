@@ -15,6 +15,7 @@ import '../../services/tray_service.dart';
 import '../../services/window_service.dart';
 import '../deepseek_settings_view.dart';
 import '../init_wizard/init_wizard.dart';
+import 'input_status_row.dart';
 import 'model_selection_view.dart';
 import 'polish_settings_section.dart';
 import 'recording_blocked_notice.dart';
@@ -25,6 +26,9 @@ import 'zipformer_section.dart';
 
 /// 所有模型的配置、下载和选择共用一个普通窗口。
 class SettingsWindow extends StatefulWidget {
+  @visibleForTesting
+  static Future<Map<String, Object>> Function() probeInput = inputCapabilities;
+
   const SettingsWindow(
       {super.key,
       required this.modelManager,
@@ -489,6 +493,12 @@ class _SettingsWindowState extends State<SettingsWindow> {
                   if (mounted) setState(() {});
                 },
               ),
+            ),
+            InputStatusRow(
+              probe: SettingsWindow.probeInput,
+              isZh: isZh,
+              mode: SettingsService.instance.injectionMode,
+              authorized: PastePortal.instance.authorized,
             ),
             if (DesktopInput.wayland)
               SettingsRow(

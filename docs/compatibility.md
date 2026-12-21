@@ -1,6 +1,6 @@
 # Linux 桌面兼容性测试
 
-**只有 Ubuntu 和 Debian 的 X11 回归使用独立系统镜像。** 标准桌面矩阵和 KDE 无插件测试在宿主机上启动私有桌面会话。要检查自己安装的 Nextalk，先做[隔离自检](#在安装了-nextalk-的电脑上自检)。
+**Ubuntu 和 Debian 的 X11 回归、Ubuntu 的 DEB 升级验证使用独立系统镜像。** 标准桌面矩阵和 KDE 无插件测试在宿主机上启动私有桌面会话。要检查自己安装的 Nextalk，先做[隔离自检](#在安装了-nextalk-的电脑上自检)。
 
 ## 2026-12-20 本地验证记录
 
@@ -12,11 +12,34 @@
 | KDE 无插件 | 2/2 | 嵌套 KWin 5.27，Portal 向 GTK 3 和 Firefox 原生 Wayland 窗口提交文字 |
 | Ubuntu 24.04.5 LTS | 15/15 | KVM，基于 `noble-server-cloudimg-amd64.img` 的临时磁盘 |
 | Debian 13 | 15/15 | KVM，基于 `debian-13-genericcloud-amd64.qcow2` 的临时磁盘 |
-| Flutter | 1881 通过，12 跳过 | 未启用真实麦克风测试 |
+| Flutter | 1889 通过，12 跳过 | 未启用真实麦克风测试 |
 
 标准矩阵使用 `--strict --repeat 100`。其中连续输入用例提交 100 次，最后比对完整拼接结果。KDE 无插件 Firefox 和 Sway 强制粘贴又各自独立复测 5 次，均通过。Sway 多行用例读回 330 个字符，还验证了原剪贴板恢复、富文本保护和用户中途复制。
 
-本轮没有验证在每个发行版安装完整桌面、安装或升级发布包、登录后冷启动、全局快捷键及录音识别全链路。Fedora、Plasma 6、Hyprland 和开启剪贴板历史的日常桌面仍需单独验证。无头 KDE 测试中后端直接授予临时键盘会话，未验证需要用户点击确认的桌面流程。
+除下述 Ubuntu DEB 升级外，本轮没有验证在每个发行版安装完整桌面、安装或升级发布包、登录后冷启动、全局快捷键及录音识别全链路。Fedora、Plasma 6、Hyprland 和开启剪贴板历史的日常桌面仍需单独验证。无头 KDE 测试中后端直接授予临时键盘会话，未验证需要用户点击确认的桌面流程。
+
+## 验证带连接升级
+
+v0.8.1 在 Ubuntu 24.04 KVM 中分别从 v0.7.2 和 v0.8.0 的 DEB 升级。两条路径都保留客户端连接，实际执行 dpkg 和用户服务重启，检查 `doctor` 的监听状态，并通过安装后的插件将固定文本提交到 GTK 3 窗口逐字读回。两条路径均通过。RPM 和 Arch 尚未验证原地升级。
+
+使用已准备好的 Ubuntu 快照。准备命令只为新的覆盖盘联网安装依赖，原有快照和底层镜像需保留。正式升级在断网的临时覆盖盘中执行，旧版和新版 DEB 经只读 ISO 传入。请将对应安装包放入 `dist/`。
+
+```bash
+base=build/compat/vm/ubuntu
+python3 tests/compatibility/upgrade_vm.py "$base/ready.qcow2" --prepare "$base/upgrade.qcow2"
+for old in 0.7.2 0.8.0; do
+  python3 tests/compatibility/upgrade_vm.py "$base/upgrade.qcow2" \
+    --old "dist/nextalk_${old}-1_amd64.deb" --new dist/nextalk_0.8.1-1_amd64.deb || exit 1
+done
+```
+
+CI 在扩展矩阵中另跑轻量测试，下载并校验两个历史 DEB，解包旧插件，在私有 Xvfb 和 D-Bus 中执行实际的退出等待及监听检查，模拟用户切换，并用半个消息头验证新插件不会卡在读取。此步骤不运行 dpkg 安装脚本。可用以下命令本地复现。
+
+```bash
+make compatibility-build
+bash scripts/test/test-restart-fcitx5.sh
+python3 tests/compatibility/upgrade.py dist/nextalk_{0.7.2,0.8.0}-1_amd64.deb
+```
 
 ## 在安装了 Nextalk 的电脑上自检
 

@@ -24,6 +24,30 @@ void main() {
       await server.stop();
     });
 
+    test('降级后自动重探插件，拒绝同名残留文件，恢复后只发送新文本', () async {
+      final dir = await Directory.systemTemp.createTemp('nextalk-恢复-');
+      final path = '${dir.path}/plugin.sock';
+      final sender = FcitxClient(socketPath: path, retryDelay: Duration.zero);
+      final receiver = MockFcitxServer(path: path);
+      try {
+        expect(await sender.availability(), FcitxAvailability.missing);
+        await expectLater(
+            sender.sendText('旧文本'), throwsA(FcitxError.reconnectFailed));
+        expect(sender.isInDegradedMode, isTrue);
+        await File(path).writeAsString('stale');
+        expect(await sender.availability(), FcitxAvailability.stale);
+        await receiver.start();
+        expect(await sender.availability(), FcitxAvailability.listening);
+        expect(await sender.sendText('新文本'), isTrue);
+        expect(sender.isInDegradedMode, isFalse);
+        expect(receiver.decodedTexts, ['新文本']);
+      } finally {
+        await sender.dispose();
+        await receiver.stop();
+        await dir.delete(recursive: true);
+      }
+    });
+
     test('明确无焦点后仍可在同一连接上提交，兼容旧回复', () async {
       server.reply = 2;
       await expectLater(client.sendText('一'), throwsA(FcitxError.noFocus));

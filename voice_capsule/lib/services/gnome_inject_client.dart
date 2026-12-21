@@ -98,12 +98,15 @@ class DBusGnomeInjectBackend implements GnomeInjectBackend {
 /// GNOME 注入客户端（可用性缓存 + 失败降级语义）
 class GnomeInjectClient {
   bool uncertain = false;
+  // 仅当扩展明确报告两个接口均在调用提交前拒绝时，才允许尝试已授权的 Portal。
+  bool rejectedBeforeCommit = false;
+
   /// [backend] 可注入 fake 用于测试；缺省时首次使用才懒加载真实 D-Bus 连接
   /// （避免在无 session bus 的环境构造即抛异常）。
   /// [negativeCacheTtl] 负结果缓存有效期，测试可传 Duration.zero 立即过期。
   GnomeInjectClient({GnomeInjectBackend? backend, Duration? negativeCacheTtl})
       : _backend = backend,
-        _negativeCacheTtl = negativeCacheTtl ?? const Duration(seconds: 60);
+        _negativeCacheTtl = negativeCacheTtl ?? const Duration(seconds: 3);
 
   GnomeInjectBackend? _backend;
   bool? _availableCache;
@@ -118,8 +121,7 @@ class GnomeInjectClient {
 
   /// 获取（懒加载）backend；构造失败（如无 session bus）时抛异常，
   /// 由调用处 catch 后视为不可用。
-  GnomeInjectBackend _obtainBackend() =>
-      _backend ??= DBusGnomeInjectBackend();
+  GnomeInjectBackend _obtainBackend() => _backend ??= DBusGnomeInjectBackend();
 
   /// 扩展是否可用（短超时探测，正结果长期缓存、负结果按 TTL 缓存）
   Future<bool> isAvailable() async {
@@ -155,11 +157,15 @@ class GnomeInjectClient {
   /// D-Bus 异常时 uncertain 为 true，调用方保留文字并等待确认。
   Future<bool> commitText(String text) async {
     uncertain = false;
+    rejectedBeforeCommit = false;
     if (_isDisposed || text.isEmpty) return false;
 
     try {
       final result = await _obtainBackend().commitText(text);
       if (result == 'OK') return true;
+      rejectedBeforeCommit = RegExp(
+        r'^ERR: panel\((ibus panel service unavailable|focus state unknown|no focused ibus input context)\); im\((X11/XWayland target not reachable via text-input|Main\.inputMethod is null|no active text input in focused window)\)$',
+      ).hasMatch(result);
       // ignore: avoid_print
       print('[GnomeInjectClient] ❌ CommitText 返回失败');
     } catch (e) {

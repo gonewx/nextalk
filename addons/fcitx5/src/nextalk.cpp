@@ -80,11 +80,11 @@ void NextalkAddon::startSocketListener() {
 void NextalkAddon::stopSocketListener() {
     running_ = false;
 
-    // 关闭服务器 socket 以中断 accept()
-    if (serverFd_ >= 0) {
-        shutdown(serverFd_, SHUT_RDWR);
-        close(serverFd_);
-        serverFd_ = -1;
+    {
+        std::lock_guard<std::mutex> lock(socketMutex_);
+        // accept 和 MSG_WAITALL 都可能阻塞。不能持锁 join，也不能跨线程 close。
+        if (serverFd_ >= 0) shutdown(serverFd_, SHUT_RDWR);
+        if (clientFd_ >= 0) shutdown(clientFd_, SHUT_RDWR);
     }
 
     if (listenerThread_.joinable()) {
@@ -107,8 +107,8 @@ void NextalkAddon::socketListenerLoop() {
     unlink(socketPath.c_str());
 
     // 创建 Unix Domain Socket
-    serverFd_ = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (serverFd_ < 0) {
+    const int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (server < 0) {
         NEXTALK_ERROR() << "Failed to create socket: " << strerror(errno);
         return;
     }
@@ -118,10 +118,9 @@ void NextalkAddon::socketListenerLoop() {
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, socketPath.c_str(), sizeof(addr.sun_path) - 1);
 
-    if (bind(serverFd_, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (bind(server, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         NEXTALK_ERROR() << "Failed to bind socket: " << strerror(errno);
-        close(serverFd_);
-        serverFd_ = -1;
+        close(server);
         return;
     }
 
@@ -136,17 +135,20 @@ void NextalkAddon::socketListenerLoop() {
         NEXTALK_WARN() << "Failed to set socket permissions: " << strerror(errno);
     }
 
-    if (listen(serverFd_, 5) < 0) {
+    if (listen(server, 5) < 0) {
         NEXTALK_ERROR() << "Failed to listen on socket: " << strerror(errno);
-        close(serverFd_);
-        serverFd_ = -1;
+        close(server);
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(socketMutex_);
+        serverFd_ = server;
+    }
     NEXTALK_DEBUG() << "Socket ready";
 
     while (running_) {
-        int clientFd = accept(serverFd_, nullptr, nullptr);
+        int clientFd = accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
         if (clientFd < 0) {
             if (running_) {
                 NEXTALK_ERROR() << "Failed to accept connection: " << strerror(errno);
@@ -154,11 +156,26 @@ void NextalkAddon::socketListenerLoop() {
             continue;
         }
 
+        {
+            std::lock_guard<std::mutex> lock(socketMutex_);
+            if (!running_) {
+                close(clientFd);
+                break;
+            }
+            clientFd_ = clientFd;
+        }
         NEXTALK_DEBUG() << "Client connected";
         handleClient(clientFd);
+        {
+            std::lock_guard<std::mutex> lock(socketMutex_);
+            clientFd_ = -1;
+        }
         close(clientFd);
         NEXTALK_DEBUG() << "Client disconnected";
     }
+    std::lock_guard<std::mutex> lock(socketMutex_);
+    serverFd_ = -1;
+    close(server);
 }
 
 void NextalkAddon::handleClient(int clientFd) {

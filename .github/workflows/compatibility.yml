@@ -48,6 +48,21 @@ jobs:
       - name: 核心矩阵要求全部通过
         if: matrix.suite == 'desktop'
         run: make test-compatibility COMPAT_ARGS="--suite x11 fcitx5 --strict --out build/compat/core"
+      - name: 安装脚本与旧插件退出回归
+        if: matrix.suite == 'desktop'
+        run: bash scripts/test/test-restart-fcitx5.sh
+      - name: 旧版 DEB 插件带连接升级
+        if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          for version in 0.7.2 0.8.0; do
+            file="nextalk_${version}-1_amd64.deb"
+            curl -fsSL --retry 3 --max-time 90 "https://github.com/gonewx/nextalk/releases/download/v$version/$file" -o "$file"
+          done
+          sha256sum --check <<'HASH'
+          4776daca7ad623dc40d31f22962b401a98fc55753cca6847c5ce7e077e2fbe77  nextalk_0.7.2-1_amd64.deb
+          bc0f62583a9281cbd6dfcb76c91af1c05722a021a18293e28ed0d3e8cab806cb  nextalk_0.8.0-1_amd64.deb
+          HASH
+          python3 tests/compatibility/upgrade.py nextalk_0.7.2-1_amd64.deb nextalk_0.8.0-1_amd64.deb
       - name: 扩展桌面和应用矩阵
         if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
         run: |

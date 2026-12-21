@@ -23,6 +23,22 @@ wait_for_plugin() {
     return 1
 }
 
+# 旧版插件只会中断 accept，已连接客户端的 recv 最多还要等 30 秒。
+# 旧进程已变成僵尸时不再持有套接字，kill -0 仍可能返回成功。
+process_running() {
+    local state
+    [[ -r /proc/$1/stat ]] && read -r state < "/proc/$1/stat" &&
+        [[ "${state##*) }" != Z* && "${state##*) }" != X* ]]
+}
+
+fcitx_running() {
+    local other
+    while read -r other; do
+        process_running "$other" && return 0
+    done < <(pgrep -u "$1" -x fcitx5)
+    return 1
+}
+
 restart_session() {
     local pid=$1 uid=$2 user=$3 home runtime="/run/user/$2" kv i
     home=$(getent passwd "$uid" | cut -d: -f6)
@@ -35,7 +51,7 @@ restart_session() {
         case "$kv" in
             DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_SESSION_TYPE=*|XDG_CURRENT_DESKTOP=*|LANG=*|LC_*=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_RUNTIME_DIR=*|XDG_CONFIG_HOME=*|XDG_DATA_HOME=*|XDG_DATA_DIRS=*)
                 session+=("$kv")
-                [[ "$kv" == XDG_RUNTIME_DIR=* ]] && runtime=${kv#*=}
+                if [[ "$kv" == XDG_RUNTIME_DIR=* ]]; then runtime=${kv#*=}; fi
                 ;;
         esac
     done < "/proc/$pid/environ" || return 1
@@ -49,21 +65,24 @@ restart_session() {
     command -v "${as_user[0]}" >/dev/null || return 1
     # 等旧实例清理完套接字再启动，避免两个实例互删端点。
     kill "$pid" || return 1
-    for ((i=0; i<50; i++)); do
-        kill -0 "$pid" 2>/dev/null || break
+    for ((i=0; i<400; i++)); do
+        process_running "$pid" || break
         sleep 0.1
     done
-    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+    if process_running "$pid"; then
+        echo "Nextalk: Fcitx5 退出超时，请在退出后运行 fcitx5 -d" >&2
+        return 1
+    fi
 
     # 桌面环境可能已经自动重新拉起输入法。
-    if ! pgrep -u "$uid" -x fcitx5 >/dev/null &&
+    if ! fcitx_running "$uid" &&
         command -v systemd-run >/dev/null && [[ -S "$runtime/bus" ]] &&
         "${as_user[@]}" systemd-run --user --collect --quiet --property=Type=exec \
             "${options[@]}" /usr/bin/fcitx5 </dev/null; then
         if wait_for_plugin "$runtime"; then return 0; fi
     fi
     # 没有用户服务管理器，或新实例启动后立即退出。不要重复启动仍在运行的实例。
-    if ! pgrep -u "$uid" -x fcitx5 >/dev/null; then
+    if ! fcitx_running "$uid"; then
         "${as_user[@]}" fcitx5 -d </dev/null || return 1
     fi
     wait_for_plugin "$runtime"

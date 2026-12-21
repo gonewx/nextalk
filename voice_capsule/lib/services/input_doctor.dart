@@ -9,12 +9,13 @@ import 'portal_hotkey_service.dart';
 import 'text_injection_service.dart';
 
 /// 只探测，不获取键盘授权，不读取剪贴板、窗口标题或输入内容。
-Future<Map<String, Object>> _capabilities() async {
+Future<Map<String, Object>> inputCapabilities() async {
   final fcitx = FcitxClient();
   final gnome = GnomeInjectClient();
   final shortcuts = DBusGlobalShortcutsBackend();
   try {
-    final socket = await fcitx.isAvailable();
+    final status = await fcitx.availability();
+    final socket = status == FcitxAvailability.listening;
     final extension = await gnome.isAvailable();
     final xtest = await DesktopInput.probe('probe') != null;
     final keyboard = await PastePortal.instance.available();
@@ -25,7 +26,8 @@ Future<Map<String, Object>> _capabilities() async {
     return {
       'desktop': _desktopName(),
       'session': DesktopInput.wayland ? 'Wayland' : 'X11',
-      'fcitxSocket': socket,
+      'fcitxSocket': status != FcitxAvailability.missing,
+      'fcitxStatus': status.name,
       'gnomeExtension': extension,
       'inputHelper': DesktopInput.installed,
       'xtest': xtest,
@@ -57,14 +59,14 @@ Future<String> exportDiagnostics(
   final report = await DiagnosticLogger.instance.report();
   return DiagnosticLogger.saveReport({
     ...report,
-    'capabilities': capabilities ?? await _capabilities(),
+    'capabilities': capabilities ?? await inputCapabilities(),
     if (selfTest != null) 'isolatedX11': selfTest,
   });
 }
 
 Future<int> inputDoctor(
     {required bool json, bool selfTest = false, bool export = false}) async {
-  final data = await _capabilities();
+  final data = await inputCapabilities();
   final result = selfTest ? await _selfTest() : null;
   if (export) {
     try {
@@ -91,7 +93,8 @@ Future<int> inputDoctor(
     const labels = [
       '桌面',
       '显示协议',
-      'Fcitx5 套接字存在',
+      'Fcitx5 套接字路径存在',
+      'Fcitx5 监听状态',
       'GNOME 扩展',
       '输入辅助程序',
       'XTest（仅 X11）',

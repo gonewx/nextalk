@@ -5,6 +5,8 @@ import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/text_injection_service.dart';
 
 class _Desktop extends DesktopInput {
+  @override
+  bool portalReady = false;
   String? active = '11:Firefox';
   int sends = 0;
   @override
@@ -17,7 +19,60 @@ class _Desktop extends DesktopInput {
   }
 }
 
+class _Extension implements GnomeInjectBackend {
+  String reply =
+      'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)';
+  bool timeout = false;
+  @override
+  Future<bool> probe() async => true;
+  @override
+  Future<String> commitText(String text) async {
+    if (timeout) throw StateError('no reply');
+    return reply;
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
 void main() {
+  test('仅自动模式且 GNOME 明确未提交、已有键盘授权并保持焦点时尝试自动粘贴', () async {
+    final desktop = _Desktop();
+    final backend = _Extension();
+    final service = TextInjectionService(desktop: desktop);
+    final fcitx = FcitxClient(socketPath: '/nonexistent');
+    final gnome = GnomeInjectClient(backend: backend);
+    addTearDown(fcitx.dispose);
+    addTearDown(gnome.dispose);
+    Future<Delivery> run(
+        {InjectionMode mode = InjectionMode.auto, bool move = false}) async {
+      desktop.active = '11:Firefox';
+      service.captureTarget();
+      return service.inject(
+          text: '样本',
+          mode: mode,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async {
+            if (move) desktop.active = '20:Other';
+          });
+    }
+
+    expect(await run(), Delivery.manual);
+    desktop.portalReady = true;
+    expect(await run(mode: InjectionMode.native), Delivery.manual);
+    expect(await run(move: true), Delivery.manual);
+    expect(desktop.sends, 0);
+    expect(await run(), Delivery.submitted);
+    backend.reply = 'ERR: unknown';
+    expect(await run(), Delivery.manual);
+    backend.timeout = true;
+    expect(await run(), Delivery.uncertain);
+    expect(desktop.sends, 1);
+    expect(TextInjectionService.lastSubmission?.outcome, Delivery.uncertain);
+  });
+
   test('短文本直输排除终端、控制字符和过长内容', () {
     expect(DesktopInput.canTypeDirectly('1:Editor', '你好😀'), isTrue);
     expect(DesktopInput.canTypeDirectly('1:kitty', 'test'), isFalse);

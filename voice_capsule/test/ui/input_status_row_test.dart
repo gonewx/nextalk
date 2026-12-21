@@ -1,0 +1,36 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/settings_service.dart';
+import 'package:voice_capsule/services/text_injection_service.dart';
+import 'package:voice_capsule/ui/settings/input_status_row.dart';
+
+void main() {
+  testWidgets('当前可用通道和上一次实际结果分开显示，重新检测可恢复', (tester) async {
+    var listener = false;
+    TextInjectionService.lastSubmission =
+        (backend: 'none', outcome: Delivery.manual, reason: 'focus.missing');
+    addTearDown(() => TextInjectionService.lastSubmission = null);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: InputStatusRow(
+      isZh: true,
+      mode: InjectionMode.auto,
+      authorized: false,
+      probe: () async => {
+        'desktop': 'GNOME',
+        'session': 'Wayland',
+        'fcitxStatus': listener ? 'listening' : 'stale',
+        'inputHelper': true,
+        'remoteDesktopKeyboard': true
+      },
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无监听'), findsOneWidget);
+    expect(find.textContaining('授权键盘'), findsOneWidget);
+    listener = true;
+    await tester.tap(find.byTooltip('重新检测'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('插件正在监听'), findsOneWidget);
+    expect(find.textContaining('无法确认输入焦点'), findsOneWidget);
+  });
+}

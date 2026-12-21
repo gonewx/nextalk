@@ -43,6 +43,7 @@ class DesktopInput {
   static String get helper =>
       '${File(Platform.resolvedExecutable).parent.path}/lib/nextalk-input';
   static bool get installed => File(helper).existsSync();
+  bool get portalReady => wayland && PastePortal.instance.authorized;
   static bool get wayland =>
       Platform.environment['XDG_SESSION_TYPE'] == 'wayland' ||
       (Platform.environment['WAYLAND_DISPLAY'] ?? '').isNotEmpty;
@@ -267,6 +268,8 @@ class TextInjectionService {
   TextInjectionService({DesktopInput? desktop})
       : desktop = desktop ?? DesktopInput();
   final DesktopInput desktop;
+  // 设置页只保留最近一次提交的通道及状态，不保存输入内容或窗口标识。
+  static ({String backend, Delivery outcome, String? reason})? lastSubmission;
   Future<String?> _target = Future.value(null);
 
   Future<void> get targetCaptured async {
@@ -292,9 +295,16 @@ class TextInjectionService {
       try {
         final result =
             await _inject(text, mode, fcitx, gnome, cancelled, prepare, event);
+        lastSubmission =
+            (backend: event.backend, outcome: result, reason: event.failure);
         event.mark('finish', result.name);
         return result;
       } catch (_) {
+        lastSubmission = (
+          backend: event.backend,
+          outcome: Delivery.uncertain,
+          reason: event.failure
+        );
         event.mark(
             event.failure?.endsWith('.failed') == true ? 'finish' : event.stage,
             'failed',
@@ -391,7 +401,10 @@ class TextInjectionService {
       if (await gnome.commitText(text)) return Delivery.submitted;
       trace.mark('send', gnome.uncertain ? 'uncertain' : 'rejected');
       if (gnome.uncertain) return Delivery.uncertain;
-      return Delivery.manual;
+      if (!gnome.rejectedBeforeCommit || !desktop.portalReady) {
+        return Delivery.manual;
+      }
+      // 后续仍检查模式、原窗口、取消状态和剪贴板，禁止向其他窗口补发。
     }
     if (mode == InjectionMode.native || target == null) return Delivery.manual;
     if (cancelled()) return Delivery.cancelled;

@@ -40,7 +40,7 @@ PY
 for mode in service exited unavailable; do
     listener=''
     : > "$work/calls"
-    XDG_RUNTIME_DIR="$work" sleep 30 &
+    env -i XDG_RUNTIME_DIR="$work" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/bus" sleep 30 &
     old=$!
     # 等子进程完成 exec，避免误读父进程的会话环境。
     for i in {1..100}; do
