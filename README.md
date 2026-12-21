@@ -19,7 +19,7 @@ Convert speech to text in real-time, with optional Fcitx5 support. Local models 
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
 - **Engine & Model Options** - Open Models from the tray to hot-switch Zipformer / Qwen3-ASR / SenseVoice / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
 
-Current release: [v0.8.1](https://github.com/gonewx/nextalk/releases/tag/v0.8.1) · [Release notes (Chinese)](CHANGELOG.md)
+Current release: [v0.8.2](https://github.com/gonewx/nextalk/releases/tag/v0.8.2) · [Release notes (Chinese)](CHANGELOG.md)
 
 ## v0.5.0 更新
 
@@ -35,7 +35,7 @@ Current release: [v0.8.1](https://github.com/gonewx/nextalk/releases/tag/v0.8.1)
 
 ```bash
 # Recommended: apt installs dependencies automatically
-sudo apt install ./nextalk_0.8.1-1_amd64.deb
+sudo apt install ./nextalk_0.8.2-1_amd64.deb
 ```
 
 > If you install with `sudo dpkg -i`, dpkg does not resolve dependencies; run `sudo apt -f install` afterwards if it complains about missing ones.
@@ -44,14 +44,14 @@ sudo apt install ./nextalk_0.8.1-1_amd64.deb
 
 ```bash
 # Recommended: dnf installs dependencies automatically
-sudo dnf install ./nextalk-0.8.1-1.x86_64.rpm
+sudo dnf install ./nextalk-0.8.2-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro / EndeavourOS:**
 
 ```bash
 # Download the Arch package from the release page; pacman resolves dependencies
-sudo pacman -U ./nextalk-0.8.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./nextalk-0.8.2-1-x86_64.pkg.tar.zst
 ```
 
 **Runtime dependencies:**
@@ -66,7 +66,7 @@ sudo pacman -U ./nextalk-0.8.1-1-x86_64.pkg.tar.zst
 | `tar` + `bzip2` | Required to extract models (declared by deb/rpm since 0.3.0; installed automatically) |
 | `gnome-shell-extension-appindicator` | **GNOME only**: extension required to show the tray icon; enable it and re-log after installing (see [FAQ](#system-tray-icon-not-showing-gnomefedora)); KDE supports the tray natively |
 
-Fcitx5 (if running) will automatically restart after installation to load the plugin.
+Fcitx5 (if running) will automatically restart after installation to load the plugin. If an earlier install stopped Fcitx5 without starting it again, the next install or the next Nextalk launch starts it again.
 
 **GNOME (ibus) distros (e.g. Fedora):**
 
