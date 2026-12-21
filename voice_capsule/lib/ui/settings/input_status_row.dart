@@ -1,7 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
+import '../../services/fcitx_launcher.dart';
 import '../../services/settings_service.dart';
 import '../../services/text_injection_service.dart';
 import 'settings_group.dart';
@@ -101,17 +100,7 @@ class _InputStatusRowState extends State<InputStatusRow> {
 
   Future<Map<String, Object>> _start() async {
     // 仅响应用户点击，不接管正在运行的输入法，不自动申请键盘权限。
-    await Process.start('/usr/bin/fcitx5', ['-d'],
-        mode: ProcessStartMode.detached);
-    for (var i = 0; i < 20; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      if (!mounted ||
-          await File(
-                  '${Platform.environment["XDG_RUNTIME_DIR"]}/nextalk-fcitx5.sock')
-              .exists()) {
-        break;
-      }
-    }
+    await FcitxLauncher.instance.launch();
     return widget.probe();
   }
 
@@ -122,13 +111,11 @@ class _InputStatusRowState extends State<InputStatusRow> {
         final busy = snapshot.connectionState != ConnectionState.done;
         final data = snapshot.data;
         final canStart = !busy &&
-            data?['fcitxStatus'] == 'missing' &&
+            (data?['fcitxStatus'] == 'missing' ||
+                data?['fcitxStatus'] == 'stale') &&
             (widget.mode == InjectionMode.auto ||
                 widget.mode == InjectionMode.native) &&
-            (Platform.environment['GTK_IM_MODULE'] == 'fcitx' ||
-                Platform.environment['XMODIFIERS'] == '@im=fcitx') &&
-            File('/usr/bin/fcitx5').existsSync() &&
-            File('/usr/share/fcitx5/addon/nextalk.conf').existsSync();
+            FcitxLauncher.instance.expected;
         final note = busy
             ? tr('正在检测…', 'Checking…')
             : data == null

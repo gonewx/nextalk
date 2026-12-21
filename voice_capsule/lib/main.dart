@@ -15,6 +15,7 @@ import 'services/audio_capture.dart';
 import 'services/audio_inference_pipeline.dart';
 import 'services/cancel_key_service.dart';
 import 'services/fcitx_client.dart';
+import 'services/fcitx_launcher.dart';
 import 'services/hotkey_controller.dart';
 import 'services/hotkey_service.dart';
 import 'services/input_doctor.dart';
@@ -698,6 +699,8 @@ Future<void> main(List<String> args) async {
 
     // 8. 创建 FcitxClient (延迟连接)
     _fcitxClient = FcitxClient();
+    // 上次安装停掉 fcitx5 后没能拉起时，在此补救。
+    unawaited(FcitxLauncher.instance.recover());
 
     _logStage('控制器');
     // 9. 初始化快捷键控制器 (核心集成点)

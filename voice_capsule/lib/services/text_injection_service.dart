@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../utils/input_trace.dart';
 import 'fcitx_client.dart';
+import 'fcitx_launcher.dart';
 import 'gnome_inject_client.dart';
 import 'paste_portal.dart';
 import 'settings_service.dart';
@@ -340,6 +341,8 @@ class TextInjectionService {
         : InjectBackend.clipboard;
     final plugin = backend == InjectBackend.fcitx;
     final extension = backend == InjectBackend.gnome;
+    // 本次走其他通道；后台补起缺失的 fcitx5，下次输入恢复插件上屏。
+    if (native && !plugin) unawaited(FcitxLauncher.instance.recover());
     if (cancelled()) return Delivery.cancelled;
     if (!plugin &&
         !extension &&

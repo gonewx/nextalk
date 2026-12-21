@@ -70,7 +70,7 @@ def worker(old, new):
                         ROOT / "packaging/restart-fcitx5.sh",
                         str(proc.pid),
                     ],
-                    env=dict(os.environ, disable=DISABLE),
+                    env=dict(os.environ, disable=DISABLE, NEXTALK_PENDING_DIR="pending"),
                     check=True,
                     timeout=55,
                 )

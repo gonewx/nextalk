@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/audio_device_service.dart';
+import 'package:voice_capsule/services/fcitx_client.dart';
+import 'package:voice_capsule/services/fcitx_launcher.dart';
 import 'package:voice_capsule/utils/diagnostic_logger.dart';
 import 'package:voice_capsule/ui/settings/settings_window.dart';
 
@@ -14,6 +16,11 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   DiagnosticLogger.dataHomeOverride = dir.path;
   // 组件测试不访问用户的输入法或桌面总线。
   SettingsWindow.probeInput = () async => {'fcitxStatus': 'listening'};
+  FcitxLauncher.instance = FcitxLauncher(
+      environment: const {},
+      running: () async => true,
+      start: () async => false,
+      availability: () async => FcitxAvailability.listening);
   AudioDeviceService.instance
     ..enumeratePulse = (() async => [])
     ..enumeratePortAudio = () async => [];

@@ -2,6 +2,26 @@
 # 安装和升级共用。只重启原先运行 Fcitx5 的用户，保留其他输入法会话。
 # 在用户服务中以前台模式运行，避免安装结束后守护进程跟着安装器退出。
 
+# 停掉 fcitx5 前记下会话环境，确认新实例就绪后删除。上次停掉却没能拉起时，
+# 下次安装据此补起，不必猜测会话是否使用 fcitx5。放在 /run 下，重启即清空。
+PENDING_DIR=${NEXTALK_PENDING_DIR:-/run/nextalk/fcitx5-pending}
+
+# 运行时目录是登录时挂载的 tmpfs，全部注销时卸载。tmpfs 根的 inode 恒为 1，
+# 用创建时间（即挂载时间）区分登录周期；不支持时退回用户服务管理器的启动时间。
+runtime_id() {
+    local birth pid
+    birth=$(stat -c %W "$1" 2>/dev/null)
+    if [[ "$birth" =~ ^[1-9][0-9]*$ ]]; then
+        echo "b$birth"
+        return
+    fi
+    pid=$(pgrep -o -u "$(stat -c %u "$1" 2>/dev/null)" -x systemd 2>/dev/null) &&
+        [[ -r /proc/$pid/stat ]] && awk '{print "s" $22}' "/proc/$pid/stat"
+}
+
+# 旧插件可能还要等客户端 recv 超时，以 0.1 秒为单位。
+EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
+
 plugin_ready() {
     local socket="$1/nextalk-fcitx5.sock"
     # 旧进程异常退出也会留下 socket 文件，必须确认存在监听者。
@@ -39,40 +59,24 @@ fcitx_running() {
     return 1
 }
 
-restart_session() {
-    local pid=$1 uid=$2 user=$3 home runtime="/run/user/$2" kv i
+# 以 session 数组中的会话环境启动 fcitx5 并等待插件就绪。
+launch_session() {
+    local uid=$1 user=$2 home runtime="/run/user/$1" kv
+    shift 2
+    local -a session=("$@") options=() as_user=(runuser -u "$user" --)
     home=$(getent passwd "$uid" | cut -d: -f6)
-    [[ -n "$home" && -r /proc/$pid/environ ]] || return 1
-    local -a session=() options=() as_user=(runuser -u "$user" --)
+    [[ -n "$home" ]] || return 1
+    for kv in "${session[@]}"; do
+        if [[ "$kv" == XDG_RUNTIME_DIR=* ]]; then runtime=${kv#*=}; fi
+    done
+    [[ "$runtime" == /* ]] || return 1
     if ! command -v runuser >/dev/null; then
         as_user=(sudo -u "$user" --)
-    fi
-    while IFS= read -r -d '' kv; do
-        case "$kv" in
-            DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_SESSION_TYPE=*|XDG_CURRENT_DESKTOP=*|LANG=*|LC_*=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_RUNTIME_DIR=*|XDG_CONFIG_HOME=*|XDG_DATA_HOME=*|XDG_DATA_DIRS=*)
-                session+=("$kv")
-                if [[ "$kv" == XDG_RUNTIME_DIR=* ]]; then runtime=${kv#*=}; fi
-                ;;
-        esac
-    done < "/proc/$pid/environ" || return 1
-    [[ "$runtime" == /* ]] || return 1
-    if [[ -S "$runtime/wayland-0" && " ${session[*]}" != *" WAYLAND_DISPLAY="* ]]; then
-        session+=("WAYLAND_DISPLAY=wayland-0")
     fi
     for kv in "${session[@]}"; do options+=("--setenv=$kv"); done
     as_user+=(env -i "HOME=$home" "USER=$user" "LOGNAME=$user" PATH=/usr/local/bin:/usr/bin:/bin
         "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" "${session[@]}")
     command -v "${as_user[0]}" >/dev/null || return 1
-    # 等旧实例清理完套接字再启动，避免两个实例互删端点。
-    kill "$pid" || return 1
-    for ((i=0; i<400; i++)); do
-        process_running "$pid" || break
-        sleep 0.1
-    done
-    if process_running "$pid"; then
-        echo "Nextalk: Fcitx5 退出超时，请在退出后运行 fcitx5 -d" >&2
-        return 1
-    fi
 
     # 桌面环境可能已经自动重新拉起输入法。
     if ! fcitx_running "$uid" &&
@@ -88,9 +92,89 @@ restart_session() {
     wait_for_plugin "$runtime"
 }
 
+# 标记格式：第一项为运行时目录 inode，其余为 NUL 分隔的会话环境。
+save_pending() {
+    local uid=$1 runtime=$2
+    shift 2
+    mkdir -p "$PENDING_DIR" && chmod 700 "$PENDING_DIR" || return 0
+    printf '%s\0' "$(runtime_id "$runtime")" "$@" >"$PENDING_DIR/$uid" || true
+}
+
+restart_session() {
+    local pid=$1 uid=$2 user=$3 runtime="/run/user/$2" kv i
+    [[ -r /proc/$pid/environ ]] || return 1
+    local -a session=()
+    while IFS= read -r -d '' kv; do
+        case "$kv" in
+            DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_SESSION_TYPE=*|XDG_CURRENT_DESKTOP=*|LANG=*|LC_*=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_RUNTIME_DIR=*|XDG_CONFIG_HOME=*|XDG_DATA_HOME=*|XDG_DATA_DIRS=*)
+                session+=("$kv")
+                if [[ "$kv" == XDG_RUNTIME_DIR=* ]]; then runtime=${kv#*=}; fi
+                ;;
+        esac
+    done < "/proc/$pid/environ" || return 1
+    [[ "$runtime" == /* ]] || return 1
+    if [[ -S "$runtime/wayland-0" && " ${session[*]}" != *" WAYLAND_DISPLAY="* ]]; then
+        session+=("WAYLAND_DISPLAY=wayland-0")
+    fi
+    getent passwd "$uid" >/dev/null || return 1
+    save_pending "$uid" "$runtime" "${session[@]}"
+    # 等旧实例清理完套接字再启动，避免两个实例互删端点。
+    if ! kill "$pid"; then
+        rm -f "$PENDING_DIR/$uid"
+        return 1
+    fi
+    for ((i=0; i<EXIT_WAIT; i++)); do
+        process_running "$pid" || break
+        sleep 0.1
+    done
+    if process_running "$pid"; then
+        echo "Nextalk: Fcitx5 退出超时，请在退出后运行 fcitx5 -d" >&2
+        return 1
+    fi
+    launch_session "$uid" "$user" "${session[@]}" || return 1
+    rm -f "$PENDING_DIR/$uid"
+}
+
+# 上次安装停掉了 fcitx5 却没能拉起：同一登录周期内仍无 fcitx5 时按原环境补起。
+resume_pending() {
+    local file uid user stamp runtime kv
+    for file in "$PENDING_DIR"/*; do
+        [[ -f "$file" ]] || continue
+        uid=${file##*/}
+        local -a fields=() session=()
+        if ! [[ "$uid" =~ ^[0-9]+$ ]] || ! user=$(id -nu "$uid" 2>/dev/null) ||
+            fcitx_running "$uid"; then
+            rm -f "$file"
+            continue
+        fi
+        while IFS= read -r -d '' kv; do fields+=("$kv"); done <"$file"
+        stamp=${fields[0]:-}
+        session=("${fields[@]:1}")
+        runtime="/run/user/$uid"
+        for kv in "${session[@]}"; do
+            if [[ "$kv" == XDG_RUNTIME_DIR=* ]]; then runtime=${kv#*=}; fi
+        done
+        # 用户已注销或重新登录：新会话由桌面自行启动输入法，不再干预。
+        if [[ -z "$stamp" || "$(runtime_id "$runtime")" != "$stamp" ]]; then
+            rm -f "$file"
+            continue
+        fi
+        if launch_session "$uid" "$user" "${session[@]}"; then
+            rm -f "$file"
+            echo "Nextalk: 已恢复上次未能重启的 Fcitx5 ($user) / Restored Fcitx5"
+        else
+            echo "Nextalk: 无法恢复 Fcitx5 ($user)，请运行 fcitx5 -d 或重新登录 / Run fcitx5 -d or log in again" >&2
+        fi
+    done
+}
+
 main() {
-    local pid uid user
-    for pid in $(pgrep -x fcitx5); do
+    local pid uid user pids
+    # 先处理以往留下的标记，再重启本次运行前已有的实例。本次超时留下的标记
+    # 要留给下次：旧进程此刻仍在，立即检查会误以为不需要恢复。
+    pids=$(pgrep -x fcitx5) || true
+    resume_pending
+    for pid in $pids; do
         uid=$(ps -o uid= -p "$pid" | tr -d ' ')
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
         user=$(id -nu "$uid") || continue
