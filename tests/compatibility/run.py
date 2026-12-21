@@ -486,11 +486,18 @@ class Session:
         native = self.suite == "kwin-firefox"
         if native:
             env.pop("DISPLAY", None)
-            env.update(MOZ_ENABLE_WAYLAND="1", GNOME_ACCESSIBILITY="1")
+            env.update(
+                MOZ_ENABLE_WAYLAND="1",
+                GNOME_ACCESSIBILITY="1",
+                MOZ_DISABLE_WAYLAND_PROXY="1",
+            )
         with contextlib.ExitStack() as stack:
             for attempt in (1, 2):
                 args = opts.copy()
                 if program == "firefox":
+                    # KWin 下用普通窗口，不让全屏切换阻塞首个页面的加载。
+                    if native:
+                        args.remove("--kiosk")
                     profile = Path.cwd() / f"firefox-{attempt}"
                     profile.mkdir()
                     (profile / "user.js").write_text(
@@ -780,7 +787,7 @@ class Session:
                         "org.freedesktop.impl.portal.desktop.kde",
                         timeout=10,
                     )
-                if self.args.portal:
+                if self.args.portal or self.suite == "kwin-firefox":
                     run(
                         "dbus-update-activation-environment",
                         "WAYLAND_DISPLAY",

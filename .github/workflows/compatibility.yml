@@ -52,7 +52,7 @@ jobs:
         if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
         run: |
           sudo apt-get install -y --no-install-recommends gnome-terminal gnome-shell \
-            sway wtype wl-clipboard xwayland kwin-wayland at-spi2-core gir1.2-atspi-2.0
+            sway wtype wl-clipboard xwayland kwin-wayland breeze-cursor-theme adwaita-icon-theme at-spi2-core gir1.2-atspi-2.0
           python3 tests/compatibility/run.py --repeat 100
       - name: 仅保存汇总报告
         if: always() && matrix.suite == 'desktop'

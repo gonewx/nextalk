@@ -61,7 +61,7 @@ tests/compatibility/nextalk-test inject '样本 Nextalk 😀' --backend xtest
 | fcitx5 | 独立 Fcitx5 实例加载本次构建的插件，无焦点时拒绝提交，有焦点时从 GTK 3 读回 |
 | gnome | 在嵌套 GNOME Shell 中加载仓库的扩展，向原生 Wayland 窗口提交并读回 |
 | kwin | 在嵌套 KWin 中确认 GTK 3 窗口和 Fcitx5 输入上下文均已获焦，再经插件提交并逐字读回 |
-| kwin-firefox | 移除 Firefox 进程的 DISPLAY，强制使用原生 Wayland，经 Fcitx5 提交，用 AT-SPI 确认活动窗口后从网页输入框直接读回内容 |
+| kwin-firefox | 移除 Firefox 进程的 DISPLAY，使用原生 Wayland 普通窗口并关闭测试浏览器的 Wayland 代理，经 Fcitx5 提交，用 AT-SPI 确认活动窗口后从网页输入框直接读回内容 |
 | sway | 无头 Sway 下验证自动模式的短文本直输 |
 | sway-paste | 通过标准键盘映射和 Wayland 原生剪贴板提交多行文本，验证内容、恢复、富文本保护和用户接管 |
 
