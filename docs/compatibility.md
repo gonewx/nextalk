@@ -65,7 +65,7 @@ tests/compatibility/nextalk-test inject '样本 Nextalk 😀' --backend xtest
 | sway | 无头 Sway 下验证自动模式的短文本直输 |
 | sway-paste | 通过标准键盘映射和 Wayland 原生剪贴板提交多行文本，验证内容、恢复、富文本保护和用户接管 |
 
-扩展矩阵按需安装 GNOME Shell、KWin、Sway、XWayland、wtype、wl-clipboard、AT-SPI 和目标应用。浏览器用例只在 127.0.0.1 的随机端口提供临时测试页。页面用一次性地址回传焦点状态和固定样本文本，测试结束后关闭服务。Firefox 只使用当前测试新建的临时配置，关闭首次启动通知和数据提交，不读取个人配置或写入条款接受记录。网页取得焦点后才允许提交，等待超时计为失败。Fcitx5 用例在隔离总线上通过 Controller1.DebugInfo 确认目标输入上下文，不通过重发解决焦点竞争。
+扩展矩阵按需安装 GNOME Shell、KWin、Sway、XWayland、wtype、wl-clipboard、AT-SPI 和目标应用。浏览器用例只在 127.0.0.1 的随机端口提供临时测试页。页面用一次性地址回传焦点状态和固定样本文本，测试结束后关闭服务。Firefox 只使用当前测试新建的临时配置，关闭首次启动通知和数据提交，不读取个人配置或写入条款接受记录。Firefox 启动 30 秒内未请求测试页时，用新的临时配置重启一次，次数记录在 `browser_starts`。网页取得焦点后才允许提交，失焦、提交失败、读回超时均不重试。Fcitx5 用例在隔离总线上通过 Controller1.DebugInfo 确认目标输入上下文，不通过重发解决焦点竞争。
 
 单独验证 KWin、Firefox 和插件可运行以下命令。两种 KWin 用例默认需要插件，应用组的 Firefox 在 X11 下使用 XTest。
 

@@ -447,7 +447,7 @@ class Session:
         self.stage = "focus"
         available(program)
         opts = (
-            ["--kiosk", "-no-remote", "-profile", str(Path.cwd() / "firefox")]
+            ["--kiosk", "-no-remote", "-new-instance"]
             if program == "firefox"
             else [
                 "--password-store=basic",
@@ -459,7 +459,6 @@ class Session:
                 "--ozone-platform=x11",
             ]
         )
-        Path("firefox").mkdir(exist_ok=True)
         if program == "firefox":
             prefs = {
                 # 仅本轮空白配置关闭首次启动通知，不写入任何条款接受记录。
@@ -471,6 +470,9 @@ class Session:
                 "browser.startup.firstrunSkipsHomepage": False,
                 "browser.startup.homepage": "about:blank",
                 "browser.startup.page": 0,
+                # 隔离桌面无硬件加速，浏览器也不需要从桌面 Portal 读取外观。
+                "gfx.webrender.software": True,
+                "widget.use-xdg-desktop-portal.settings": 0,
                 "browser.startup.homepage_override.buildID": "ignore",
                 "browser.newtabpage.enabled": False,
                 "datareporting.policy.dataSubmissionEnabled": False,
@@ -480,20 +482,54 @@ class Session:
             if self.suite == "kwin-firefox":
                 # 让原生 Wayland 窗口通过 AT-SPI 提供活动状态。
                 prefs["accessibility.force_disabled"] = -1
-            Path("firefox/user.js").write_text(
-                "".join(
-                    f'user_pref("{k}",{json.dumps(v)});\n' for k, v in prefs.items()
-                )
-            )
         env = dict(os.environ, MOZ_AUTOMATION="1")
         native = self.suite == "kwin-firefox"
         if native:
             env.pop("DISPLAY", None)
             env.update(MOZ_ENABLE_WAYLAND="1", GNOME_ACCESSIBILITY="1")
-        with (
-            browser_page() as (url, state),
-            child(program, *opts, url, env=env) as browser,
-        ):
+        with contextlib.ExitStack() as stack:
+            for attempt in (1, 2):
+                args = opts.copy()
+                if program == "firefox":
+                    profile = Path.cwd() / f"firefox-{attempt}"
+                    profile.mkdir()
+                    (profile / "user.js").write_text(
+                        "".join(
+                            f'user_pref("{k}",{json.dumps(v)});\n'
+                            for k, v in prefs.items()
+                        )
+                    )
+                    args.extend(["-profile", str(profile)])
+                url, state = stack.enter_context(browser_page())
+                browser = stack.enter_context(child(program, *args, url, env=env))
+                if program != "firefox":
+                    break
+                self.stage = "browser-start"
+                self.row.update(
+                    browser_starts=attempt, page_loaded=False, page_reported=False
+                )
+                try:
+                    wait(
+                        lambda state=state, browser=browser: (
+                            state["loaded"] or browser.poll() is not None
+                        ),
+                        30,
+                        "Firefox 未请求测试页",
+                    )
+                except TimeoutError:
+                    self.row.update(
+                        profile_opened=(profile / ".parentlock").exists(),
+                        prefs_created=(profile / "prefs.js").exists(),
+                    )
+                    if attempt == 2 or state["loaded"]:
+                        raise
+                    # 仅重建未请求测试页的浏览器。失焦、提交和读回失败均不重试。
+                    stack.close()
+                    continue
+                check(browser.poll() is None, "Firefox 启动时退出")
+                self.row["page_loaded"] = True
+                break
+            self.stage = "focus"
             if not native:
                 wid = window("nt-browser")
 
@@ -502,7 +538,7 @@ class Session:
                 return state["ready"]
 
             try:
-                wait(ready, 60 if native else 30, "网页输入框未获焦")
+                wait(ready, 30, "网页输入框未获焦")
             finally:
                 self.row.update(
                     page_loaded=state["loaded"], page_reported=state["seq"] >= 0
