@@ -36,11 +36,13 @@ class _Extension implements GnomeInjectBackend {
       'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)';
   bool timeout = false;
   int commits = 0;
+  Completer<void>? gate;
   @override
   Future<bool> probe() async => true;
   @override
   Future<String> commitText(String text) async {
     commits++;
+    await gate?.future;
     if (timeout) throw StateError('no reply');
     return reply;
   }
@@ -267,6 +269,30 @@ void main() {
       expect(await inject('第二段', () async {}), Delivery.submitted);
       expect(server.opcodes, [0x01, 0x02, 0x01, 0x02]);
       expect(server.decodedTexts, ['第一段', '第二段']);
+    });
+
+    test('插件不可用、GNOME 提交没有返回时，新的记录请求不被挡住', () async {
+      await server.stop();
+      extension
+        ..reply = 'OK'
+        ..gate = Completer();
+      final first = service.inject(
+          text: '第一段',
+          mode: InjectionMode.auto,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async {});
+      while (extension.commits == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      server.extended = true;
+      await server.start();
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      await service.targetCaptured.timeout(const Duration(seconds: 2));
+      expect(server.opcodes, [0x01]);
+      extension.gate!.complete();
+      expect(await first, Delivery.submitted);
     });
   });
 

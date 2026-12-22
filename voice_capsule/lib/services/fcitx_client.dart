@@ -321,8 +321,11 @@ class FcitxClient {
   Future<void> captureTarget() async {
     try {
       await _exclusive(() async {
-        if (_socket == null && !await isAvailable()) return;
-        await connect();
+        // 已经连上时，从这里到写入不能有 await
+        if (_socket == null) {
+          if (!await isAvailable()) return;
+          await connect();
+        }
         final socket = _socket;
         if (socket == null || _extended == false) return;
         final probing = _extended == null;
@@ -392,12 +395,12 @@ class FcitxClient {
             opcode: _extended == true ? _opCommitIfUnchanged : null);
         try {
           final ack = await _request(socket, message, _flushTimeout);
+          // 写的时候对方已经关闭，这个连接不会再用
+          if (!identical(_socket, socket)) socket.destroy();
           if (ack == 2) throw FcitxError.noFocus;
           if (ack == 4) throw FcitxError.targetChanged;
           // 兼容旧插件的排队确认。未知回复、断线或超时都不能自动重发。
           if (ack != 1 && ack != 3) throw FcitxError.sendFailed;
-          // 写的时候对方已经关闭，这个连接不会再用
-          if (!identical(_socket, socket)) socket.destroy();
           return true;
         } catch (e) {
           if (e == FcitxError.noFocus || e == FcitxError.targetChanged) rethrow;

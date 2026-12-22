@@ -240,6 +240,8 @@ def inside(addon):
         # 上限不含操作码。没有焦点时只检查是否被接受，不真的输入。
         leave()
         with box.connect() as client:
+            expect("旧格式、没有焦点", [ask(client, plain("无处可去"))], [NO_FOCUS], "无处可去")
+        with box.connect() as client:
             expect("文本正好 1 MB", [ask(client, frame(2, b"x" * LIMIT))], [NO_FOCUS])
 
         # 放在最后：A 退出后不再打开。

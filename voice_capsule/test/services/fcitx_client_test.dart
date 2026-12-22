@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -713,6 +714,61 @@ void main() {
         await sender.dispose();
         await sender.captureTarget();
       });
+
+      test('已经连上时，返回之前就写出请求，早于随后显示的窗口', () async {
+        final ready = ReceivePort();
+        final received = File('${dir.path}/received');
+        final server = await Isolate.spawn(
+            _recordFirstRequest, ('${dir.path}/other', received.path, ready.sendPort));
+        addTearDown(() => server.kill(priority: Isolate.immediate));
+        await ready.first;
+        final client = FcitxClient(socketPath: '${dir.path}/other');
+        addTearDown(client.dispose);
+        await client.connect();
+        final capturing = client.captureTarget();
+        // 停住本 isolate：没有在返回前写出的，现在也写不出去。
+        sleep(const Duration(milliseconds: 300));
+        final written = received.existsSync();
+        await capturing;
+        expect(received.readAsStringSync(), '1');
+        expect(written, isTrue);
+      });
+
+      for (final (reply, error) in [
+        (2, FcitxError.noFocus),
+        (4, FcitxError.targetChanged)
+      ]) {
+        test('对方回复 $reply 后关闭连接：断开旧连接', () async {
+          final server = await ServerSocket.bind(
+              InternetAddress('${dir.path}/other',
+                  type: InternetAddressType.unix),
+              0);
+          addTearDown(server.close);
+          final closed = Completer<void>();
+          final client = FcitxClient(socketPath: '${dir.path}/other');
+          addTearDown(client.dispose);
+          server.listen((peer) {
+            addTearDown(peer.destroy);
+            peer.done.ignore();
+            late StreamSubscription<Uint8List> reading;
+            var replied = false;
+            reading = peer.listen((_) async {
+              if (replied) return;
+              replied = true;
+              // 还没读完就回复并关闭，客户端发现时仍在写。
+              reading.pause();
+              peer.add([reply]);
+              await peer.close();
+              await until(
+                  () => client.state == FcitxConnectionState.disconnected);
+              reading.resume();
+            }, onDone: closed.complete, onError: (_) {});
+          });
+          await expectLater(
+              client.sendText('a' * maxMessageSize), throwsA(error));
+          await closed.future.timeout(const Duration(seconds: 2));
+        });
+      }
     });
 
     group('并发安全', () {
@@ -733,6 +789,20 @@ void main() {
       });
     });
   });
+}
+
+/// 在另一个 isolate 中接收，把第一条请求的操作码写进文件
+Future<void> _recordFirstRequest((String, String, SendPort) args) async {
+  final (path, received, ready) = args;
+  final server = await ServerSocket.bind(
+      InternetAddress(path, type: InternetAddressType.unix), 0);
+  server.listen((client) {
+    client.listen((data) {
+      File(received).writeAsStringSync('${data[4]}');
+      client.add([0x10]);
+    });
+  });
+  ready.send(null);
 }
 
 /// 和插件一样：处理完一个连接，才接受下一个
