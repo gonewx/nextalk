@@ -243,7 +243,11 @@ class Session:
             "--method",
             "org.fcitx.Fcitx.Controller1.DebugInfo",
         )
-        return re.findall(rf"IC \[(\w+)\] program:{program} \S+ \S+ focus:1", contexts)
+        # 没有能力标志的输入上下文不输出 cap，KWin 下的就是这样。
+        return re.findall(
+            rf"IC \[(\w+)\] program:{program} frontend:\S+ (?:cap:\S+ )?focus:1",
+            contexts,
+        )
 
     def fcitx_focus(self, name):
         """切换到窗口，等 Fcitx5 确认焦点已从别处换到它。"""
