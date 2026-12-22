@@ -42,6 +42,9 @@ public:
     bool commitText(const std::string &text);
 
 private:
+    // 用户正在使用的输入上下文，可能为空或没有焦点
+    InputContext *focusedContext() const;
+
     // ===== Socket 服务器 (接收识别文本) =====
     void startSocketListener();
     void stopSocketListener();

@@ -41,6 +41,15 @@ bash scripts/test/test-restart-fcitx5.sh
 python3 tests/compatibility/upgrade.py dist/nextalk_{0.7.2,0.8.0}-1_amd64.deb
 ```
 
+## 验证多个显示服务同时有焦点
+
+虚拟屏幕里的程序连着桌面的 D-Bus 时，会和用户的窗口同时被 Fcitx5 视为有焦点。以下测试在私有环境中运行嵌套 GNOME Shell 和真实 Fcitx5，确认文字进入用户的 Wayland 窗口，切到 XWayland 窗口后进入该窗口。需要 `bwrap`、`gnome-shell`、`Xvfb`、`xdotool`、`x11-utils` 和 Python GTK 3 绑定。
+
+```bash
+make compatibility-build
+python3 tests/compatibility/focus_target.py build/compat/addon
+```
+
 ## 在安装了 Nextalk 的电脑上自检
 
 ```bash

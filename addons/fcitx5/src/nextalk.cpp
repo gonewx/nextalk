@@ -10,6 +10,7 @@
 
 #include "nextalk.h"
 #include <fcitx-utils/log.h>
+#include <fcitx/focusgroup.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputpanel.h>
@@ -335,9 +336,24 @@ void NextalkAddon::sendCancelCommand() const {
     close(fd);
 }
 
+InputContext *NextalkAddon::focusedContext() const {
+    // 每个显示服务各有一个焦点。虚拟屏幕 (如 Xvfb) 里的程序连着桌面的 D-Bus 时，
+    // 会和用户的窗口同时有焦点，最近获焦的不一定是用户正在用的。
+    // 合成器中的 Wayland 窗口有焦点时以它为准；切到 XWayland 窗口后它会失去焦点。
+    InputContext *wayland = nullptr;
+    instance_->inputContextManager().foreachFocused([&wayland](InputContext *ic) {
+        const auto *group = ic->focusGroup();
+        if (group && group->display().rfind("wayland:", 0) == 0) {
+            wayland = ic;
+            return false;
+        }
+        return true;
+    });
+    return wayland ? wayland : instance_->mostRecentInputContext();
+}
+
 bool NextalkAddon::commitText(const std::string &text) {
-    auto *ic = instance_->mostRecentInputContext();
-    // 多个 seat 可能同时有焦点，不能遍历选取任意上下文。
+    auto *ic = focusedContext();
     if (text.empty() || !ic || !ic->hasFocus()) {
         NEXTALK_WARN() << "No focused input context";
         return false;
