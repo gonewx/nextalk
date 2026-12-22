@@ -7,6 +7,7 @@
 # --ensure 在标准输出打印一个状态词：listening 本来就在监听，started 已启动并就绪，
 # not-ready 已启动但插件未就绪，failed 无法启动，not-needed 不需要处理。
 # 已有的 Fcitx5 进程不接管，其他输入法的会话不处理，仍在退出的 Fcitx5 不强制结束。
+# 同一用户有多个 Fcitx5 时一个都不停止，只提示手动重启。
 # 在用户服务中以前台模式运行，避免安装结束后守护进程跟着安装器退出。
 
 RUNTIME_ROOT=${NEXTALK_RUNTIME_ROOT:-/run/user}
@@ -21,6 +22,8 @@ OLD_PENDING_DIR=/run/nextalk/fcitx5-pending
 
 # 卸载时为 1：插件已删除，启动后只确认进程在运行。
 removing=0
+# 重启本机的 fcitx5 时为 1：同时运行的 Flatpak 版属于另一个会话，不算作已经启动。
+native_only=0
 
 # 旧插件可能还要等客户端 recv 超时，以 0.1 秒为单位。
 EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
@@ -145,9 +148,36 @@ fcitx_running() {
     ((code <= 1)) || return 0
     for other in $pids; do
         process_running "$other" || continue
-        if flatpak_process "$other" || ! foreign_process "$other"; then return 0; fi
+        if flatpak_process "$other"; then
+            ((native_only)) || return 0
+        elif ! foreign_process "$other"; then
+            return 0
+        fi
     done
     return 1
+}
+
+# 该用户是否有多个本机 fcitx5，不含容器和 Flatpak 版。无法检查进程时按有多个处理。
+several_running() {
+    local other pids count=0 code=0
+    pids=$(pgrep -u "$1" -x fcitx5) || code=$?
+    ((code <= 1)) || return 0
+    for other in $pids; do
+        if ! process_running "$other" || foreign_process "$other" || flatpak_process "$other"; then continue; fi
+        ((++count))
+    done
+    ((count > 1))
+}
+
+# 上次停止的旧进程可能正在退出，fcitx5 -d 和 -r 启动时也会短暂出现两个。最多等 5 秒，
+# 之后仍有多个才算。
+several_sessions() {
+    local i
+    for ((i=0; i<50 && i<EXIT_WAIT; i++)); do
+        several_running "$1" || return 1
+        sleep 0.1
+    done
+    several_running "$1"
 }
 
 # 新实例启动后的确认。
@@ -263,7 +293,7 @@ drop_pending() {
 
 # 返回 1 无法确认就绪，2 已说明原因，3 停掉后没能重新启动。
 restart_session() {
-    local pid=$1 uid=$2 user=$3 runtime i code=0
+    local pid=$1 uid=$2 user=$3 native_only=1 runtime i code=0
     [[ -r /proc/$pid/environ ]] || return 1
     local -a session=()
     read_session < "/proc/$pid/environ" || return 1
@@ -331,7 +361,7 @@ resume_pending() {
 }
 
 restart_all() {
-    local pid uid user pids code
+    local pid uid user pids code several=' '
     # 先处理以往留下的标记，再重启本次运行前已有的实例。本次超时留下的标记
     # 要留给下次：旧进程此刻仍在，立即检查会误以为不需要恢复。
     pids=$(pgrep -x fcitx5) || true
@@ -341,6 +371,17 @@ restart_all() {
         if foreign_process "$pid" || flatpak_process "$pid"; then continue; fi
         uid=$(trusted_uid "$pid") || continue
         user=$(id -nu "$uid") || continue
+        # 停掉一个后，另一个仍在运行，无法确认停掉的那个是否已重新启动。
+        if [[ "$several" == *" $uid "* ]]; then continue; fi
+        if several_running "$uid"; then
+            if several_sessions "$uid"; then
+                several+="$uid "
+                echo "Nextalk: $user 有多个 Fcitx5 正在运行，没有停止它们，请在各个会话中手动重启 Fcitx5 或重新登录 / $user has several Fcitx5 instances running, none was stopped, restart Fcitx5 manually in each session or log in again" >&2
+                continue
+            fi
+            # 等待期间退出的旧进程不需要处理。
+            process_running "$pid" || continue
+        fi
         code=0
         restart_session "$pid" "$uid" "$user" || code=$?
         case "$removing$code" in

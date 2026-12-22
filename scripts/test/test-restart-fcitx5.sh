@@ -245,7 +245,7 @@ if grep -v '^#' "$root/entry.sh" | grep -q /run/nextalk; then exit 1; fi
 dispatch() {
     : >"$root/calls"
     command env -i PATH="$root/bin:/usr/bin:/bin" NEXTALK_RUNTIME_ROOT="$NEXTALK_RUNTIME_ROOT" \
-        NEXTALK_FCITX5="$NEXTALK_FCITX5" NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" NEXTALK_EXIT_WAIT=5 \
+        NEXTALK_FCITX5="$NEXTALK_FCITX5" NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" NEXTALK_EXIT_WAIT="${exit_wait:-5}" \
         /bin/bash "$root/entry.sh" "$@"
 }
 mkdir "$root/old-pending"
@@ -289,6 +289,56 @@ stopped --removed sleep 600
 rm "$root/short" "$root/pids"
 echo "通过 停止后未能启动"
 
+# native <命令…>：启动带会话环境的本机 fcitx5 替身，编号记入 old。
+native() {
+    command env -i XDG_RUNTIME_DIR="$work" WAYLAND_DISPLAY=wayland-test "$@" &
+    old=$!
+    echo "$old" >>"$root/started"
+    for i in {1..200}; do
+        [[ $(cat "/proc/$old/comm") == sleep ]] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+# restarted <动作>：旧进程已停止，新进程启动了一次，提示与实际一致。
+restarted() {
+    if process_running "$old"; then echo "旧进程没有停止" >&2; cat "$root/output" >&2; return 1; fi
+    [[ $(wc -l <"$root/calls") == 1 && ! -e "$marker" ]] || { cat "$root/calls" "$root/output" >&2; return 1; }
+    if [[ -n "$1" ]]; then grep -q '已重启' "$root/output"; else grep -q '已就绪' "$root/output"; fi
+    if [[ -e "$root/plugin-pid" ]]; then stop_plugin; fi
+}
+# 同一用户有多个 fcitx5（例如两个会话）：分不清各自该怎么恢复，一个都不停止，只提示一次。
+native sleep 600
+one=$old
+native sleep 600
+for action in '' --removed; do
+    printf '%s\n' "$one" "$old" >"$root/pids"
+    dispatch $action >"$root/output" 2>&1
+    process_running "$one"
+    process_running "$old"
+    [[ ! -s "$root/calls" && ! -e "$marker" ]]
+    [[ $(wc -l <"$root/output") == 1 ]]
+    grep -q "$user.*多个 Fcitx5.*手动重启.*manually" "$root/output"
+done
+kill "$one" "$old"
+echo "通过 同一用户有多个进程"
+
+# 上次留下的旧进程很快就会退出：等它退出，照常重启留下的那个。两种先后顺序都要正确。
+for action in '' --removed; do
+    if [[ -n "$action" ]]; then touch "$root/no-plugin"; fi
+    for order in first last; do
+        native sleep 1.5
+        one=$old
+        native sleep 600
+        if [[ $order == first ]]; then printf '%s\n' "$one" "$old"; else printf '%s\n' "$old" "$one"; fi >"$root/pids"
+        exit_wait=100 dispatch $action >"$root/output" 2>&1
+        restarted "$action"
+        [[ $(wc -l <"$root/output") == 1 ]]
+    done
+done
+rm -f "$root/no-plugin" "$root/pids"
+echo "通过 短暂重叠"
+
 # 真实的另一个 PID 命名空间，相当于容器中的 fcitx5：不处理，也不算作本机在运行。
 if bwrap --unshare-pid --dev-bind / / true 2>/dev/null; then
     bwrap --unshare-pid --die-with-parent --info-fd 9 --dev-bind / / sleep 600 9>"$root/info" </dev/null >/dev/null 2>&1 &
@@ -307,6 +357,12 @@ if bwrap --unshare-pid --dev-bind / / true 2>/dev/null; then
         kill -0 "$foreign"
         [[ ! -s "$root/calls" && ! -s "$root/output" ]]
     done
+    # 本机只有一个时照常重启，容器里的不算第二个。
+    native sleep 600
+    printf '%s\n' "$foreign" "$old" >"$root/pids"
+    dispatch >"$root/output" 2>&1
+    kill -0 "$foreign"
+    restarted ''
     kill "$foreign"
     echo "通过 忽略容器内的进程"
 else
@@ -331,6 +387,23 @@ for namespace in 'pid:[1]' "$(readlink /proc/self/ns/pid)"; do
         dispatch $action >"$root/output" 2>&1
         [[ ! -s "$root/calls" && ! -s "$root/output" && ! -e "$marker" ]]
     done
+    # 另有一个本机 fcitx5 时，只重启本机的，Flatpak 版不算第二个，也不妨碍重新启动。
+    for action in '' --removed; do
+        native sleep 600
+        printf '%s\n' "..$fake" "$old" >"$root/pids"
+        if [[ -n "$action" ]]; then touch "$root/no-plugin"; fi
+        dispatch $action >"$root/output" 2>&1
+        restarted "$action"
+        rm -f "$root/no-plugin"
+    done
+    # 停掉后没能启动时，不能把 Flatpak 版当成已重启。
+    native sleep 600
+    printf '%s\n' "..$fake" "$old" >"$root/pids"
+    touch "$root/broken"
+    dispatch --removed >"$root/output" 2>&1
+    grep -q '未能重新启动' "$root/output"
+    rm "$root/broken"
+    echo "..$fake" >"$root/pids"
 done
 # 其他命名空间中的普通容器仍然忽略，cgroup 读不到时也一样。
 ln -sfn 'pid:[1]' "$fake/ns/pid"
@@ -770,6 +843,12 @@ for file in "$scripts"/*; do
     if grep -Eq 'kill +-(9|KILL|s)' "$file"; then echo "${file##*/} 强制结束进程" >&2; exit 1; fi
 done
 echo "通过 安装脚本语法"
+
+# 只写「目录/*」时目录本身不属于包，卸载后会留下空目录。
+while read -r dir; do
+    grep -qxF "%dir $dir" packaging/rpm/nextalk.spec.template || { echo "RPM 缺少 %dir $dir" >&2; exit 1; }
+done < <(sed -n '/^%files/,$ s#^\(/opt/.*\)/\*$#\1#p' packaging/rpm/nextalk.spec.template)
+echo "通过 RPM 目录归属"
 
 # 实际执行各包的卸载脚本。先把系统路径换成临时目录，确认没有遗漏再运行。
 mkdir "$root/opt"
