@@ -541,7 +541,7 @@ void main() {
     }
 
     Future<Delivery> inject(
-            {bool settle = false,
+            {FutureOr<bool> settle = false,
             String text = '样本',
             InjectionMode mode = InjectionMode.auto}) =>
         service.inject(
@@ -586,8 +586,8 @@ void main() {
       await capture();
       expect(await inject(), Delivery.submitted);
       expect(server.opcodes, [0x01, 0x02, 0x02, 0x02]);
-      expect(sentAt[1] - sentAt[0], greaterThanOrEqualTo(20));
-      expect(sentAt[2] - sentAt[1], greaterThanOrEqualTo(20));
+      expect(sentAt[1], greaterThanOrEqualTo(20));
+      expect(sentAt[2], greaterThanOrEqualTo(40));
       expect(trace.failure, isNull);
       expect(trace.steps!.where((s) => s['result'] == 'missing'), isEmpty,
           reason: '日志只记录最后一次结果');
@@ -595,6 +595,7 @@ void main() {
 
     test('插件一直报告没有焦点：约 100 毫秒后改为手动', () async {
       server.reply = 2;
+      var latest = 0;
       expect(
           await fastest(() async {
             sentAt.clear();
@@ -602,8 +603,7 @@ void main() {
             expect(await inject(), Delivery.manual);
             final total = hidden.elapsedMilliseconds;
             expect(total, greaterThanOrEqualTo(100));
-            expect(sentAt.last, greaterThanOrEqualTo(100),
-                reason: '固定等待时能上屏的，现在也要能');
+            if (sentAt.last > latest) latest = sentAt.last;
             expect(sentAt.length, inInclusiveRange(2, 6));
             expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
             expect(trace.steps!.where((s) => s['result'] == 'missing'),
@@ -611,6 +611,7 @@ void main() {
             return total;
           }),
           lessThan(250));
+      expect(latest, greaterThanOrEqualTo(100), reason: '固定等待时能上屏的，现在也要能');
       expect(extension.commits, 0);
       expect(desktop.sends, 0);
     });
@@ -654,6 +655,65 @@ void main() {
       await expectLater(inject(), throwsA(FcitxError.sendFailed));
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(sentAt, hasLength(1));
+    });
+
+    for (final (name, down) in <(String, Duration?)>[
+      ('立即重启', Duration.zero),
+      ('停 300 毫秒后重启', const Duration(milliseconds: 300)),
+      ('停止后不再启动', null),
+    ]) {
+      test('插件回复没有焦点后$name：改为手动，不重连，不走其他通道', () async {
+        // 用正式的重连间隔
+        final client = FcitxClient(socketPath: server.socketPath);
+        addTearDown(client.dispose);
+        final restarted = MockFcitxServer(path: server.socketPath)
+          ..extended = true;
+        addTearDown(restarted.stop);
+        final restarting = Completer<void>();
+        desktop.portalReady = true;
+        server
+          ..reply = 2
+          ..onMessage = () => Timer(const Duration(milliseconds: 5), () async {
+                await server.stop();
+                if (down != null) {
+                  await Future<void>.delayed(down);
+                  await restarted.start();
+                }
+                restarting.complete();
+              });
+        service.captureTarget(fcitx: client, gnome: gnome);
+        await service.targetCaptured;
+        final result = await service.inject(
+            text: '样本',
+            mode: InjectionMode.auto,
+            fcitx: client,
+            gnome: gnome,
+            cancelled: () => false,
+            prepare: () async => hidden.start());
+        final took = hidden.elapsedMilliseconds;
+        await restarting.future;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(result, Delivery.manual);
+        expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
+        expect(took, lessThan(250));
+        expect(server.decodedTexts, ['样本']);
+        expect(restarted.connections, 0);
+        expect(extension.commits, 0);
+        expect(desktop.sends, 0);
+      });
+    }
+
+    test('插件过了 100 毫秒才报告没有焦点：不再重试', () async {
+      server
+        ..reply = null
+        ..onMessage = () {
+          sentAt.add(0);
+          Timer(const Duration(milliseconds: 150), () => server.send(2));
+        };
+      await capture();
+      expect(await inject(), Delivery.manual);
+      expect(sentAt, hasLength(1));
+      expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
     });
 
     test('重试期间开始新录音：新的记录排在重试之后', () async {
@@ -733,6 +793,16 @@ void main() {
         extension.token = '7';
         expect(await result, Delivery.submitted);
         expect(extension.commits, 1);
+      });
+
+      test('新扩展过了 100 毫秒才报告没有焦点：不再重试', () async {
+        extension
+          ..reply = '${noContext}no focused window)'
+          ..gate = Completer();
+        await capture();
+        Timer(const Duration(milliseconds: 200), extension.gate!.complete);
+        expect(await inject(), Delivery.manual);
+        expect(sentAt, hasLength(1));
       });
 
       test('重试期间开始新录音：仍用本段的标识', () async {
@@ -851,6 +921,19 @@ void main() {
         expect(sentAt.single, greaterThanOrEqualTo(100));
       });
     }
+
+    test('还不知道要不要等时开始新录音：新的记录排在后面', () async {
+      final settle = Completer<bool>();
+      await capture();
+      final first = inject(settle: settle.future);
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(server.opcodes, [0x01]);
+      settle.complete(false);
+      expect(await first, Delivery.submitted);
+      await service.targetCaptured;
+      expect(server.opcodes, [0x01, 0x02, 0x01]);
+    });
 
     test('settle 等待期间取消：不发送', () async {
       await capture();

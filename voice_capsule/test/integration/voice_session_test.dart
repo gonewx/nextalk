@@ -229,6 +229,10 @@ class _Fcitx extends FcitxClient {
     if (error != null) throw error!;
     return true;
   }
+
+  @override
+  Future<bool> retryText(String text, {bool Function()? isCancelled}) =>
+      sendText(text, isCancelled: isCancelled);
 }
 
 /// 绝不能用默认的后端：它会往用户当前的窗口上屏

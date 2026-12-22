@@ -927,8 +927,6 @@ class HotkeyController {
     if (text.isEmpty) return _hideAndBecomeIdle();
     bool cancelled() => submission != _submissionId || _submitCancelled;
     var hidden = false;
-    // 等待期间可能又开始了新的录音，先取出本段的。
-    final usesX11 = _usesX11;
     var result = Delivery.uncertain;
     FcitxError? error;
     try {
@@ -942,7 +940,7 @@ class HotkeyController {
           hidden = true;
           await _hideWindow();
         },
-        settle: !await usesX11,
+        settle: _usesX11.then((x11) => !x11),
       );
     } on FcitxError catch (e) {
       error = e;

@@ -611,6 +611,37 @@ void main() {
         expect(plugin.connections, 1);
       });
 
+      test('没有焦点后重试：仍核对目标，只用回复的那个连接', () async {
+        await sender.captureTarget();
+        plugin.replies.addAll([2, 2]);
+        await expectLater(sender.sendText('甲'), throwsA(FcitxError.noFocus));
+        await expectLater(sender.retryText('甲'), throwsA(FcitxError.noFocus));
+        expect(await sender.retryText('甲', isCancelled: () => true), isFalse);
+        expect(await sender.retryText('甲'), isTrue);
+        expect(plugin.opcodes, [0x01, 0x02, 0x02, 0x02]);
+        expect(plugin.connections, 1);
+
+        plugin.replies.add(2);
+        await expectLater(sender.sendText('乙'), throwsA(FcitxError.noFocus));
+        await sender.reconnect();
+        await expectLater(sender.retryText('乙'), throwsA(FcitxError.noFocus));
+        expect(plugin.decodedTexts, ['甲', '甲', '甲', '乙']);
+        expect(plugin.connections, 2);
+      });
+
+      test('没有焦点后插件停止：重试不重连，也不写入', () async {
+        await sender.captureTarget();
+        plugin.replies.add(2);
+        await expectLater(sender.sendText('甲'), throwsA(FcitxError.noFocus));
+        await plugin.stop();
+        await plugin.start();
+        await until(() => sender.state == FcitxConnectionState.disconnected);
+        await expectLater(sender.retryText('甲'), throwsA(FcitxError.noFocus));
+        expect(sender.isInDegradedMode, isFalse);
+        expect(plugin.decodedTexts, ['甲']);
+        expect(plugin.connections, 1);
+      });
+
       test('旧插件断开后自动重连，改用旧格式，本次连接不再探测', () async {
         plugin.extended = false;
         await sender.captureTarget();

@@ -72,6 +72,9 @@ class FcitxClient {
   Socket? _writing;
   Completer<int>? _reply;
 
+  /// 最近一次明确回复“没有焦点”的连接，见 [retryText]
+  Socket? _rejectedBy;
+
   /// 当前连接的插件能否记住目标：true 已经记过，false 为旧插件，null 还不知道
   bool? _extended;
   final _stateController = StreamController<FcitxConnectionState>.broadcast();
@@ -376,9 +379,21 @@ class FcitxClient {
   /// 发送文本。连接可能要十几秒，[isCancelled] 在写入之前一刻再问一次，
   /// 已取消就不写，返回 false；开始写入之后不再询问
   Future<bool> sendText(String text, {bool Function()? isCancelled}) =>
+      _send(text, isCancelled);
+
+  /// 插件回复“没有焦点”后再发一次，只用回复的那个连接
+  ///
+  /// 插件记住的目标随连接失效，换了连接就无法核对。连接已断或已换时不重连、
+  /// 不写入，仍报告 [FcitxError.noFocus]
+  Future<bool> retryText(String text, {bool Function()? isCancelled}) =>
+      _send(text, isCancelled, retry: true);
+
+  Future<bool> _send(String text, bool Function()? isCancelled,
+          {bool retry = false}) =>
       _exclusive(() async {
         bool cancelled() => isCancelled?.call() ?? false;
-        if (_state != FcitxConnectionState.connected &&
+        if (!retry &&
+            _state != FcitxConnectionState.connected &&
             !await _reconnectWithRetry(cancelled)) {
           return false;
         }
@@ -387,6 +402,9 @@ class FcitxClient {
         if (cancelled()) return false;
         // [FIX-H2] 在使用前检查 socket 是否有效，避免竞态条件下的空指针
         final socket = _socket;
+        if (retry && (socket == null || !identical(socket, _rejectedBy))) {
+          throw FcitxError.noFocus;
+        }
         if (socket == null) {
           throw FcitxError.sendFailed;
         }
@@ -397,7 +415,10 @@ class FcitxClient {
           final ack = await _request(socket, message, _flushTimeout);
           // 写的时候对方已经关闭，这个连接不会再用
           if (!identical(_socket, socket)) socket.destroy();
-          if (ack == 2) throw FcitxError.noFocus;
+          if (ack == 2) {
+            _rejectedBy = socket;
+            throw FcitxError.noFocus;
+          }
           if (ack == 4) throw FcitxError.targetChanged;
           // 兼容旧插件的排队确认。未知回复、断线或超时都不能自动重发。
           if (ack != 1 && ack != 3) throw FcitxError.sendFailed;
