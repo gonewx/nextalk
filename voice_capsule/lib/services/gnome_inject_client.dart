@@ -6,7 +6,9 @@ import 'package:dbus/dbus.dart';
 ///
 /// 对应扩展 `addons/gnome/nextalk@gonewx.com`：扩展在 gnome-shell 进程内
 /// 导出 D-Bus 方法 `CommitText(s)→(s)`，优先通过 IBus Panel 提交，失败后
-/// 回退到 `Main.inputMethod.commit()`（GNOME OSK 上屏通道）。用于 fcitx5 socket 不可用的
+/// 回退到 `Main.inputMethod.commit()`（GNOME OSK 上屏通道）。新扩展另有
+/// `GetFocusToken` 和 `CommitTextIfFocused`，由 GNOME Shell 核对窗口有没有变。
+/// 用于 fcitx5 socket 不可用的
 /// GNOME/ibus 环境（如 Fedora 默认会话）直接上屏识别文本。
 ///
 /// 设计要点（对齐 spec-fix-fedora-inject-clipboard-fallback）：
@@ -39,6 +41,16 @@ abstract class GnomeInjectBackend {
   /// 调用扩展 CommitText，返回扩展的结果串（'OK' 或 'ERR: ...'）。
   Future<String> commitText(String text);
 
+  /// 扩展能否核对窗口，由 [probe] 设置；旧扩展为 false。
+  bool get hasFocusToken;
+
+  /// 当前窗口的标识，没有窗口时为空字符串。
+  Future<String> focusToken();
+
+  /// 当前窗口与 [token] 一致才提交，否则返回 'ERR: focus changed'；
+  /// [token] 为空时不核对。
+  Future<String> commitTextIfFocused(String text, String token);
+
   /// 释放底层连接。
   Future<void> dispose();
 }
@@ -70,24 +82,44 @@ class DBusGnomeInjectBackend implements GnomeInjectBackend {
   late final DBusRemoteObject _object;
 
   @override
-  Future<bool> probe() async {
-    final node = await _object.introspect().timeout(_probeTimeout);
-    return node.interfaces
-        .any((i) => i.name == GnomeInjectConstants.interfaceName);
-  }
+  bool hasFocusToken = false;
 
   @override
-  Future<String> commitText(String text) async {
+  Future<bool> probe() async {
+    final node = await _object.introspect().timeout(_probeTimeout);
+    final exported = node.interfaces
+        .where((i) => i.name == GnomeInjectConstants.interfaceName);
+    hasFocusToken = exported.any((i) => i.methods
+        .map((method) => method.name)
+        .toSet()
+        .containsAll(const ['GetFocusToken', 'CommitTextIfFocused']));
+    return exported.isNotEmpty;
+  }
+
+  Future<String> _call(
+      String method, List<DBusValue> values, Duration timeout) async {
     final result = await _object
         .callMethod(
           GnomeInjectConstants.interfaceName,
-          'CommitText',
-          [DBusString(text)],
+          method,
+          values,
           replySignature: DBusSignature('s'),
         )
-        .timeout(_commitTimeout);
+        .timeout(timeout);
     return result.returnValues[0].asString();
   }
+
+  @override
+  Future<String> commitText(String text) =>
+      _call('CommitText', [DBusString(text)], _commitTimeout);
+
+  @override
+  Future<String> focusToken() =>
+      _call('GetFocusToken', const [], _probeTimeout);
+
+  @override
+  Future<String> commitTextIfFocused(String text, String token) => _call(
+      'CommitTextIfFocused', [DBusString(text), DBusString(token)], _commitTimeout);
 
   @override
   Future<void> dispose() async {
@@ -100,6 +132,12 @@ class GnomeInjectClient {
   bool uncertain = false;
   // 仅当扩展明确报告两个接口均在调用提交前拒绝时，才允许尝试已授权的 Portal。
   bool rejectedBeforeCommit = false;
+
+  /// 录音开始后换了窗口，扩展明确没有提交
+  bool focusChanged = false;
+
+  /// 扩展明确没有提交，因为当前没有输入焦点
+  bool noFocus = false;
 
   /// [backend] 可注入 fake 用于测试；缺省时首次使用才懒加载真实 D-Bus 连接
   /// （避免在无 session bus 的环境构造即抛异常）。
@@ -150,19 +188,53 @@ class GnomeInjectClient {
     return _availableCache!;
   }
 
-  /// 提交文本，返回是否成功
+  Future<String> _target = Future.value('');
+
+  /// 最近一次 [captureTarget] 的结果，取不到时为空字符串，从不报错。
+  /// 新的录音会换掉它，前一段要提前取出，再交给 [commitTextTo]。
+  Future<String> get target => _target;
+
+  /// 记住当前窗口，提交时由扩展核对。从不抛异常，失败时提交前不核对。
+  Future<void> captureTarget() => _target = _focusToken();
+
+  Future<String> _focusToken() async {
+    try {
+      if (!await isAvailable()) return '';
+      final backend = _obtainBackend();
+      return backend.hasFocusToken ? await backend.focusToken() : '';
+    } catch (_) {
+      // 查不到不等于窗口变了。
+      return '';
+    }
+  }
+
+  /// 提交文本，返回是否成功；新扩展会核对 [captureTarget] 记住的窗口
+  Future<bool> commitText(String text) async => commitTextTo(text, await target);
+
+  /// 提交到 [token] 对应的窗口，为空时不核对
   ///
   /// 空文本不调用后端直接返回 false（由调用方收尾）；
   /// 任何失败（D-Bus 超时/异常/扩展返回 ERR）返回 false 并使可用性缓存失效，
   /// D-Bus 异常时 uncertain 为 true，调用方保留文字并等待确认。
-  Future<bool> commitText(String text) async {
+  Future<bool> commitTextTo(String text, String token) async {
     uncertain = false;
     rejectedBeforeCommit = false;
+    focusChanged = false;
+    noFocus = false;
     if (_isDisposed || text.isEmpty) return false;
 
     try {
-      final result = await _obtainBackend().commitText(text);
+      final backend = _obtainBackend();
+      final result = backend.hasFocusToken
+          ? await backend.commitTextIfFocused(text, token)
+          : await backend.commitText(text);
       if (result == 'OK') return true;
+      // 扩展工作正常，不必重新探测。
+      if (result == 'ERR: focus changed') {
+        focusChanged = true;
+        return false;
+      }
+      noFocus = result.startsWith('ERR: panel(no focused ibus input context)');
       rejectedBeforeCommit = RegExp(
         r'^ERR: panel\((ibus panel service unavailable|focus state unknown|no focused ibus input context)\); im\((X11/XWayland target not reachable via text-input|Main\.inputMethod is null|no active text input in focused window)\)$',
       ).hasMatch(result);

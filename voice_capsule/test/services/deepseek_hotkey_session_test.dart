@@ -37,12 +37,16 @@ class SessionPipeline extends AudioInferencePipeline {
 
 class DelayedFcitx extends FcitxClient {
   final checking = Completer<void>();
-  final available = Completer<bool>();
+
+  /// 录音开始时也会查询，要等录音开始后再设置，才能停在提交这一步
+  Completer<bool>? available;
   final sent = <String>[];
   @override
-  Future<bool> isAvailable() {
+  Future<bool> isAvailable() async {
+    final gate = available;
+    if (gate == null) return true;
     if (!checking.isCompleted) checking.complete();
-    return available.future;
+    return gate.future;
   }
 
   @override
@@ -140,12 +144,13 @@ void main() {
   test('cancelled backend lookup cannot commit into the next session',
       () async {
     await controller.show();
+    fcitx.available = Completer<bool>();
     final submitting = controller.hide();
     await fcitx.checking.future;
     await controller.cancel();
     await controller.show();
     expect(controller.state, HotkeyState.recording);
-    fcitx.available.complete(true);
+    fcitx.available!.complete(true);
     await submitting;
     expect(fcitx.sent, isEmpty);
     expect(controller.state, HotkeyState.recording);

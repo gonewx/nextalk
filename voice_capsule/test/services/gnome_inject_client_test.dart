@@ -25,6 +25,14 @@ class FakeGnomeInjectBackend implements GnomeInjectBackend {
   int probeCalls = 0;
   int commitCalls = 0;
   final List<String> committedTexts = [];
+
+  /// 新扩展才有核对窗口的方法
+  @override
+  bool hasFocusToken = false;
+  String token = '7';
+  Object? tokenError;
+  int tokenCalls = 0;
+  final List<(String, String)> checkedCommits = [];
   bool disposed = false;
 
   @override
@@ -39,6 +47,22 @@ class FakeGnomeInjectBackend implements GnomeInjectBackend {
   Future<String> commitText(String text) async {
     commitCalls++;
     committedTexts.add(text);
+    final error = commitError;
+    if (error != null) throw error;
+    return commitResult;
+  }
+
+  @override
+  Future<String> focusToken() async {
+    tokenCalls++;
+    final error = tokenError;
+    if (error != null) throw error;
+    return token;
+  }
+
+  @override
+  Future<String> commitTextIfFocused(String text, String token) async {
+    checkedCommits.add((text, token));
     final error = commitError;
     if (error != null) throw error;
     return commitResult;
@@ -189,6 +213,102 @@ void main() {
 
         expect(await client.commitText('文本'), isFalse);
         expect(backend.commitCalls, equals(0));
+      });
+    });
+
+    group('核对录音开始时的窗口', () {
+      late FakeGnomeInjectBackend backend;
+      late GnomeInjectClient client;
+      setUp(() {
+        backend = FakeGnomeInjectBackend()..hasFocusToken = true;
+        client = GnomeInjectClient(backend: backend);
+      });
+
+      test('新扩展：用记住的标识提交', () async {
+        await client.captureTarget();
+        backend.token = '8';
+        expect(await client.commitText('甲'), isTrue);
+        expect(backend.checkedCommits, [('甲', '7')]);
+        expect(backend.commitCalls, 0);
+      });
+
+      test('旧扩展：不取标识，照常提交', () async {
+        backend.hasFocusToken = false;
+        await client.captureTarget();
+        expect(await client.commitText('甲'), isTrue);
+        expect(backend.tokenCalls, 0);
+        expect(backend.committedTexts, ['甲']);
+        expect(backend.checkedCommits, isEmpty);
+      });
+
+      test('取标识失败：以空标识提交，不算窗口变了', () async {
+        backend.tokenError = Exception('timeout');
+        await client.captureTarget();
+        expect(await client.commitText('甲'), isTrue);
+        expect(backend.checkedCommits, [('甲', '')]);
+        expect(client.focusChanged, isFalse);
+      });
+
+      test('第二次取标识失败：不沿用上次的', () async {
+        await client.captureTarget();
+        backend.tokenError = Exception('timeout');
+        await client.captureTarget();
+        await client.commitText('甲');
+        expect(backend.checkedCommits, [('甲', '')]);
+      });
+
+      test('窗口变了：明确未提交，也不允许换通道，可用性不变', () async {
+        await client.captureTarget();
+        backend.commitResult = 'ERR: focus changed';
+        expect(await client.commitText('甲'), isFalse);
+        expect(client.focusChanged, isTrue);
+        expect(client.rejectedBeforeCommit, isFalse);
+        expect(client.uncertain, isFalse);
+        expect(client.noFocus, isFalse);
+        await client.isAvailable();
+        expect(backend.probeCalls, 1);
+        backend.commitResult = 'OK';
+        expect(await client.commitText('乙'), isTrue);
+        expect(client.focusChanged, isFalse);
+      });
+
+      test('只有面板报告没有输入焦点时才算没有焦点', () async {
+        await client.captureTarget();
+        for (final (result, expected) in [
+          (
+            'ERR: panel(no focused ibus input context); im(no active text input in focused window)',
+            true
+          ),
+          (
+            'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)',
+            true
+          ),
+          (
+            'ERR: panel(focus state unknown); im(no active text input in focused window)',
+            false
+          ),
+          ('ERR: focus changed', false),
+          ('OK', false),
+        ]) {
+          backend.commitResult = result;
+          await client.commitText('甲');
+          expect(client.noFocus, expected, reason: result);
+        }
+        backend.commitError = Exception('timeout');
+        await client.commitText('甲');
+        expect(client.noFocus, isFalse);
+        expect(client.uncertain, isTrue);
+      });
+
+      test('扩展不可用、探测失败或已经释放时不抛异常', () async {
+        backend.probeResult = false;
+        await client.captureTarget();
+        final broken = GnomeInjectClient(
+            backend: FakeGnomeInjectBackend(probeError: Exception('no shell')));
+        await broken.captureTarget();
+        await client.dispose();
+        await client.captureTarget();
+        expect(backend.tokenCalls, 0);
       });
     });
 

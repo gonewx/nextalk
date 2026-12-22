@@ -1,6 +1,7 @@
 """隔离桌面兼容性测试。缺少可选程序时明确跳过，已运行但结果错误时失败。"""
 
 import argparse
+import ast
 import contextlib
 import http.server
 import json
@@ -716,7 +717,7 @@ class Session:
                 "--wayland-display=nt-wl",
             ]
 
-        def test():
+        def test(focus_token=False):
             cmd = compositor()
             available(cmd[0])
             os.environ.pop("NO_AT_BRIDGE", None)
@@ -734,7 +735,9 @@ class Session:
                 shutil.copytree(
                     HERE.parents[1] / "addons/gnome" / ext,
                     Path(".local/share/gnome-shell/extensions") / ext,
+                    dirs_exist_ok=True,
                 )
+                Path("nt-wl").unlink(missing_ok=True)
                 run(
                     "gsettings",
                     "set",
@@ -927,6 +930,9 @@ class Session:
                     self.launch()
                     if desktop != "sway" and self.args.portal:
                         self.authorize_portal()
+                    if focus_token:
+                        self.focus_token(actual)
+                        return
                     text = self.args.text or TEXT
                     if sway_paste:
                         run(
@@ -963,6 +969,50 @@ class Session:
                 else "portal-paste"
             )
         self.case(name, test)
+        if desktop == "gnome" and not self.args.portal and not self.args.text:
+            self.case("focus-token", lambda: test(focus_token=True))
+
+    def focus_token(self, first):
+        """GNOME 扩展自行核对窗口：不变才提交，换了窗口就明确拒绝。"""
+
+        def shell(method, *args):
+            reply = run(
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Shell",
+                "--object-path",
+                "/com/gonewx/nextalk/Inject",
+                "--method",
+                "com.gonewx.nextalk.Inject." + method,
+                *args,
+            )
+            return ast.literal_eval(reply)[0]
+
+        token = shell("GetFocusToken")
+        check(token.isdigit(), "没有返回当前窗口的标识")
+        self.command(op="capture")
+        self.inject(TEXT, "native", captured=True)
+        self.verify(first, TEXT)
+        with self.editor(name="nt-second") as second:
+            wait(
+                lambda: shell("GetFocusToken") not in ("", token),
+                10,
+                "第二个窗口没有焦点",
+            )
+            result = shell("CommitTextIfFocused", TEXT, token)
+            check(result == "ERR: focus changed", "扩展没有拒绝已切换的窗口")
+            self.inject(TEXT, "native", expected="moved", captured=True)
+            self.verify(lambda: first() + second(), TEXT)
+            check(shell("CommitTextIfFocused", TEXT, "") == "OK", "空标识没有提交")
+            self.verify(second, TEXT)
+            self.verify(first, TEXT)
+        wait(lambda: shell("GetFocusToken") == token, 10, "没有回到第一个窗口")
+        # 窗口先获得焦点，应用随后才重新启用文字输入。
+        time.sleep(0.5)
+        self.inject(TEXT, "native", captured=True)
+        self.verify(first, TEXT * 2)
 
     def wayland_clipboard_checks(self, actual, text):
         self.stage = "clipboard"

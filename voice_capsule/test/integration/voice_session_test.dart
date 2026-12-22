@@ -228,6 +228,16 @@ class _Gnome implements GnomeInjectBackend {
   final sent = <String>[];
 
   @override
+  bool hasFocusToken = false;
+
+  @override
+  Future<String> focusToken() async => '';
+
+  @override
+  Future<String> commitTextIfFocused(String text, String token) =>
+      commitText(text);
+
+  @override
   Future<bool> probe() async {
     await probeGate?.future;
     return available;

@@ -43,12 +43,15 @@ class PolishPipeline extends AudioInferencePipeline {
 class RecordingFcitx extends FcitxClient {
   final sent = <String>[];
   final checking = Completer<void>();
+
+  /// 录音开始时也会查询，要等录音开始后再设置，才能停在提交这一步
   Completer<bool>? available;
   @override
   Future<bool> isAvailable() async {
+    final gate = available;
+    if (gate == null) return true;
     if (!checking.isCompleted) checking.complete();
-    if (available != null) return available!.future;
-    return true;
+    return gate.future;
   }
 
   @override
@@ -262,8 +265,8 @@ void main() {
     test('esc/hotkeys after polishing but before commit change nothing$label',
         () async {
       await setUpController(cloud: cloud);
-      fcitx.available = Completer<bool>();
       await controller.toggle();
+      fcitx.available = Completer<bool>();
       final stopping = controller.toggle(mode: SubmitMode.polish);
       await fcitx.checking.future;
       await controller.cancel();

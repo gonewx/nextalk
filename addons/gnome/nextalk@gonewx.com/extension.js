@@ -14,6 +14,10 @@
 // 验证可注入 Wayland 原生及 XWayland 窗口；_panelService 是 gnome-shell
 // 私有字段，因此保留 Main.inputMethod 路径作为回退。
 //
+// GetFocusToken()→(s) 返回当前窗口的内部编号，没有窗口时为空字符串，
+// 不返回标题和应用名。CommitTextIfFocused(ss)→(s) 在窗口仍是该编号时才提交，
+// 否则返回 'ERR: focus changed'；编号为空时不核对。
+//
 // GrabCancelKey(b)→(b)：录音期间临时抢占 Esc 加速键，按下时发出
 // CancelRequested 信号，Nextalk 据此取消本次语音输入。胶囊窗口不接受
 // 焦点，应用自身收不到 Esc，只能由 compositor 侧代为捕获。
@@ -37,6 +41,14 @@ const IFACE = `<node>
   </method>
   <method name="CommitTextViaPanel">
     <arg type="s" direction="in" name="text"/>
+    <arg type="s" direction="out" name="result"/>
+  </method>
+  <method name="GetFocusToken">
+    <arg type="s" direction="out" name="token"/>
+  </method>
+  <method name="CommitTextIfFocused">
+    <arg type="s" direction="in" name="text"/>
+    <arg type="s" direction="in" name="token"/>
     <arg type="s" direction="out" name="result"/>
   </method>
   <method name="GrabCancelKey">
@@ -199,6 +211,18 @@ export default class NextalkInjectExtension extends Extension {
         if (imResult === 'OK')
             return 'OK';
         return `ERR: panel(${panelResult.slice(5)}); im(${imResult.slice(5)})`;
+    }
+
+    GetFocusToken() {
+        const window = global.display.focus_window;
+        return window ? String(window.get_id()) : '';
+    }
+
+    // 核对和提交在同一次调用内完成，中间不会切换窗口。
+    CommitTextIfFocused(text, token) {
+        if (token && token !== this.GetFocusToken())
+            return 'ERR: focus changed';
+        return this.CommitText(text);
     }
 
     _commitViaInputMethod(text) {

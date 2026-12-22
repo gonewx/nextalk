@@ -300,12 +300,16 @@ class TextInjectionService {
   Future<String?> _target = Future.value(null);
   Future<void> _remembered = Future.value();
 
+  /// 录音开始时的 GNOME 窗口标识，为空时不核对
+  Future<String> _shellTarget = Future.value('');
+
   /// 之前的提交都已经经过插件核对，或者不会用到插件
   Future<void> _checked = Future.value();
   int _pendingChecks = 0;
 
   Future<void> get targetCaptured async {
     await _remembered;
+    await _shellTarget;
     await _target;
   }
 
@@ -317,7 +321,17 @@ class TextInjectionService {
           ? fcitx.captureTarget()
           : _checked.then((_) => fcitx.captureTarget());
     }
+    _shellTarget = gnome == null ? Future.value('') : _captureShell(fcitx, gnome);
     _target = desktop.focus();
+  }
+
+  /// 插件可用时由它核对，不必问扩展
+  Future<String> _captureShell(
+      FcitxClient? fcitx, GnomeInjectClient gnome) async {
+    if (fcitx != null && await fcitx.isAvailable()) return '';
+    unawaited(gnome.captureTarget());
+    // 在让出之前取走，之后的录音会换掉它。
+    return gnome.target;
   }
 
   Future<Delivery> inject({
@@ -378,8 +392,10 @@ class TextInjectionService {
       void Function() checked) async {
     // 等待期间可能又开始了新的录音，先取出本段的。
     final remembered = _remembered;
+    final shellTarget = _shellTarget;
     final target = await _target;
     await remembered;
+    final shellToken = await shellTarget;
     trace.mark('focus', target == null ? 'missing' : 'ok', level: 'DEBUG');
     if (target != null &&
         DesktopInput.terminal(target) &&
@@ -425,8 +441,8 @@ class TextInjectionService {
     trace.mark('prepare', 'start');
     await prepare();
     trace.mark('prepare', 'ok');
-    // 仅用于插件以外的通道。插件提交时自行检查输入焦点，无障碍树可能只含
-    // 后台的无头浏览器，也可能超时，不能用来否决插件。
+    // 仅用于粘贴通道。插件和 GNOME 扩展提交时自行核对，无障碍树可能只含
+    // 后台的无头浏览器，也可能超时，不能用来否决它们。
     Future<bool> moved() async {
       if (target == null) return false;
       final current = await desktop.focus();
@@ -474,10 +490,13 @@ class TextInjectionService {
       }
     }
     if (extension || (plugin && await gnome.isAvailable())) {
-      if (await moved()) return Delivery.manual;
       if (cancelled()) return Delivery.cancelled;
       trace.mark('send', 'start', route: 'gnome');
-      if (await gnome.commitText(text)) return Delivery.submitted;
+      if (await gnome.commitTextTo(text, shellToken)) return Delivery.submitted;
+      if (gnome.focusChanged) {
+        trace.mark('focus', 'changed');
+        return Delivery.moved;
+      }
       trace.mark('send', gnome.uncertain ? 'uncertain' : 'rejected');
       if (gnome.uncertain) return Delivery.uncertain;
       if (!gnome.rejectedBeforeCommit || !desktop.portalReady) {

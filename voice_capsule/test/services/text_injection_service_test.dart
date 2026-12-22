@@ -38,6 +38,29 @@ class _Extension implements GnomeInjectBackend {
   int commits = 0;
   Completer<void>? gate;
   @override
+  bool hasFocusToken = false;
+
+  /// 当前窗口的标识，和真实扩展一样在提交时核对
+  String token = '7';
+  Completer<void>? tokenGate;
+  int tokenCalls = 0;
+  @override
+  Future<String> focusToken() async {
+    tokenCalls++;
+    final current = token;
+    await tokenGate?.future;
+    return current;
+  }
+
+  final checkedWith = <String>[];
+  @override
+  Future<String> commitTextIfFocused(String text, String token) async {
+    checkedWith.add(token);
+    if (token.isNotEmpty && token != this.token) return 'ERR: focus changed';
+    return commitText(text);
+  }
+
+  @override
   Future<bool> probe() async => true;
   @override
   Future<String> commitText(String text) async {
@@ -271,6 +294,36 @@ void main() {
       expect(server.decodedTexts, ['第一段', '第二段']);
     });
 
+    test('录音开始时插件可用：不向扩展取标识', () async {
+      server.extended = true;
+      extension.hasFocusToken = true;
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      await service.targetCaptured;
+      expect(server.opcodes, [0x01]);
+      expect(extension.tokenCalls, 0);
+    });
+
+    test('录音开始后插件才停止：扩展不核对窗口，照常上屏', () async {
+      server.extended = true;
+      extension
+        ..hasFocusToken = true
+        ..reply = 'OK';
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      await service.targetCaptured;
+      await server.stop();
+      expect(
+          await service.inject(
+              text: '样本',
+              mode: InjectionMode.auto,
+              fcitx: fcitx,
+              gnome: gnome,
+              cancelled: () => false,
+              prepare: () async {}),
+          Delivery.submitted);
+      expect(extension.checkedWith, ['']);
+      expect(extension.commits, 1);
+    });
+
     test('插件不可用、GNOME 提交没有返回时，新的记录请求不被挡住', () async {
       await server.stop();
       extension
@@ -293,6 +346,110 @@ void main() {
       expect(server.opcodes, [0x01]);
       extension.gate!.complete();
       expect(await first, Delivery.submitted);
+    });
+  });
+
+  group('没有 Fcitx5 时由 GNOME 扩展核对窗口', () {
+    late FcitxClient fcitx;
+    late GnomeInjectClient gnome;
+    late _Extension extension;
+    late _Desktop desktop;
+    late TextInjectionService service;
+    setUp(() {
+      fcitx = FcitxClient(socketPath: '/nonexistent');
+      gnome = GnomeInjectClient(
+          backend: extension = _Extension()
+            ..hasFocusToken = true
+            ..reply = 'OK');
+      desktop = _Desktop()..portalReady = true;
+      service = TextInjectionService(desktop: desktop);
+    });
+    tearDown(() async {
+      await fcitx.dispose();
+      await gnome.dispose();
+    });
+    void capture() => service.captureTarget(fcitx: fcitx, gnome: gnome);
+    Future<Delivery> inject(
+            {void Function()? prepare, bool Function()? cancelled}) =>
+        service.inject(
+            text: '样本',
+            mode: InjectionMode.auto,
+            fcitx: fcitx,
+            gnome: gnome,
+            cancelled: cancelled ?? () => false,
+            prepare: () async => prepare?.call());
+
+    for (final checks in [true, false]) {
+      for (final later in ['20:Google Chrome for Testing', null]) {
+        test('${checks ? '新' : '旧'}扩展：无障碍树报告 $later 时仍上屏', () async {
+          extension.hasFocusToken = checks;
+          capture();
+          expect(await inject(prepare: () => desktop.active = later),
+              Delivery.submitted);
+          expect(extension.commits, 1);
+          expect(extension.checkedWith, checks ? ['7'] : isEmpty);
+          expect(desktop.sends, 0);
+        });
+      }
+    }
+
+    test('扩展报告窗口已变：不上屏，也不转 Portal', () async {
+      capture();
+      expect(await inject(prepare: () => extension.token = '8'), Delivery.moved);
+      expect(extension.commits, 0);
+      expect(desktop.sends, 0);
+      expect(TextInjectionService.lastSubmission?.outcome, Delivery.moved);
+      expect(TextInjectionService.lastSubmission?.reason, 'focus.changed');
+    });
+
+    test('扩展明确未提交：窗口没变才转 Portal', () async {
+      extension.reply = _Extension().reply;
+      capture();
+      expect(await inject(prepare: () => desktop.active = '20:Other'),
+          Delivery.manual);
+      expect(desktop.sends, 0);
+      desktop.active = '11:Firefox';
+      capture();
+      expect(await inject(), Delivery.submitted);
+      expect(desktop.sends, 1);
+    });
+
+    test('前一段还没提交就开始新录音：各用各的标识', () async {
+      capture();
+      await service.targetCaptured;
+      final hiding = Completer<void>();
+      final reached = Completer<void>();
+      final first = service.inject(
+          text: '第一段',
+          mode: InjectionMode.auto,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () {
+            reached.complete();
+            return hiding.future;
+          });
+      await reached.future;
+      extension.token = '8';
+      capture();
+      await service.targetCaptured;
+      hiding.complete();
+      expect(await first, Delivery.moved);
+      expect(await inject(), Delivery.submitted);
+      expect(extension.checkedWith, ['7', '8']);
+      expect(extension.commits, 1);
+    });
+
+    test('等标识时取消：不提交', () async {
+      extension.tokenGate = Completer();
+      var cancelled = false;
+      capture();
+      final result = inject(cancelled: () => cancelled);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      cancelled = true;
+      extension.tokenGate!.complete();
+      expect(await result, Delivery.cancelled);
+      expect(extension.checkedWith, isEmpty);
     });
   });
 
