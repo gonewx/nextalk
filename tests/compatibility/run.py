@@ -231,6 +231,33 @@ class Session:
         )
         return (int(fields[11]) + int(fields[12])) * 1000 / os.sysconf("SC_CLK_TCK")
 
+    def focused_contexts(self, program="nt-receiver"):
+        contexts = run(
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.fcitx.Fcitx5",
+            "--object-path",
+            "/controller",
+            "--method",
+            "org.fcitx.Fcitx.Controller1.DebugInfo",
+        )
+        return re.findall(rf"IC \[(\w+)\] program:{program} \S+ \S+ focus:1", contexts)
+
+    def fcitx_focus(self, name):
+        """切换到窗口，等 Fcitx5 确认焦点已从别处换到它。"""
+        before = self.focused_contexts()
+        # 新窗口获焦后，Fcitx5 偶尔一直显示没有焦点，切走再切回来即可。
+        for _ in range(3):
+            window(f"^{name}$")
+            with contextlib.suppress(TimeoutError):
+                wait(lambda: self.focused_contexts() not in ([], before), 2)
+                return
+            root = run("xdotool", "search", "--maxdepth", "0", "--class", ".*").strip()
+            run("xdotool", "windowfocus", root)
+        raise TimeoutError(f"Fcitx5 未确认 {name} 的焦点")
+
     def inject(self, text, mode="paste", expected="submitted", **opts):
         self.stage = "focus"
         for key in ("trace_id", "steps", "diagnostic", "backend", "outcome"):
@@ -243,24 +270,11 @@ class Session:
             # 应用获焦与 Fcitx 建立输入上下文异步发生。只在隔离总线上确认目标。
             program = "firefox" if self.suite == "kwin-firefox" else "nt-receiver"
 
-            def focused():
-                contexts = run(
-                    "gdbus",
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.fcitx.Fcitx5",
-                    "--object-path",
-                    "/controller",
-                    "--method",
-                    "org.fcitx.Fcitx.Controller1.DebugInfo",
-                )
-                return any(
-                    line.endswith("focus:1") and f"program:{program} " in line
-                    for line in contexts.split(r"\n")
-                )
-
-            wait(focused, 5, "Fcitx5 未确认目标输入上下文焦点")
+            wait(
+                lambda: self.focused_contexts(program),
+                5,
+                "Fcitx5 未确认目标输入上下文焦点",
+            )
         self.stage = "submit"
         self.row.update(mode=mode, expected=expected)
         before = self.cpu_ms()
@@ -330,6 +344,8 @@ class Session:
                     )
 
                 wait(active, 10, "AT-SPI 未确认测试窗口焦点")
+            elif self.suite == "fcitx5":
+                self.fcitx_focus(name)
             else:
                 window("^" + name + "$")
             yield lambda: contents(name)
@@ -679,8 +695,35 @@ class Session:
             with self.input_method(), self.editor() as actual:
                 self.repeat_native(actual)
 
+        def moved():
+            """由应用自己的代码完成记住和提交，两端的格式对不上时这里会失败。"""
+            with self.input_method(), self.editor() as first:
+                # 直接询问插件，不看应用的结果：应用误退回旧格式时不能当成旧插件跳过。
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(4)
+                    client.connect("nextalk-fcitx5.sock")
+                    client.sendall(struct.pack("<IB", 0x80000001, 0x01))
+                    try:
+                        known = client.recv(1) != b""
+                    except ConnectionResetError:
+                        known = False
+                if not known:
+                    raise Skip("插件是 v0.9.0 之前的版本，不能记住输入位置")
+                origin = self.focused_contexts()
+                self.command(op="capture")
+                with self.editor(name="nt-second") as second:
+                    self.inject(TEXT, "native", expected="moved", captured=True)
+                    time.sleep(0.3)
+                    self.verify(lambda: first() + second(), "")
+                    self.fcitx_focus("nt-editor")
+                    check(self.focused_contexts() == origin, "没有回到第一个窗口")
+                    self.inject(TEXT, "native", captured=True)
+                    self.verify(first, TEXT)
+                    self.verify(second, "")
+
         self.case("commit", test)
         if not self.args.text:
+            self.case("moved", moved)
             self.case("repeat", repeat)
 
     def wayland(self):
