@@ -343,7 +343,7 @@ class TextInjectionService {
 
   /// [prepare] 隐藏语音窗口。[settle] 为 true 时 (窗口会抢焦点) 先等 [settleDelay]
   /// 再提交，不重试；否则立刻提交，只在明确没有焦点时重试，粘贴通道仍会等。
-  /// 还没有结果时可以传 Future，它不能报错。
+  /// 还没有结果时可以传 Future，它不能报错，也必须在有限时间内结束。
   Future<Delivery> inject({
     required String text,
     required InjectionMode mode,
@@ -453,7 +453,7 @@ class TextInjectionService {
                 : 'none');
     trace.mark('prepare', 'start');
     await prepare();
-    // 重试的时刻，最后一次正好等满 settleDelay，固定等待时能上屏的不会漏掉。
+    // 重试的时刻，最后一次正好等满 settleDelay；回复及时的话，固定等待时能上屏的不会漏掉。
     var passed = 0;
     final ticks = [
       for (var at = retryInterval; at <= settleDelay; at += retryInterval)

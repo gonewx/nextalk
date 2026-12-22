@@ -19,7 +19,7 @@ Convert speech to text in real-time, with optional Fcitx5 support. Local models 
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
 - **Engine & Model Options** - Open Models from the tray to hot-switch Zipformer / Qwen3-ASR / SenseVoice / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
 
-Current release: [v0.8.5](https://github.com/gonewx/nextalk/releases/tag/v0.8.5) · [Release notes (Chinese)](CHANGELOG.md)
+Current release: [v0.9.0](https://github.com/gonewx/nextalk/releases/tag/v0.9.0) · [Release notes (Chinese)](CHANGELOG.md)
 
 ## v0.5.0 更新
 
@@ -35,7 +35,7 @@ Current release: [v0.8.5](https://github.com/gonewx/nextalk/releases/tag/v0.8.5)
 
 ```bash
 # Recommended: apt installs dependencies automatically
-sudo apt install ./nextalk_0.8.5-1_amd64.deb
+sudo apt install ./nextalk_0.9.0-1_amd64.deb
 ```
 
 > If you install with `sudo dpkg -i`, dpkg does not resolve dependencies; run `sudo apt -f install` afterwards if it complains about missing ones.
@@ -44,14 +44,14 @@ sudo apt install ./nextalk_0.8.5-1_amd64.deb
 
 ```bash
 # Recommended: dnf installs dependencies automatically
-sudo dnf install ./nextalk-0.8.5-1.x86_64.rpm
+sudo dnf install ./nextalk-0.9.0-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro / EndeavourOS:**
 
 ```bash
 # Download the Arch package from the release page; pacman resolves dependencies
-sudo pacman -U ./nextalk-0.8.5-1-x86_64.pkg.tar.zst
+sudo pacman -U ./nextalk-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 **Runtime dependencies:**
@@ -70,7 +70,7 @@ Fcitx5 (if running) will automatically restart after installation to load the pl
 
 **GNOME (ibus) distros (e.g. Fedora):**
 
-On GNOME desktops that default to ibus (such as Fedora), fcitx5 is not the session input method, so recognized text is committed directly through the bundled GNOME Shell extension. Enable it and **log out and back in** for it to take effect:
+On GNOME desktops that default to ibus (such as Fedora), fcitx5 is not the session input method, so recognized text is committed directly through the bundled GNOME Shell extension. Enable it and **log out and back in** for it to take effect. Do the same after an upgrade updates the extension:
 
 ```bash
 gnome-extensions enable nextalk@gonewx.com

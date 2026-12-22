@@ -13,6 +13,7 @@
 | 2026-11-14 | 2.5 | Sync v0.4.0: four engines, DeepSeek sessions, unified Settings and version | Codex |
 | 2026-12-07 | 2.6 | Voice window is now a dot plus a card; document microphone timeouts and interruptions, failed commits, consecutive key presses, the startup log and window positions | Claude |
 | 2026-12-07 | 2.7 | Streaming Zipformer is the default engine; updated the model checksum table and documented when the punctuation model is downloaded | Claude |
+| 2026-12-21 | 2.8 | v0.9.0: extended Fcitx5 frames, no submission when the input position changes while recording; the GNOME extension checks the window itself; no fixed wait before submission with the X11 voice window | Claude |
 
 ## 1. Introduction
 
@@ -180,7 +181,7 @@ The plugin uses a single Unix Domain Socket for communication:
 
 | Socket Path | Direction | Purpose | Protocol |
 | :--- | :--- | :--- | :--- |
-| `$XDG_RUNTIME_DIR/nextalk-fcitx5.sock` | Flutter → Plugin | Text submission | Length-prefix + UTF-8 |
+| `$XDG_RUNTIME_DIR/nextalk-fcitx5.sock` | Flutter ↔ Plugin | Remember the input position, submit text | Length-prefix + UTF-8, or extended frame; one reply byte per request |
 
 * **Transport Layer**: Unix Domain Socket (Stream mode).
 * **Security**: The plugin enforces `chmod 0600` on the socket file after bind (owner read/write only).
@@ -191,12 +192,25 @@ The plugin uses a single Unix Domain Socket for communication:
 | 0 | `uint32` | 4 | **Length** (Little Endian). Byte length of following string. |
 | 4 | `bytes` | N | **Payload**. UTF-8 encoded text. |
 
-* **Actual Constraints (v0.2.8 implementation)**:
-    * Per-message limit `MAX_MESSAGE_SIZE = 1MB`; exceeding it disconnects the client.
+The table above is the plain frame: the text is committed if an input has focus. Replies are `3` for committed and `2` for no focus, not committed. Old plugins may also reply `1`, which only means queued.
+
+**Extended frame** (plugin 0.4.0, since v0.9.0): the highest bit of the length field is set and the low 31 bits hold the payload length. The first payload byte is the opcode, followed by its content.
+
+| Opcode | Content | Action | Reply |
+| :--- | :--- | :--- | :--- |
+| `0x01` | none | Remember the focused input context, replacing the previous record | `0x10` remembered, `0x11` nothing has focus |
+| `0x02` | UTF-8 text | Commit only if the input position has not changed | `3` committed, `2` no focus, `4` position changed, not committed |
+
+* The app sends `0x01` when recording starts, without waiting for the reply, and `0x02` when it submits. All decisions run on the Fcitx5 main thread. The rules are in [section 3 of the design (Chinese)](superpowers/specs/2026-12-21-v0.9-input-target-design.md).
+* The record is valid only within the current connection and is cleared on disconnect. Without a record the text is committed unchecked.
+* Old plugins treat an extended frame as an oversized message and disconnect without committing anything. The app then reconnects and uses plain frames for that connection. Old apps work with the new plugin as before.
+
+* **Actual Constraints**:
+    * Per-text limit `MAX_MESSAGE_SIZE = 1MB` (the opcode is not counted); an oversized message, invalid opcode or mismatched content disconnects the client.
     * `recv` timeout of 30 seconds, with a zero-byte liveness probe on timeout.
     * The listener loop handles clients sequentially (single-client model); no concurrent connections.
 * **Known Limitations (design debt)**:
-    * No protocol version/magic number — the client cannot detect the plugin version; protocol evolution requires separate compatibility design. The plugin sends a 1-byte ACK per message, but the client currently does not consume it, so there are no end-to-end acknowledgment semantics.
+    * No protocol version/magic number; the disconnect described above is the only way to recognize an old plugin without extended frames. A "committed" reply only means the plugin called `commitString()`, not that the target app inserted the text.
     * Falls back to `/tmp/nextalk-fcitx5.sock` when `XDG_RUNTIME_DIR` is unset (see §6 Security).
 
 #### 4.1.2 Hotkey Scheme
@@ -230,7 +244,11 @@ The plugin uses a single Unix Domain Socket for communication:
 
 The GNOME extension backend introduced in v0.2.14 was not previously recorded here. Since v0.3.3 (2026-11-01), the chain is **Fcitx5 plugin socket → GNOME Shell extension (IBus main Panel → Main.inputMethod) → clipboard**. `HotkeyController` selects the backend through `decideInjectBackend`; Fcitx5 connection failures also try GNOME before clipboard. Other Fcitx5 errors retain the existing error UI and preserved text.
 
-`GnomeInjectClient` calls extension `nextalk@gonewx.com` over the session bus: destination `org.gnome.Shell`, object `/com/gonewx/nextalk/Inject`, interface `com.gonewx.nextalk.Inject`, method `CommitText(s) → (s)` (`OK` / `ERR: ...`). It probes with a 500ms timeout, caches availability (negative results for 60 seconds), and invalidates the cache after a failed commit. Before GNOME submission, the voice window hides and waits 100ms for focus restoration; failure restores it for clipboard feedback.
+`GnomeInjectClient` calls extension `nextalk@gonewx.com` over the session bus: destination `org.gnome.Shell`, object `/com/gonewx/nextalk/Inject`, interface `com.gonewx.nextalk.Inject`, method `CommitText(s) → (s)` (`OK` / `ERR: ...`). It probes with a 500ms timeout, caches availability (negative results for 60 seconds), and invalidates the cache after a failed commit. The voice window hides before submission; failure restores it for clipboard feedback.
+
+The v0.9.0 extension adds two methods. `GetFocusToken() → (s)` returns an internal number for the current window, without its title or app name; it is empty when there is no window or the current window is Nextalk itself. `CommitTextIfFocused(ss) → (s)` commits only if the window still has that number, and returns `ERR: focus changed` for another window or `ERR: no focus` when no window is usable; an empty number skips the check. The app fetches the number when recording starts and lets the extension check it on submission, instead of using AT-SPI. Older extensions lack these methods, so `CommitText` is used and the window is not checked. In a Wayland session an updated extension is loaded only after logging in again.
+
+**Wait before submission**: when the voice window uses the X11 backend (default), the text goes to Fcitx5 or the new extension right after hiding, and is retried every 20ms for at most 100ms only on an explicit "no focus" reply. The Wayland backend of the voice window, older extensions and the paste channels still wait a fixed 100ms, because a Wayland voice window takes the focus.
 
 | Condition / priority | Action |
 | :--- | :--- |
@@ -266,7 +284,7 @@ To ensure terminals and similar apps correctly handle input, `commitText` simula
 2. **Commit Text**: Call `commitString()`
 3. **Clear Preedit**: Complete the input cycle
 
-Text is committed to Fcitx5's **most recent input context** (`mostRecentInputContext`) — i.e., whichever input field has focus at submission time; if none exists, all input contexts are traversed to find any focused one. There is no mechanism locking to the window focused when recording started.
+Text is committed to the input context that has focus at submission time. If several display servers have one, the Wayland group is preferred, otherwise the most recently focused one is used. The plugin remembered the input position when recording started (see §4.1.1); if it has definitely changed, nothing is committed and the app copies the text and says so. Text is never sent back to a window that has lost focus.
 
 ### 4.2 Audio and AI Pipeline
 
