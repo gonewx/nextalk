@@ -11,11 +11,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Nextalk** 是一款专为 Linux 设计的高性能离线语音输入应用，采用 Flutter 前端 + Fcitx5 C++ 插件的混合架构。
 
 核心特性:
-- 离线语音识别 (Sherpa-onnx 流式双语模型)
-- 真透明无边框胶囊悬浮窗 UI
+- 语音识别默认离线 (Sherpa-onnx 流式双语模型)，可选 DeepSeek 云端识别
+- 真透明无边框语音窗口：没有文字时是 3D 圆点，有文字时展开成卡片
 - 通过 Unix Domain Socket 与 Fcitx5 通信实现文本上屏
 - GNOME + ibus 桌面通过 GNOME Shell 扩展（IBus Panel）上屏，剪贴板作为最终回退
-- 端到端延迟 < 20ms
+- 文本上屏链路（socket 提交 → Fcitx5 commitString）延迟 < 20ms
 
 ## 架构
 
@@ -43,7 +43,7 @@ nextalk/
 - v0.9.0 起另有扩展帧（长度最高位为 1），用于记住和核对输入位置，详见 `docs/architecture_zh.md` §4.1.1
 
 **FFI 架构**: 零拷贝音频流水线
-- PortAudio 采集 -> Dart `Pointer<Float>` -> Sherpa 推理 (同一内存指针)
+- libpulse-simple 采集（不可用时回退 PortAudio）-> Dart `Pointer<Float>` -> Sherpa 流式推理 (同一内存指针)
 
 ## 技术栈
 
@@ -51,7 +51,7 @@ nextalk/
 | :--- | :--- |
 | 前端 UI | Flutter 3.x+ (Dart) |
 | ASR 引擎 | Sherpa-onnx (C-API via dart:ffi) |
-| 音频采集 | PortAudio v19 (C-API via dart:ffi) |
+| 音频采集 | libpulse-simple（主）/ PortAudio v19（回退），均经 dart:ffi |
 | 后端插件 | C++17 (Fcitx5 插件) |
 | 进程通信 | Unix Domain Socket |
 
@@ -84,14 +84,15 @@ cd addons/fcitx5 && mkdir -p build && cd build && cmake .. && make
 
 模型采用"首次运行下载"策略:
 - 存储路径: `~/.local/share/nextalk/models`
-- 模型: `sherpa-onnx-streaming-zipformer-bilingual-zh-en`
+- 默认模型: Zipformer (`sherpa-onnx-streaming-zipformer-bilingual-zh-en`)
+- 可选离线模型: SenseVoice、Qwen3-ASR 0.6B
 
 ## BMAD 工作流
 
-项目使用 BMAD Method 进行开发管理:
-- 当前状态: Solutioning 阶段 (Phase 2)
-- 下一步: 创建 Epics & Stories (`/bmad:bmm:workflows:create-epics-and-stories`)
-- 状态跟踪: `_bmad-output/bmm-workflow-status.yaml`
+项目初期使用 BMAD Method 管理，产品已进入发布和维护阶段（当前版本见 `version.yaml`）:
+- Epics: `_bmad-output/epics.md`，Story 状态: `_bmad-output/implementation-artifacts/sprint-status.yaml`
+- 较新的设计和实施计划: `docs/superpowers/specs/`、`docs/superpowers/plans/`
+- `_bmad-output/bmm-workflow-status.yaml` 停在 2025-12-21，不反映当前进度
 
 ## 禁止行为
 
@@ -108,7 +109,7 @@ cd addons/fcitx5 && mkdir -p build && cd build && cmake .. && make
 
 - 如果遇到网络问题，请尝试使用网络代理 http://127.0.0.1:2080 访问
 
-- 遇到反复无法修复的问题或有不熟悉的第三方库, 尝试使用 `mcp__deepwiki` 工具的`ask_question`方法，查阅最新的文档，以找到最正确的修复方法 。
+- 遇到反复无法修复的问题或有不熟悉的第三方库, 尝试使用 `mcp__deepwiki__ask_wiki_question` 工具，查阅最新的文档，以找到最正确的修复方法 。
 
-- 项目地址是: k2-fsa/sherpa-onnx
+- 本项目的 GitHub 仓库是 gonewx/nextalk；查 Sherpa-onnx 文档时用 k2-fsa/sherpa-onnx
 ---
