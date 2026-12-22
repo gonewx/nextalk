@@ -86,6 +86,7 @@ class _InputStatusRowState extends State<InputStatusRow> {
       Delivery.submitted => tr('已提交', 'Submitted'),
       Delivery.uncertain => tr('请核对是否送达', 'Check delivery'),
       Delivery.protectedClipboard => tr('已保护剪贴板', 'Clipboard preserved'),
+      Delivery.moved => tr('输入位置已改变，未发送', 'Focus moved, not sent'),
       Delivery.cancelled => tr('已取消', 'Cancelled'),
       Delivery.manual => switch (last.reason) {
           'focus.changed' => tr('窗口已切换，未发送', 'Focus changed'),

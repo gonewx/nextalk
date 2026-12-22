@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +17,12 @@ class _Desktop extends DesktopInput {
   @override
   String focusProblem = 'missing';
   @override
-  Future<String?> focus() async => active;
+  Future<String?> focus() async {
+    await focusGate?.future;
+    return active;
+  }
+
+  Completer<void>? focusGate;
   @override
   Future<Delivery> send(String target, String text, InjectionMode mode,
       bool Function() cancelled) async {
@@ -29,10 +35,12 @@ class _Extension implements GnomeInjectBackend {
   String reply =
       'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)';
   bool timeout = false;
+  int commits = 0;
   @override
   Future<bool> probe() async => true;
   @override
   Future<String> commitText(String text) async {
+    commits++;
     if (timeout) throw StateError('no reply');
     return reply;
   }
@@ -146,6 +154,7 @@ void main() {
     late MockFcitxServer server;
     late FcitxClient fcitx;
     late GnomeInjectClient gnome;
+    late _Extension extension;
     late _Desktop desktop;
     late TextInjectionService service;
     setUp(() async {
@@ -153,7 +162,7 @@ void main() {
       server = MockFcitxServer(path: '${dir.path}/fcitx.sock');
       await server.start();
       fcitx = FcitxClient(socketPath: server.socketPath);
-      gnome = GnomeInjectClient(backend: _Extension());
+      gnome = GnomeInjectClient(backend: extension = _Extension());
       desktop = _Desktop();
       service = TextInjectionService(desktop: desktop);
     });
@@ -189,6 +198,75 @@ void main() {
       expect(await run('11:Firefox'), Delivery.manual);
       expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
       expect(desktop.sends, 0);
+    });
+
+    test('插件报告输入位置已变：不上屏，也不走其他通道', () async {
+      server
+        ..extended = true
+        ..reply = 4;
+      desktop.portalReady = true;
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      final result = await service.inject(
+          text: '样本',
+          mode: InjectionMode.auto,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async {});
+      expect(result, Delivery.moved);
+      expect(server.opcodes, [0x01, 0x02]);
+      expect(desktop.sends, 0);
+      expect(extension.commits, 0);
+      expect(TextInjectionService.lastSubmission?.outcome, Delivery.moved);
+      expect(TextInjectionService.lastSubmission?.reason, 'focus.changed');
+    });
+
+    test('桌面探测超时但插件正常时照常上屏', () async {
+      server.extended = true;
+      desktop
+        ..active = null
+        ..focusProblem = 'timeout'
+        ..focusGate = Completer();
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      final result = service.inject(
+          text: '样本',
+          mode: InjectionMode.auto,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async {});
+      desktop.focusGate!.complete();
+      expect(await result, Delivery.submitted);
+      expect(server.opcodes, [0x01, 0x02]);
+      expect(server.decodedTexts, ['样本']);
+    });
+
+    test('前一段还没提交完就开始新录音：新的输入位置不影响前一段', () async {
+      server.extended = true;
+      final hiding = Completer<void>();
+      final reached = Completer<void>();
+      Future<Delivery> inject(String text, Future<void> Function() prepare) =>
+          service.inject(
+              text: text,
+              mode: InjectionMode.auto,
+              fcitx: fcitx,
+              gnome: gnome,
+              cancelled: () => false,
+              prepare: prepare);
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      final first = inject('第一段', () {
+        reached.complete();
+        return hiding.future;
+      });
+      await reached.future;
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(server.opcodes, [0x01], reason: '前一段还没核对，不能覆盖它的记录');
+      hiding.complete();
+      expect(await first, Delivery.submitted);
+      expect(await inject('第二段', () async {}), Delivery.submitted);
+      expect(server.opcodes, [0x01, 0x02, 0x01, 0x02]);
+      expect(server.decodedTexts, ['第一段', '第二段']);
     });
   });
 

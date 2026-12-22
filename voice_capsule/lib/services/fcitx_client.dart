@@ -17,6 +17,9 @@ enum FcitxConnectionState {
 
 enum FcitxError {
   noFocus,
+
+  /// 录音开始后输入位置变了，插件明确没有提交
+  targetChanged,
   socketNotFound,
   connectionFailed,
   connectionTimeout,
@@ -32,6 +35,8 @@ extension FcitxErrorExtension on FcitxError {
     switch (this) {
       case FcitxError.noFocus:
         return '没有输入焦点';
+      case FcitxError.targetChanged:
+        return '输入位置已改变';
       case FcitxError.socketNotFound:
         return '输入法插件未运行或未加载';
       case FcitxError.connectionFailed:
@@ -66,6 +71,9 @@ class FcitxClient {
   /// 正在写入的连接
   Socket? _writing;
   Completer<int>? _reply;
+
+  /// 当前连接的插件能否记住目标：true 已经记过，false 为旧插件，null 还不知道
+  bool? _extended;
   final _stateController = StreamController<FcitxConnectionState>.broadcast();
   FcitxConnectionState _state = FcitxConnectionState.disconnected;
   bool _inDegradedMode = false;
@@ -94,14 +102,21 @@ class FcitxClient {
   static const _connectTimeout = Duration(seconds: 5);
   final Duration _flushTimeout;
   static const _maxRetries = 3;
+  static const _extendedFrame = 0x80000000;
+  static const _opRemember = 0x01;
+  static const _opCommitIfUnchanged = 0x02;
   final Duration _retryDelay;
 
+  /// 等待插件确认“已记住目标”的时间
+  final Duration captureTimeout;
+
   /// 创建 FcitxClient 实例
-  /// [socketPath] 可选的自定义 socket 路径，用于测试；两个时长也只有测试会改
+  /// [socketPath] 可选的自定义 socket 路径，用于测试；三个时长也只有测试会改
   FcitxClient({
     String? socketPath,
     Duration flushTimeout = const Duration(seconds: 5),
     Duration retryDelay = const Duration(seconds: 1),
+    this.captureTimeout = const Duration(milliseconds: 500),
   })  : _customSocketPath = socketPath,
         _flushTimeout = flushTimeout,
         _retryDelay = retryDelay;
@@ -213,6 +228,7 @@ class FcitxClient {
         throw FcitxError.connectionFailed;
       }
       _socket = socket;
+      _extended = null;
 
       // 监听 socket 断开事件 (连接断开检测)
       _socketSubscription = socket.listen(
@@ -262,6 +278,7 @@ class FcitxClient {
     if (_isDisposed || !identical(_socket, socket)) return;
     _failPending(socket);
     _socket = null;
+    _extended = null;
     // 在回调上下文中不 await，但订阅会被后续 dispose 清理
     _socketSubscription?.cancel();
     _socketSubscription = null;
@@ -297,6 +314,62 @@ class FcitxClient {
     }
   }
 
+  /// 让插件记住当前的输入位置，下一次 [sendText] 只在它没变时提交
+  ///
+  /// 从不抛异常。记录失败时照常提交，只是不核对输入位置。已经连上时在返回之前
+  /// 就开始写入，调用方不必等待，可以接着显示窗口。
+  Future<void> captureTarget() async {
+    try {
+      await _exclusive(() async {
+        if (_socket == null && !await isAvailable()) return;
+        await connect();
+        final socket = _socket;
+        if (socket == null || _extended == false) return;
+        final probing = _extended == null;
+        var reply = 0;
+        try {
+          reply = await _request(
+              socket, _encodeMessage('', opcode: _opRemember), captureTimeout);
+        } catch (_) {
+          // 超时或写入失败，下面换掉连接。
+        }
+        if (!identical(_socket, socket)) {
+          socket.destroy();
+          // 旧插件把扩展帧当成超长消息，不提交任何内容就断开。
+          if (probing && reply == 0) {
+            await connect();
+            _extended = false;
+          }
+          return;
+        }
+        if (reply == 0x10 || reply == 0x11) {
+          _extended = true;
+          return;
+        }
+        // 迟到的回复不能算成下一次提交的，只能换掉连接。
+        socket.destroy();
+        _handleSocketClosed(socket);
+      });
+    } catch (_) {
+      // 连不上插件或已经释放，由提交时处理。
+    }
+  }
+
+  /// 写入一条请求，返回插件回复的一个字节；连接断开时返回 0
+  Future<int> _request(
+      Socket socket, Uint8List message, Duration timeout) async {
+    _writing = socket;
+    final reply = _reply = Completer<int>();
+    try {
+      socket.add(message);
+      await socket.flush().timeout(timeout);
+      return await reply.future.timeout(timeout);
+    } finally {
+      _writing = null;
+      _reply = null;
+    }
+  }
+
   /// 发送文本。连接可能要十几秒，[isCancelled] 在写入之前一刻再问一次，
   /// 已取消就不写，返回 false；开始写入之后不再询问
   Future<bool> sendText(String text, {bool Function()? isCancelled}) =>
@@ -315,43 +388,39 @@ class FcitxClient {
           throw FcitxError.sendFailed;
         }
 
-        final message = _encodeMessage(text);
-        _writing = socket;
-        final reply = _reply = Completer<int>();
+        final message = _encodeMessage(text,
+            opcode: _extended == true ? _opCommitIfUnchanged : null);
         try {
-          socket.add(message);
-          await socket.flush().timeout(_flushTimeout);
-          final ack = await reply.future.timeout(_flushTimeout);
+          final ack = await _request(socket, message, _flushTimeout);
           if (ack == 2) throw FcitxError.noFocus;
+          if (ack == 4) throw FcitxError.targetChanged;
           // 兼容旧插件的排队确认。未知回复、断线或超时都不能自动重发。
           if (ack != 1 && ack != 3) throw FcitxError.sendFailed;
           // 写的时候对方已经关闭，这个连接不会再用
           if (!identical(_socket, socket)) socket.destroy();
           return true;
         } catch (e) {
-          if (e == FcitxError.noFocus) rethrow;
+          if (e == FcitxError.noFocus || e == FcitxError.targetChanged) rethrow;
           // 丢掉还没写出去的部分，否则可能在用户重试之后又送达
           socket.destroy();
           _handleSocketClosed(socket);
           throw FcitxError.sendFailed;
-        } finally {
-          _writing = null;
-          _reply = null;
         }
       });
 
-  Uint8List _encodeMessage(String text) {
+  /// [opcode] 不为 null 时编码成扩展帧：长度最高位为 1，内容前加操作码
+  Uint8List _encodeMessage(String text, {int? opcode}) {
     final textBytes = utf8.encode(text);
     if (textBytes.length > maxMessageSize) {
       throw FcitxError.messageTooLarge;
     }
 
-    final buffer = ByteData(4 + textBytes.length);
-    buffer.setUint32(0, textBytes.length, Endian.little);
-
-    final result = Uint8List(4 + textBytes.length);
-    result.setRange(0, 4, buffer.buffer.asUint8List());
-    result.setRange(4, 4 + textBytes.length, textBytes);
+    final start = opcode == null ? 4 : 5;
+    final result = Uint8List(start + textBytes.length);
+    ByteData.sublistView(result).setUint32(0,
+        (result.length - 4) | (opcode == null ? 0 : _extendedFrame), Endian.little);
+    if (opcode != null) result[4] = opcode;
+    result.setRange(start, result.length, textBytes);
     return result;
   }
 

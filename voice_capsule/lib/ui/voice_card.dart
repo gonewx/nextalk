@@ -503,7 +503,9 @@ class _VoiceCardState extends State<_VoiceCard> {
     final lang = LanguageService.instance;
     if (widget.data.state == CapsuleState.copiedToClipboard) {
       return Text(
-        lang.tr('clipboard_paste_hint'),
+        lang.tr(widget.data.targetChanged
+            ? 'clipboard_moved_hint'
+            : 'clipboard_paste_hint'),
         style: const TextStyle(
             color: CapsuleColors.success, fontSize: 13, height: 1.5, letterSpacing: 0),
       );

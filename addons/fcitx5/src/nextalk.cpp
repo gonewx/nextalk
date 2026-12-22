@@ -29,6 +29,18 @@
 // Maximum message size (1MB)
 constexpr size_t MAX_MESSAGE_SIZE = 1024 * 1024;
 
+// 长度最高位为 1 表示扩展帧，载荷首字节为操作码。旧插件会把它当成超长消息断开连接。
+constexpr uint32_t EXTENDED_FRAME = 0x80000000;
+constexpr uint8_t OP_REMEMBER = 0x01;
+constexpr uint8_t OP_COMMIT_IF_UNCHANGED = 0x02;
+
+// 每条请求固定回复一个字节。旧版的 1 仅表示排队，不再使用。
+constexpr uint8_t REPLY_NO_FOCUS = 2;
+constexpr uint8_t REPLY_COMMITTED = 3;
+constexpr uint8_t REPLY_TARGET_CHANGED = 4;
+constexpr uint8_t REPLY_REMEMBERED = 0x10;
+constexpr uint8_t REPLY_NOTHING_TO_REMEMBER = 0x11;
+
 namespace fcitx {
 
 FCITX_DEFINE_LOG_CATEGORY(nextalk_log, "nextalk");
@@ -188,7 +200,7 @@ void NextalkAddon::handleClient(int clientFd) {
         NEXTALK_WARN() << "Failed to set socket timeout: " << strerror(errno);
     }
 
-    // 协议：4字节长度（小端）+ UTF-8文本
+    // 协议：4字节长度（小端）+ UTF-8文本，或扩展帧：长度最高位为 1 + 操作码 + 内容
     while (running_) {
         // 读取长度 (with EINTR retry and timeout handling)
         uint32_t len = 0;
@@ -217,8 +229,11 @@ void NextalkAddon::handleClient(int clientFd) {
             break;
         }
 
-        // 限制最大长度
-        if (n != sizeof(len) || !len || len > MAX_MESSAGE_SIZE) {
+        const bool extended = n == sizeof(len) && (len & EXTENDED_FRAME);
+        if (extended) len &= ~EXTENDED_FRAME;
+
+        // 限制最大长度，操作码不计入文本
+        if (n != sizeof(len) || !len || len > MAX_MESSAGE_SIZE + (extended ? 1 : 0)) {
             NEXTALK_WARN() << "Message too large: " << len;
             break;
         }
@@ -234,7 +249,14 @@ void NextalkAddon::handleClient(int clientFd) {
             break;
         }
 
-        std::string text(buffer.data(), len);
+        const uint8_t opcode = extended ? static_cast<uint8_t>(buffer[0]) : 0;
+        std::string text(buffer.data() + (extended ? 1 : 0), len - (extended ? 1 : 0));
+        // 记录请求不带内容，提交请求必须有文本
+        if (extended && !(opcode == OP_REMEMBER && text.empty()) &&
+            !(opcode == OP_COMMIT_IF_UNCHANGED && !text.empty())) {
+            NEXTALK_WARN() << "Invalid extended request";
+            break;
+        }
         NEXTALK_DEBUG() << "Received input request";
 
         // 主线程回复时监听线程可能已经关闭并复用了 clientFd。
@@ -245,12 +267,17 @@ void NextalkAddon::handleClient(int clientFd) {
             close(*p);
             delete p;
         });
-        dispatcher_.schedule([this, text, reply]() {
-            // 旧版 1 仅表示排队。2 明确未提交，3 已调用 commitString。
-            const uint8_t ack = commitText(text) ? 3 : 2;
+        dispatcher_.schedule([this, opcode, text, reply]() {
+            const uint8_t ack =
+                opcode == OP_REMEMBER
+                    ? (rememberTarget() ? REPLY_REMEMBERED : REPLY_NOTHING_TO_REMEMBER)
+                    : commitText(text, opcode == OP_COMMIT_IF_UNCHANGED);
             send(*reply, &ack, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
         });
     }
+
+    // 记录只在本连接内有效。经同一队列清除，保证排在本连接的请求之后、下一个连接之前
+    dispatcher_.schedule([this]() { clearTarget(); });
 }
 
 static std::string runtimePath(const char *name) {
@@ -352,11 +379,36 @@ InputContext *NextalkAddon::focusedContext() const {
     return wayland ? wayland : instance_->mostRecentInputContext();
 }
 
-bool NextalkAddon::commitText(const std::string &text) {
+void NextalkAddon::clearTarget() {
+    hasTarget_ = false;
+    target_.unwatch();
+    targetProgram_.clear();
+}
+
+bool NextalkAddon::rememberTarget() {
+    clearTarget();
+    auto *ic = focusedContext();
+    if (!ic || !ic->hasFocus()) return false;
+    hasTarget_ = true;
+    target_ = ic->watch();
+    targetProgram_ = ic->program();
+    return true;
+}
+
+uint8_t NextalkAddon::commitText(const std::string &text, bool checkTarget) {
     auto *ic = focusedContext();
     if (text.empty() || !ic || !ic->hasFocus()) {
         NEXTALK_WARN() << "No focused input context";
-        return false;
+        return REPLY_NO_FOCUS;
+    }
+
+    // 原上下文已被应用销毁时 (如网页刷新后重建输入框)，同一程序仍算没变
+    if (checkTarget && hasTarget_) {
+        auto *target = target_.get();
+        if (target ? target != ic : targetProgram_ != ic->program()) {
+            NEXTALK_WARN() << "Input target changed, text not committed";
+            return REPLY_TARGET_CHANGED;
+        }
     }
 
     // 模拟完整 IME 周期
@@ -368,7 +420,7 @@ bool NextalkAddon::commitText(const std::string &text) {
     if (!ic->hasFocus()) {
         ic->inputPanel().setClientPreedit(Text(""));
         ic->updatePreedit();
-        return false;
+        return REPLY_NO_FOCUS;
     }
     // Step 2: 提交文本
     ic->commitString(text);
@@ -378,7 +430,7 @@ bool NextalkAddon::commitText(const std::string &text) {
     ic->inputPanel().setClientPreedit(Text(""));
     ic->updatePreedit();
     NEXTALK_DEBUG() << "Cleared preedit";
-    return true;
+    return REPLY_COMMITTED;
 }
 
 } // namespace fcitx

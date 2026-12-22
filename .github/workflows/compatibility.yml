@@ -58,24 +58,31 @@ jobs:
       - name: 安装脚本与旧插件退出回归
         if: matrix.suite == 'desktop'
         run: bash scripts/test/test-restart-fcitx5.sh
+      - name: 插件核对录音开始时的输入位置
+        if: matrix.suite == 'desktop'
+        run: python3 tests/compatibility/target_protocol.py build/compat/addon
       - name: 旧版 DEB 插件带连接升级
         if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
         run: |
-          for version in 0.7.2 0.8.0; do
+          for version in 0.7.2 0.8.0 0.8.3; do
             file="nextalk_${version}-1_amd64.deb"
             curl -fsSL --retry 3 --max-time 90 "https://github.com/gonewx/nextalk/releases/download/v$version/$file" -o "$file"
           done
           sha256sum --check <<'HASH'
           4776daca7ad623dc40d31f22962b401a98fc55753cca6847c5ce7e077e2fbe77  nextalk_0.7.2-1_amd64.deb
           bc0f62583a9281cbd6dfcb76c91af1c05722a021a18293e28ed0d3e8cab806cb  nextalk_0.8.0-1_amd64.deb
+          a3d406bd802bc155766f7f76d968bdf259c9ac54c592f6bf3407c14407715f17  nextalk_0.8.3-1_amd64.deb
           HASH
-          python3 tests/compatibility/upgrade.py nextalk_0.7.2-1_amd64.deb nextalk_0.8.0-1_amd64.deb
+          python3 tests/compatibility/upgrade.py nextalk_0.7.2-1_amd64.deb nextalk_0.8.0-1_amd64.deb nextalk_0.8.3-1_amd64.deb
       - name: 扩展桌面和应用矩阵
         if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
         run: |
           sudo apt-get install -y --no-install-recommends gnome-terminal gnome-shell \
             sway wtype wl-clipboard xwayland kwin-wayland breeze-cursor-theme adwaita-icon-theme at-spi2-core gir1.2-atspi-2.0
           python3 tests/compatibility/run.py --repeat 100
+      - name: 多个显示服务同时有焦点
+        if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        run: python3 tests/compatibility/focus_target.py build/compat/addon
       - name: 仅保存汇总报告
         if: always() && matrix.suite == 'desktop'
         uses: actions/upload-artifact@v4

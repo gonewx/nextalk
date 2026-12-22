@@ -428,7 +428,7 @@ class HotkeyController {
 
     _abandonCopy();
     final submission = ++_submissionId;
-    _injection.captureTarget();
+    _injection.captureTarget(fcitx: _fcitxClient, gnome: _gnomeClient);
     _committing = submission;
     _state = HotkeyState.submitting;
     _submitCancelled = false;
@@ -651,7 +651,7 @@ class HotkeyController {
       return;
     }
     final session = ++_submissionId;
-    _injection.captureTarget();
+    _injection.captureTarget(fcitx: _fcitxClient, gnome: _gnomeClient);
     _heldToTalk = heldToTalk;
     _textIncomplete = false;
     _cloudLimitTimer?.cancel();
@@ -950,8 +950,9 @@ class HotkeyController {
     if (await _finishIfCancelled() || submission != _submissionId) return;
     if (hidden) await _showWindow();
     if (submission != _submissionId || await _finishIfCancelled()) return;
-    if (result == Delivery.manual) {
-      await _copyToClipboardWithPrompt(text, session: submission);
+    if (result == Delivery.manual || result == Delivery.moved) {
+      await _copyToClipboardWithPrompt(text,
+          session: submission, targetChanged: result == Delivery.moved);
       return;
     }
     _lastRecognizedText = text;
@@ -1156,7 +1157,8 @@ class HotkeyController {
 
   /// SCP-002: 剪贴板模式 - 保持窗口显示，复制文本并显示提示
   /// 此方法在窗口**保持显示**的状态下调用，不需要重新显示窗口
-  Future<void> _copyToClipboardWithPrompt(String text, {int? session}) async {
+  Future<void> _copyToClipboardWithPrompt(String text,
+      {int? session, bool targetChanged = false}) async {
     final submission = session ?? _submissionId;
     if (submission != _submissionId) return;
     if (text.isEmpty) {
@@ -1177,7 +1179,8 @@ class HotkeyController {
 
       // 窗口保持显示，更新状态显示提示，到时自动隐藏 (见 _noticeDuration)
       _state = HotkeyState.idle;
-      _updateState(CapsuleStateData.copiedToClipboard(text: text));
+      _updateState(CapsuleStateData.copiedToClipboard(
+          text: text, targetChanged: targetChanged));
     } catch (e) {
       if (submission != _submissionId) return;
       // 剪贴板也失败，保存文本显示错误

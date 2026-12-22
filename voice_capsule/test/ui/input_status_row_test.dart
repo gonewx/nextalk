@@ -56,6 +56,28 @@ void main() {
     }
   });
 
+  testWidgets('输入位置已改变时说明没有发送，中英文都有', (tester) async {
+    addTearDown(() => TextInjectionService.lastSubmission = null);
+    TextInjectionService.lastSubmission =
+        (backend: 'fcitx5', outcome: Delivery.moved, reason: 'focus.changed');
+    for (final (isZh, text) in [
+      (true, 'Fcitx5 · 输入位置已改变，未发送'),
+      (false, 'Fcitx5 · Focus moved, not sent'),
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: InputStatusRow(
+        key: ValueKey(isZh),
+        isZh: isZh,
+        mode: InjectionMode.auto,
+        authorized: false,
+        probe: () async => {'fcitxStatus': 'listening'},
+      ))));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(text), findsOneWidget);
+    }
+  });
+
   testWidgets('只在可以恢复且插件缺失时显示启动按钮', (tester) async {
     for (final (status, recoverable, shown) in [
       ('missing', true, true),

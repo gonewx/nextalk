@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,6 +10,17 @@ class MockFcitxServer {
   final String socketPath;
   Socket? _lastClient;
   int? reply = 3;
+
+  /// 新插件支持扩展帧；旧插件把它当成超长消息，直接断开连接
+  bool extended = false;
+
+  /// 对“记住目标”的回复，null 表示不回复
+  int? captureReply = 0x10;
+  Duration? captureDelay;
+
+  /// 收到的扩展帧的操作码，包括旧插件拒绝的
+  final List<int> opcodes = [];
+  int connections = 0;
 
   // [FIX-M3] TCP 分包缓冲区
   final List<int> _buffer = [];
@@ -29,11 +41,14 @@ class MockFcitxServer {
 
     _server!.listen((client) {
       _lastClient = client;
+      connections++;
+      _buffer.clear(); // 上一个连接没有处理完的数据作废
+      client.done.ignore();
       client.listen((data) {
         // [FIX-M3] 添加到缓冲区并尝试解析完整消息
         _buffer.addAll(data);
         _processBuffer(client);
-      });
+      }, onError: (_) {});
     });
   }
 
@@ -43,7 +58,9 @@ class MockFcitxServer {
       // 读取消息长度
       final byteData =
           ByteData.sublistView(Uint8List.fromList(_buffer.sublist(0, 4)));
-      final length = byteData.getUint32(0, Endian.little);
+      final header = byteData.getUint32(0, Endian.little);
+      final isExtended = header & 0x80000000 != 0;
+      final length = header & 0x7fffffff;
 
       // 检查是否有完整消息
       if (_buffer.length < 4 + length) {
@@ -52,12 +69,31 @@ class MockFcitxServer {
 
       // 提取完整消息
       final messageBytes = Uint8List.fromList(_buffer.sublist(0, 4 + length));
+      if (isExtended) {
+        opcodes.add(messageBytes[4]);
+        if (!extended) {
+          _buffer.clear();
+          client.destroy();
+          return;
+        }
+        if (messageBytes[4] == 0x01) {
+          final reply = captureReply;
+          final delay = captureDelay;
+          if (reply != null && delay == null) client.add([reply]);
+          // 迟到时客户端可能已经断开
+          if (reply != null && delay != null) {
+            Timer(delay, () => client.add([reply]));
+          }
+          _buffer.removeRange(0, 4 + length);
+          continue;
+        }
+      }
       receivedMessages.add(messageBytes);
       if (reply != null) client.add([reply!]);
 
       // 解码文本
       try {
-        final text = utf8.decode(_buffer.sublist(4, 4 + length));
+        final text = utf8.decode(_buffer.sublist(isExtended ? 5 : 4, 4 + length));
         decodedTexts.add(text);
       } catch (e) {
         // UTF-8 解码失败，跳过
@@ -84,6 +120,9 @@ class MockFcitxServer {
     final declaredLength = byteData.getUint32(0, Endian.little);
     return data.length == 4 + declaredLength;
   }
+
+  /// 自行决定何时回复 ([reply] 为 null 时使用)
+  void send(int byte) => _lastClient?.add([byte]);
 
   /// 模拟服务端关闭连接
   Future<void> disconnectClient() async {

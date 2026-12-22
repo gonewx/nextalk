@@ -199,6 +199,7 @@ class LanguageService {
       'notify_copied': '已复制到剪贴板',
       'notify_link_copied': '链接已复制到剪贴板',
       'clipboard_paste_hint': '已复制到剪贴板，请粘贴',
+      'clipboard_moved_hint': '输入位置已改变，已复制，请粘贴',
 
       // 通用
       'esc_cancel_hint': 'Esc 取消',
@@ -294,6 +295,7 @@ class LanguageService {
       'notify_copied': 'Copied to Clipboard',
       'notify_link_copied': 'Link Copied to Clipboard',
       'clipboard_paste_hint': 'Copied to clipboard, please paste',
+      'clipboard_moved_hint': 'Input focus moved. Copied, please paste.',
 
       // 通用
       'esc_cancel_hint': 'Esc to cancel',

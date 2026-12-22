@@ -36,7 +36,7 @@ Future<void> main() async {
     try {
       final req = jsonDecode(line) as Map<String, dynamic>;
       if (req['op'] == 'capture') {
-        service.captureTarget();
+        service.captureTarget(fcitx: fcitx, gnome: gnome);
         // 与焦点切换测试同步，不能在快照完成前通知控制端。
         await service.targetCaptured;
         reply({'captured': true});
@@ -52,7 +52,9 @@ Future<void> main() async {
       }
       final mode = InjectionMode.values.byName(req['mode']);
       trace = InputTrace(steps: []);
-      if (req['captured'] != true) service.captureTarget();
+      if (req['captured'] != true) {
+        service.captureTarget(fcitx: fcitx, gnome: gnome);
+      }
       final watch = Stopwatch()..start();
       final result = await service.inject(
           trace: trace,

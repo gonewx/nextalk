@@ -191,8 +191,19 @@ class _Fcitx extends FcitxClient {
   final armedWhenSent = <bool>[];
   late bool Function() isMapped;
 
+  /// 每次记录输入位置时是否已经请求显示窗口
+  final shownWhenCaptured = <bool>[];
+  Completer<void>? captureGate;
+
   @override
   Future<bool> isAvailable() async => available;
+
+  /// 绝不能用真实的实现：它会连接用户正在运行的插件
+  @override
+  Future<void> captureTarget() async {
+    shownWhenCaptured.add(WindowService.instance.showRequested);
+    await captureGate?.future;
+  }
 
   @override
   Future<bool> sendText(String text, {bool Function()? isCancelled}) async {
@@ -442,6 +453,7 @@ void main() {
       pipeline.stopGate,
       fcitx.gate,
       fcitx.connectGate,
+      fcitx.captureGate,
       gnome.gate,
       gnome.probeGate,
       clipboardGate
@@ -792,6 +804,55 @@ void main() {
         expectHidden();
       });
     }
+
+    sessionTest('输入位置变了：不上屏，复制并说明原因，2 秒后消失', (tester) async {
+      await speak(tester);
+      fcitx.connectError = FcitxError.targetChanged;
+      await press(tester);
+      await run(tester, 200);
+      expectCard(find.text('输入位置已改变，已复制，请粘贴'));
+      expectCard(find.text(original));
+      expect(clipboard, [original]);
+      expect(fcitx.sent, isEmpty);
+      expect(gnome.sent, isEmpty);
+      await run(tester, 1500);
+      expectCard(find.text('输入位置已改变，已复制，请粘贴'));
+      await run(tester, 500);
+      expectHidden();
+
+      // 下一次没有变化时照常上屏，不残留提示。
+      fcitx.connectError = null;
+      await speak(tester);
+      await press(tester);
+      await run(tester, 100);
+      expect(fcitx.sent, [original]);
+      expect(clipboard, [original]);
+      expectHidden();
+    });
+
+    sessionTest('每次录音和重试都记录输入位置，录音时在请求显示窗口之前', (tester) async {
+      await failCommit(tester);
+      expect(fcitx.shownWhenCaptured, [false]);
+      fcitx.error = null;
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 300);
+      expect(fcitx.shownWhenCaptured, hasLength(2));
+      expect(fcitx.sent, [original, original]);
+      await speak(tester);
+      expect(fcitx.shownWhenCaptured, [false, true, false]);
+    });
+
+    sessionTest('记录输入位置一直没有结果：录音照常开始', (tester) async {
+      fcitx.captureGate = Completer();
+      await speak(tester);
+      expect(pipeline.starts, 1);
+      await press(tester);
+      expect(fcitx.sent, isEmpty, reason: '还不知道结果，等它返回');
+      fcitx.captureGate!.complete();
+      await run(tester, 200);
+      expect(fcitx.sent, [original]);
+      expectHidden();
+    });
 
     sessionTest('重试又失败：提示再次出现', (tester) async {
       await failCommit(tester);

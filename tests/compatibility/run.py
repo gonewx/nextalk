@@ -12,6 +12,8 @@ import secrets
 import select
 import shutil
 import signal
+import socket
+import struct
 import subprocess as sp
 import sys
 import threading
@@ -654,7 +656,14 @@ class Session:
     def fcitx5(self):
         def test():
             with self.input_method():
-                self.inject(TEXT, "native", "manual")
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(4)
+                    client.connect("nextalk-fcitx5.sock")
+                    client.sendall(struct.pack("<I", 1) + b"x")
+                    queued = client.recv(1) == b"\x01"
+                # v0.7.2 的插件只确认已排队，没有焦点时也不报告，只核对能否上屏。
+                if not queued:
+                    self.inject(TEXT, "native", "manual")
                 self.roundtrip("gtk3", self.args.text or TEXT, "native")
 
         self.case("commit", test)

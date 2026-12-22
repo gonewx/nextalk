@@ -33,12 +33,12 @@ for old in 0.7.2 0.8.0; do
 done
 ```
 
-CI 在扩展矩阵中另跑轻量测试，下载并校验两个历史 DEB，解包旧插件，在私有 Xvfb 和 D-Bus 中执行实际的退出等待及监听检查，模拟用户切换，并用半个消息头验证新插件不会卡在读取。此步骤不运行 dpkg 安装脚本。可用以下命令本地复现。
+CI 在扩展矩阵中另跑轻量测试，下载并校验三个历史 DEB，解包旧插件，在私有 Xvfb 和 D-Bus 中执行实际的退出等待及监听检查，模拟用户切换，并用半个消息头验证新插件不会卡在读取。此步骤不运行 dpkg 安装脚本。可用以下命令本地复现。
 
 ```bash
 make compatibility-build
 bash scripts/test/test-restart-fcitx5.sh
-python3 tests/compatibility/upgrade.py dist/nextalk_{0.7.2,0.8.0}-1_amd64.deb
+python3 tests/compatibility/upgrade.py dist/nextalk_{0.7.2,0.8.0,0.8.3}-1_amd64.deb
 ```
 
 ## 验证多个显示服务同时有焦点
@@ -49,6 +49,25 @@ python3 tests/compatibility/upgrade.py dist/nextalk_{0.7.2,0.8.0}-1_amd64.deb
 make compatibility-build
 python3 tests/compatibility/focus_target.py build/compat/addon
 ```
+
+## 验证录音途中切换输入位置
+
+录音开始时，应用让 Fcitx5 插件记住当前的输入上下文。提交时如果确认已经换成别的输入位置，插件不提交，应用改为复制并提示。以下测试在私有 Xvfb 和总线中运行真实 Fcitx5 和 GTK 3 窗口，逐项核对插件的回复和实际收到文字的窗口，包括切换窗口和输入框、重建输入框、程序退出、断线和格式错误的请求。不需要 GNOME，需要 `bwrap`、`Xvfb`、`xdotool`、`x11-utils`、`fcitx5-frontend-gtk3` 和 Python GTK 3 绑定。
+
+```bash
+make compatibility-build
+python3 tests/compatibility/target_protocol.py build/compat/addon
+```
+
+要检查新版应用能否配合旧插件上屏，从历史 DEB 解出 `libnextalk.so` 和 `nextalk.conf`，放进同一个目录再运行：
+
+```bash
+python3 tests/compatibility/run.py --suite fcitx5 --strict --addon <目录>
+```
+
+v0.8.5 及更早的插件不支持记住输入位置，会照常上屏，不核对。v0.7.2 的插件不报告有没有焦点，测试跳过这一步，只核对文字。
+
+GNOME 上使用 text-input 的 Wayland 原生窗口共用一个输入上下文，插件分不清在它们之间的切换，仍会上屏到新窗口。
 
 ## 在安装了 Nextalk 的电脑上自检
 
@@ -193,7 +212,7 @@ PYTHON
 
 ### 持续集成
 
-CI 只上传 JSON 和 Markdown 报告，不上传本地日志或截图。PR 和主分支运行 Flutter 测试以及严格 X11、Fcitx5 回归，周一、手动触发和 v 标签额外运行扩展矩阵。标签测试与发布工作流独立。
+CI 只上传 JSON 和 Markdown 报告，不上传本地日志或截图。PR 和主分支运行 Flutter 测试、严格 X11 和 Fcitx5 回归，以及输入位置核对，周一、手动触发和 v 标签额外运行扩展矩阵、旧插件升级和多显示服务焦点测试。标签测试与发布工作流独立。
 
 ## 在其他发行版复测
 

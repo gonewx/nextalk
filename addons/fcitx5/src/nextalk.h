@@ -6,6 +6,7 @@
  *
  * 功能：
  * - 监听 Unix Socket，接收语音识别结果，提交到当前焦点应用
+ * - 记住录音开始时的输入位置，提交时已经改变则不提交
  * - 录音期间捕获 Esc，通知 Nextalk 取消本次语音输入
  *
  * SCP-002 极简架构：
@@ -24,11 +25,14 @@
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/handlertable.h>
 #include <fcitx/event.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx-utils/trackableobject.h>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <atomic>
+#include <cstdint>
 #include <sys/types.h>
 
 namespace fcitx {
@@ -38,12 +42,17 @@ public:
     NextalkAddon(Instance *instance);
     ~NextalkAddon() override;
 
-    // 提交文本到当前焦点的输入上下文
-    bool commitText(const std::string &text);
+    // 记住当前有焦点的输入上下文，覆盖上一次记录。没有焦点时清除记录并返回 false
+    bool rememberTarget();
+
+    // 提交文本到当前焦点的输入上下文，返回给应用的回复：3 已提交，2 没有焦点，
+    // 4 目标已变 (仅在 checkTarget 为 true 时)
+    uint8_t commitText(const std::string &text, bool checkTarget);
 
 private:
     // 用户正在使用的输入上下文，可能为空或没有焦点
     InputContext *focusedContext() const;
+    void clearTarget();
 
     // ===== Socket 服务器 (接收识别文本) =====
     void startSocketListener();
@@ -61,6 +70,12 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> keyEventWatcher_;
     // 已吞掉 Esc 按下，需同时吞掉对应的释放事件，避免应用收到孤立的 KeyRelease
     bool swallowEscRelease_{false};
+
+    // 录音开始时的目标，只在主线程访问，随连接断开清除
+    TrackableObjectReference<InputContext> target_;
+    // 上下文被应用销毁后，用程序名判断是不是同一个程序
+    std::string targetProgram_;
+    bool hasTarget_{false};
 
     Instance *instance_;
     EventDispatcher dispatcher_;

@@ -46,6 +46,9 @@ class DelayedFcitx extends FcitxClient {
   }
 
   @override
+  Future<void> captureTarget() async {}
+
+  @override
   Future<bool> sendText(String text, {bool Function()? isCancelled}) async {
     if (isCancelled?.call() ?? false) return false;
     sent.add(text);

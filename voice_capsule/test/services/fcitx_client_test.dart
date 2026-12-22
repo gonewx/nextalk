@@ -561,6 +561,160 @@ void main() {
       });
     });
 
+    group('记住录音开始时的目标', () {
+      late Directory dir;
+      late MockFcitxServer plugin;
+      late FcitxClient sender;
+      setUp(() async {
+        dir = await Directory.systemTemp.createTemp('fcitx-target-');
+        plugin = MockFcitxServer(path: '${dir.path}/s')..extended = true;
+        await plugin.start();
+        sender = FcitxClient(
+            socketPath: plugin.socketPath,
+            captureTimeout: const Duration(milliseconds: 100),
+            retryDelay: const Duration(milliseconds: 10));
+      });
+      tearDown(() async {
+        await sender.dispose();
+        await plugin.stop();
+        await dir.delete(recursive: true);
+      });
+      Future<void> until(bool Function() done) async {
+        while (!done()) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      }
+
+      for (final reply in [0x10, 0x11]) {
+        test('新插件回复 $reply：提交时要求核对目标，文字送达一次', () async {
+          plugin.captureReply = reply;
+          await sender.captureTarget();
+          expect(await sender.sendText('甲'), isTrue);
+          expect(plugin.opcodes, [0x01, 0x02]);
+          expect(plugin.decodedTexts, ['甲']);
+          expect(plugin.connections, 1);
+        });
+      }
+
+      test('目标已变：明确未提交，连接保留，不重发', () async {
+        await sender.captureTarget();
+        plugin.reply = 4;
+        await expectLater(
+            sender.sendText('甲'), throwsA(FcitxError.targetChanged));
+        expect(plugin.decodedTexts, ['甲']);
+        expect(sender.state, FcitxConnectionState.connected);
+        plugin.reply = 3;
+        await sender.captureTarget();
+        expect(await sender.sendText('乙'), isTrue);
+        expect(plugin.decodedTexts, ['甲', '乙']);
+        expect(plugin.connections, 1);
+      });
+
+      test('旧插件断开后自动重连，改用旧格式，本次连接不再探测', () async {
+        plugin.extended = false;
+        await sender.captureTarget();
+        expect(sender.state, FcitxConnectionState.connected);
+        expect(await sender.sendText('甲'), isTrue);
+        await sender.captureTarget();
+        expect(await sender.sendText('乙'), isTrue);
+        expect(plugin.opcodes, [0x01]);
+        expect(plugin.decodedTexts, ['甲', '乙']);
+        expect(plugin.connections, 2);
+      });
+
+      test('记录的回复超时：换掉连接，迟到的回复不算成下一次提交的', () async {
+        plugin.captureDelay = const Duration(milliseconds: 150);
+        await sender.captureTarget();
+        plugin.reply = null;
+        final sending =
+            expectLater(sender.sendText('甲'), throwsA(FcitxError.noFocus));
+        await until(() => plugin.decodedTexts.isNotEmpty);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        plugin.send(2);
+        await sending;
+        plugin.reply = 3;
+        expect(await sender.sendText('乙'), isTrue);
+        expect(plugin.opcodes, [0x01], reason: '新连接上没有记录');
+        expect(plugin.decodedTexts, ['甲', '乙']);
+        expect(plugin.connections, 2);
+      });
+
+      test('回复不明时换掉连接，文字照常送达', () async {
+        plugin.captureReply = 99;
+        await sender.captureTarget();
+        expect(await sender.sendText('甲'), isTrue);
+        expect(plugin.opcodes, [0x01]);
+        expect(plugin.decodedTexts, ['甲']);
+        expect(plugin.connections, 2);
+      });
+
+      test('没有插件：很快返回，不进入降级模式', () async {
+        await plugin.stop();
+        await sender.captureTarget().timeout(const Duration(seconds: 1));
+        expect(sender.isInDegradedMode, isFalse);
+        await File(plugin.socketPath).writeAsString('stale');
+        await sender.captureTarget().timeout(const Duration(seconds: 1));
+        expect(sender.isInDegradedMode, isFalse);
+      });
+
+      test('插件重启并升级后重新探测', () async {
+        plugin.extended = false;
+        await sender.captureTarget();
+        await plugin.stop();
+        await until(() => sender.state == FcitxConnectionState.disconnected);
+        plugin.extended = true;
+        await plugin.start();
+        await sender.captureTarget();
+        expect(await sender.sendText('甲'), isTrue);
+        expect(plugin.opcodes, [0x01, 0x01, 0x02]);
+        expect(plugin.decodedTexts, ['甲']);
+      });
+
+      test('新插件重启后还没有记录：用旧格式提交', () async {
+        await sender.captureTarget();
+        await plugin.stop();
+        await until(() => sender.state == FcitxConnectionState.disconnected);
+        await plugin.start();
+        expect(await sender.sendText('甲'), isTrue);
+        expect(plugin.opcodes, [0x01]);
+        expect(plugin.decodedTexts, ['甲']);
+      });
+
+      test('发送还没有结果时，等它得到回复再记录', () async {
+        await sender.captureTarget();
+        plugin.reply = null;
+        final sending = sender.sendText('甲');
+        final capturing = sender.captureTarget();
+        await until(() => plugin.decodedTexts.isNotEmpty);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(plugin.opcodes, [0x01, 0x02]);
+        plugin.send(3);
+        expect(await sending, isTrue);
+        await capturing;
+        expect(plugin.opcodes, [0x01, 0x02, 0x01]);
+      });
+
+      test('从未记录：用旧格式', () async {
+        expect(await sender.sendText('甲'), isTrue);
+        expect(plugin.opcodes, isEmpty);
+        expect(plugin.decodedTexts, ['甲']);
+      });
+
+      test('文本上限不含操作码', () async {
+        await sender.captureTarget();
+        await expectLater(sender.sendText('a' * (maxMessageSize + 1)),
+            throwsA(FcitxError.messageTooLarge));
+        expect(await sender.sendText('a' * maxMessageSize), isTrue);
+        expect(plugin.opcodes, [0x01, 0x02]);
+        expect(plugin.decodedTexts.single.length, maxMessageSize);
+      });
+
+      test('已经释放时不抛异常', () async {
+        await sender.dispose();
+        await sender.captureTarget();
+      });
+    });
+
     group('并发安全', () {
       test('并发 sendText 调用应该正确序列化', () async {
         // Arrange

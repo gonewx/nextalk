@@ -111,6 +111,7 @@ class CapsuleStateData {
     this.polishStage,
     this.toggleCommits = false,
     this.escReturned = false,
+    this.targetChanged = false,
   });
 
   final CapsuleState state;
@@ -140,6 +141,9 @@ class CapsuleStateData {
   /// 正在上屏，Esc 已经还给用户的应用：卡片不再提示按它
   final bool escReturned;
 
+  /// 已复制：因为录音开始后输入位置变了，没有自动上屏
+  final bool targetChanged;
+
   /// 错误卡片上是否有操作按钮
   /// Story 3-7 AC10: 有按钮的错误等用户处理，没有按钮的到时自动消失
   bool get hasErrorActions =>
@@ -164,6 +168,8 @@ class CapsuleStateData {
     if (errorType == CapsuleErrorType.socketError && fcitxError != null) {
       return switch (fcitxError!) {
         FcitxError.noFocus => lang.isZh ? "没有输入焦点" : "No input focus",
+        FcitxError.targetChanged =>
+          lang.isZh ? "输入位置已改变" : "Input focus moved",
         FcitxError.socketNotFound => lang.tr('error_fcitx_not_running'),
         FcitxError.connectionFailed => lang.tr('error_fcitx_connect'),
         FcitxError.connectionTimeout => lang.tr('error_fcitx_timeout'),
@@ -242,8 +248,12 @@ class CapsuleStateData {
       );
 
   /// SCP-002: 已复制到剪贴板状态
-  factory CapsuleStateData.copiedToClipboard({String text = ''}) =>
-      CapsuleStateData(state: CapsuleState.copiedToClipboard, recognizedText: text);
+  factory CapsuleStateData.copiedToClipboard(
+          {String text = '', bool targetChanged = false}) =>
+      CapsuleStateData(
+          state: CapsuleState.copiedToClipboard,
+          recognizedText: text,
+          targetChanged: targetChanged);
 
   /// Story 3-7: 扩展 error 工厂支持 fcitxError 和 preservedText
   factory CapsuleStateData.error(
@@ -275,6 +285,7 @@ class CapsuleStateData {
     PolishStage? polishStage,
     bool? toggleCommits,
     bool? escReturned,
+    bool? targetChanged,
   }) {
     return CapsuleStateData(
       state: state ?? this.state,
@@ -288,6 +299,7 @@ class CapsuleStateData {
       polishStage: polishStage ?? this.polishStage,
       toggleCommits: toggleCommits ?? this.toggleCommits,
       escReturned: escReturned ?? this.escReturned,
+      targetChanged: targetChanged ?? this.targetChanged,
     );
   }
 
@@ -305,7 +317,8 @@ class CapsuleStateData {
         other.polishPartial == polishPartial &&
         other.polishStage == polishStage &&
         other.toggleCommits == toggleCommits &&
-        other.escReturned == escReturned;
+        other.escReturned == escReturned &&
+        other.targetChanged == targetChanged;
   }
 
   @override
@@ -320,7 +333,8 @@ class CapsuleStateData {
       polishPartial.hashCode ^
       polishStage.hashCode ^
       toggleCommits.hashCode ^
-      escReturned.hashCode;
+      escReturned.hashCode ^
+      targetChanged.hashCode;
 
   @override
   String toString() =>

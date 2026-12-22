@@ -537,6 +537,11 @@ void main() {
       expect(find.text('明天开会'), findsOneWidget);
       expect(find.text('已复制到剪贴板，请粘贴'), findsOneWidget);
       expect(find.textContaining('Esc'), findsNothing);
+      await tester.pumpWidget(_host(CapsuleStateData.copiedToClipboard(
+          text: '明天开会', targetChanged: true)));
+      expect(find.text('明天开会'), findsOneWidget);
+      expect(find.text('输入位置已改变，已复制，请粘贴'), findsOneWidget);
+      expect(find.text('已复制到剪贴板，请粘贴'), findsNothing);
     });
 
     testWidgets('错误：按钮在卡片内并立即响应，双击按钮不会最大化窗口', (tester) async {

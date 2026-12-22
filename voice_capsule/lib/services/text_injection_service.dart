@@ -38,7 +38,16 @@ Future<InjectBackend> decideInjectBackend({
   return InjectBackend.clipboard;
 }
 
-enum Delivery { submitted, manual, cancelled, uncertain, protectedClipboard }
+enum Delivery {
+  submitted,
+  manual,
+
+  /// 明确未提交：录音开始后输入位置变了
+  moved,
+  cancelled,
+  uncertain,
+  protectedClipboard
+}
 
 class DesktopInput {
   static String get helper =>
@@ -289,12 +298,25 @@ class TextInjectionService {
   // 设置页只保留最近一次提交的通道及状态，不保存输入内容或窗口标识。
   static ({String backend, Delivery outcome, String? reason})? lastSubmission;
   Future<String?> _target = Future.value(null);
+  Future<void> _remembered = Future.value();
+
+  /// 之前的提交都已经经过插件核对，或者不会用到插件
+  Future<void> _checked = Future.value();
+  int _pendingChecks = 0;
 
   Future<void> get targetCaptured async {
+    await _remembered;
     await _target;
   }
 
-  void captureTarget() {
+  /// 记住当前的输入位置，由 [inject] 等待结果，调用方不必等
+  void captureTarget({FcitxClient? fcitx, GnomeInjectClient? gnome}) {
+    if (fcitx != null) {
+      // 插件只有一份记录，前一段还没核对时不能覆盖。
+      _remembered = _pendingChecks == 0
+          ? fcitx.captureTarget()
+          : _checked.then((_) => fcitx.captureTarget());
+    }
     _target = desktop.focus();
   }
 
@@ -308,11 +330,22 @@ class TextInjectionService {
     InputTrace? trace,
   }) {
     final event = trace ?? InputTrace();
+    final done = Completer<void>();
+    final earlier = _checked;
+    _checked = done.future.then((_) => earlier);
+    _pendingChecks++;
+    void checked() {
+      if (done.isCompleted) return;
+      _pendingChecks--;
+      done.complete();
+    }
+
     return event.run(() async {
       event.mark('focus', 'start');
       try {
         final result =
-            await _inject(text, mode, fcitx, gnome, cancelled, prepare, event);
+            await _inject(text, mode, fcitx, gnome, cancelled, prepare, event,
+                checked);
         lastSubmission =
             (backend: event.backend, outcome: result, reason: event.failure);
         event.mark('finish', result.name);
@@ -328,6 +361,8 @@ class TextInjectionService {
             'failed',
             level: 'ERROR');
         rethrow;
+      } finally {
+        checked();
       }
     });
   }
@@ -339,8 +374,12 @@ class TextInjectionService {
       GnomeInjectClient gnome,
       bool Function() cancelled,
       Future<void> Function() prepare,
-      InputTrace trace) async {
+      InputTrace trace,
+      void Function() checked) async {
+    // 等待期间可能又开始了新的录音，先取出本段的。
+    final remembered = _remembered;
     final target = await _target;
+    await remembered;
     trace.mark('focus', target == null ? 'missing' : 'ok', level: 'DEBUG');
     if (target != null &&
         DesktopInput.terminal(target) &&
@@ -353,9 +392,15 @@ class TextInjectionService {
     final backend = native
         ? await decideInjectBackend(
             text: text,
-            fcitxAvailable: fcitx.isAvailable,
+            fcitxAvailable: () async {
+              final available = await fcitx.isAvailable();
+              // 不经插件上屏，后面的步骤再慢也不影响新的记录。
+              if (!available) checked();
+              return available;
+            },
             gnomeAvailable: gnome.isAvailable)
         : InjectBackend.clipboard;
+    if (!native) checked();
     final plugin = backend == InjectBackend.fcitx;
     final extension = backend == InjectBackend.gnome;
     // 本次走其他通道；后台补起缺失的 fcitx5，下次输入恢复插件上屏。
@@ -407,6 +452,10 @@ class TextInjectionService {
           trace.mark('focus', 'missing');
           return Delivery.manual;
         }
+        if (e == FcitxError.targetChanged) {
+          trace.mark('focus', 'changed');
+          return Delivery.moved;
+        }
         trace.mark('send',
             e == FcitxError.connectionTimeout ? 'timeout' : 'unavailable');
         if (![
@@ -420,6 +469,8 @@ class TextInjectionService {
         trace.mark("send", "failed", level: "ERROR");
         // 未知插件异常只复制，不再通过另一个后端自动输入。
         return Delivery.manual;
+      } finally {
+        checked();
       }
     }
     if (extension || (plugin && await gnome.isAvailable())) {
