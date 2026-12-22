@@ -120,3 +120,164 @@ plugin_ready "$work"
 kill "$listener"
 wait "$listener" || true
 echo "通过 超时后下次安装恢复"
+
+# 进程名可以伪造。以下用例执行四份脚本，确认它们不碰 root 或身份不一致的进程。
+real="$work/real" fakes="$work/fakes"
+mkdir "$real" "$fakes" "$work/run"
+cp packaging/restart-fcitx5.sh packaging/deb/{postinst,prerm,postrm} packaging/arch/nextalk.install "$real/"
+for section in posttrans preun postun; do
+    # 去掉 RPM 模板的转义，得到实际执行的脚本。
+    awk -v start="%$section" '$1 == start { on=1; next } /^%[a-z]/ { on=0 } on' \
+        packaging/rpm/nextalk.spec.template | sed 's/%%/%/g' >"$real/rpm-$section"
+    [[ -s "$real/rpm-$section" ]]
+done
+for file in "$real"/*; do
+    bash -n "$file"
+    # 假进程的编号超出内核上限，信息放在临时目录中。
+    sed "s|/proc/|$work/proc/|g" "$file" >"$fakes/${file##*/}"
+done
+echo "通过 脚本语法"
+
+run_copy() {
+    case "$2" in
+        restart) bash "$1/restart-fcitx5.sh" ;;
+        deb) bash "$1/postrm" remove ;;
+        rpm) bash "$1/rpm-postun" 0 ;;
+        arch) bash -c 'source "$1"; post_remove' _ "$1/nextalk.install" ;;
+    esac
+}
+
+fail() { echo "失败 $*" >&2; exit 1; }
+
+(
+    fake_pid=4999999
+    me=$(id -u)
+    export work fake_pid me scene
+    python3 - "$work/run/nextalk-fcitx5.sock" <<'PY'
+import socket, sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+PY
+    set_uids() { printf 'Name:\tfcitx5\nUid:\t%s\t%s\t%s\t%s\nGid:\t0\t0\t0\t0\n' "$@" >"$work/proc/$fake_pid/status"; }
+    pgrep() { [[ "$*" == '-x fcitx5' && -d "$work/proc/$fake_pid" ]] && echo "$fake_pid"; }
+    ps() {
+        local uid
+        uid=$(awk '$1 == "Uid:" { print $3 }' "$work/proc/$fake_pid/status" 2>/dev/null)
+        if [[ "$*" == *'uid='* ]]; then echo "${uid:-$me}"; else command id -nu "${uid:-$me}"; fi
+    }
+    id() {
+        command id "$@" || return
+        # 检查过后，编号被 root 进程占用。
+        if [[ "$scene" == raced ]]; then set_uids 0 0 0 0; fi
+    }
+    kill() {
+        if [[ "$1" == -0 ]]; then [[ -d "$work/proc/$2" ]]; return; fi
+        echo "kill $*" >>"$work/calls"
+        case "$scene $1" in
+            "reused $fake_pid") set_uids 0 0 0 0 ;;
+            "stubborn $fake_pid") ;;
+            *) rm -r "$work/proc/$fake_pid" ;;
+        esac
+    }
+    runuser() { echo "launch $2" >>"$work/calls"; }
+    sudo() { runuser "$@"; }
+    systemd-run() { return 1; }
+    sleep() { :; }
+    export -f set_uids pgrep ps id kill runuser sudo systemd-run sleep
+
+    check_copy() {
+        local copy=$1 expected=$3 actual
+        scene=$2
+        rm -rf "$work/proc" "$NEXTALK_PENDING_DIR"
+        mkdir -p "$work/proc/$fake_pid" "$work/proc/net"
+        : >"$work/calls"
+        printf 'x: x x 00010000 0001 01 x %s\n' "$work/run/nextalk-fcitx5.sock" >"$work/proc/net/unix"
+        printf 'XDG_RUNTIME_DIR=%s\0' "$work/run" >"$work/proc/$fake_pid/environ"
+        echo "$fake_pid (fcitx5) S" >"$work/proc/$fake_pid/stat"
+        case "$scene" in
+            root) set_uids 0 0 0 0 ;;
+            real) set_uids 0 "$me" "$me" "$me" ;;
+            effective) set_uids "$me" 0 0 0 ;;
+            saved) set_uids "$me" "$me" 0 "$me" ;;
+            fs) set_uids "$me" "$me" "$me" 0 ;;
+            unreadable) ;;
+            malformed) echo 'Name: fcitx5' >"$work/proc/$fake_pid/status" ;;
+            *) set_uids "$me" "$me" "$me" "$me" ;;
+        esac
+        run_copy "$fakes" "$copy" >"$work/output" 2>&1 || fail "$copy $scene 退出码"
+        actual=$(cat "$work/calls")
+        [[ "$actual" == "$expected" ]] || fail "$copy $scene：${actual//$'\n'/, }"
+        [[ ! -e "$NEXTALK_PENDING_DIR/$me" && ! -e "$NEXTALK_PENDING_DIR/0" ]] || fail "$copy $scene 留下标记"
+        case "$scene" in
+            root|effective) grep -q '跳过.*Skipped' "$work/output" || fail "$copy $scene 没有提示" ;;
+            normal|stubborn) ! grep -q '跳过' "$work/output" || fail "$copy $scene 误报" ;;
+        esac
+    }
+
+    launched="launch $(command id -nu)"
+    failed=''
+    for copy in restart deb rpm arch; do
+        for scene in root real effective saved fs unreadable malformed raced; do
+            (check_copy "$copy" "$scene" '') || failed=1
+        done
+        (check_copy "$copy" normal "kill $fake_pid"$'\n'"$launched") || failed=1
+        [[ "$copy" != restart ]] || continue
+        # 旧进程不退出时仍强制结束，但编号已换成别的进程时不能误杀。
+        (check_copy "$copy" stubborn "kill $fake_pid"$'\n'"kill -9 $fake_pid"$'\n'"$launched") || failed=1
+        (check_copy "$copy" reused "kill $fake_pid"$'\n'"$launched") || failed=1
+    done
+
+    # 旧版脚本可能已经为 root 留下标记。
+    scene=marker
+    rm -rf "$work/proc/$fake_pid"
+    mkdir -p "$NEXTALK_PENDING_DIR"
+    printf '%s\0' "$(runtime_id "$work/run")" "XDG_RUNTIME_DIR=$work/run" >"$NEXTALK_PENDING_DIR/0"
+    : >"$work/calls"
+    run_copy "$fakes" restart >/dev/null 2>&1
+    if [[ -s "$work/calls" || -e "$NEXTALK_PENDING_DIR/0" ]]; then echo "失败 root 标记" >&2; failed=1; fi
+    [[ -z "$failed" ]]
+)
+echo "通过 不信任冒名进程"
+
+# 用户命名空间内的 root 进程，读取真实的 /proc。进程命名空间隔离了宿主的输入法。
+namespace() {
+    local uid=$1
+    shift
+    bwrap --unshare-all --die-with-parent --uid "$uid" --ro-bind / / --tmpfs /run \
+        --proc /proc --dev /dev --bind "$work" "$work" "$@"
+}
+if ! command -v bwrap >/dev/null || ! namespace 0 true 2>/dev/null; then
+    echo "跳过 真实 /proc 用例：bwrap 不可用或无法创建命名空间"
+    exit 0
+fi
+ln -s "$(command -v bash)" "$work/fcitx5"
+export work real
+export -f run_copy
+for uid in 0 "$(id -u)"; do
+    for copy in restart deb rpm arch; do
+        rm -rf "$NEXTALK_PENDING_DIR"
+        : >"$work/calls"
+        state=$(namespace "$uid" bash -c '
+            runuser() { echo "launch $2" >>"$work/calls"; }
+            sudo() { runuser "$@"; }
+            systemd-run() { return 1; }
+            export -f runuser sudo systemd-run
+            "$work/fcitx5" -c "sleep 60; :" &
+            pid=$!
+            for i in {1..100}; do
+                [[ "$(pgrep -x fcitx5)" == "$pid" ]] && break
+                sleep 0.05
+            done
+            [[ "$(pgrep -x fcitx5)" == "$pid" ]] || exit 1
+            run_copy "$real" "$1" >/dev/null 2>&1
+            if pgrep -x fcitx5 >/dev/null; then echo running; else echo stopped; fi
+        ' _ "$copy")
+        if [[ "$uid" == 0 ]]; then
+            [[ "$state" == running && ! -s "$work/calls" && ! -e "$NEXTALK_PENDING_DIR/0" ]] ||
+                fail "$copy 真实 root 进程：$state $(cat "$work/calls")"
+        else
+            [[ "$state" == stopped && "$(cat "$work/calls")" == "launch $(id -nu)"* ]] ||
+                fail "$copy 真实普通进程：$state $(cat "$work/calls")"
+        fi
+    done
+done
+echo "通过 真实 /proc 中的 root 进程"

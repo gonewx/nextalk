@@ -10,14 +10,29 @@ _nextalk_is_chinese() {
     return 1
 }
 
+# 进程名可以伪造。只有四个 uid 一致且不是 root 时才输出 uid，否则不碰该进程。
+_nextalk_trusted_uid() {
+    local key='' real='' effective='' saved='' fs=''
+    while read -r key real effective saved fs; do
+        [ "$key" = Uid: ] && break
+    done 2>/dev/null <"/proc/$1/status"
+    # 读不到时进程通常已退出，不提示。
+    [ "$key" = Uid: ] && [ -n "$fs" ] || return 1
+    if [ "$real" = 0 ] || [ "$real" != "$effective" ] ||
+        [ "$real" != "$saved" ] || [ "$real" != "$fs" ]; then
+        echo "Nextalk: 已跳过以 root 或混合身份运行的 Fcitx5 (PID $1)，请手动重启 / Skipped Fcitx5 running as root or with mixed user IDs, restart it manually" >&2
+        return 1
+    fi
+    echo "$real"
+}
+
 # 以原会话环境重启指定 fcitx5 进程：先停旧实例并等待其退出，再启动新实例。
 # 不使用 `fcitx5 -r`：它让新旧实例短暂并存，旧版插件退出时会删掉新实例刚建好的
 # socket，导致升级后只能剪贴板上屏、必须重启机器才恢复。
 _nextalk_restart_fcitx5_pid() {
     local pid="$1" user uid home kv i
-    user=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')
-    [ -n "$user" ] || return 1
-    uid=$(id -u "$user" 2>/dev/null) || return 1
+    uid=$(_nextalk_trusted_uid "$pid") || return 1
+    user=$(id -nu "$uid" 2>/dev/null) || return 1
     home=$(getent passwd "$user" | cut -d: -f6)
 
     # 继承原进程的会话环境 (WAYLAND_DISPLAY/DISPLAY/DBUS_SESSION_BUS_ADDRESS 等)
@@ -32,12 +47,14 @@ _nextalk_restart_fcitx5_pid() {
         case "$kv" in SUDO_*) ;; *) envs+=("$kv") ;; esac
     done 2>/dev/null < "/proc/$pid/environ"
 
+    # 编号可能已换成别的进程，发送信号前都要再确认一次。
+    [ "$(_nextalk_trusted_uid "$pid")" = "$uid" ] || return 1
     kill "$pid" 2>/dev/null || return 1
     for i in $(seq 1 50); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
-    if kill -0 "$pid" 2>/dev/null; then
+    if kill -0 "$pid" 2>/dev/null && [ "$(_nextalk_trusted_uid "$pid")" = "$uid" ]; then
         kill -9 "$pid" 2>/dev/null
         sleep 0.2
     fi

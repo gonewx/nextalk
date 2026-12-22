@@ -22,6 +22,22 @@ runtime_id() {
 # 旧插件可能还要等客户端 recv 超时，以 0.1 秒为单位。
 EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
 
+# 进程名可以伪造。只有四个 uid 一致且不是 root 时才输出 uid，否则不碰该进程。
+trusted_uid() {
+    local key='' real='' effective='' saved='' fs=''
+    while read -r key real effective saved fs; do
+        [ "$key" = Uid: ] && break
+    done 2>/dev/null <"/proc/$1/status"
+    # 读不到时进程通常已退出，不提示。
+    [ "$key" = Uid: ] && [ -n "$fs" ] || return 1
+    if [ "$real" = 0 ] || [ "$real" != "$effective" ] ||
+        [ "$real" != "$saved" ] || [ "$real" != "$fs" ]; then
+        echo "Nextalk: 已跳过以 root 或混合身份运行的 Fcitx5 (PID $1)，请手动重启 / Skipped Fcitx5 running as root or with mixed user IDs, restart it manually" >&2
+        return 1
+    fi
+    echo "$real"
+}
+
 plugin_ready() {
     local socket="$1/nextalk-fcitx5.sock"
     # 旧进程异常退出也会留下 socket 文件，必须确认存在监听者。
@@ -119,7 +135,8 @@ restart_session() {
     getent passwd "$uid" >/dev/null || return 1
     save_pending "$uid" "$runtime" "${session[@]}"
     # 等旧实例清理完套接字再启动，避免两个实例互删端点。
-    if ! kill "$pid"; then
+    # 读取环境期间编号可能已换成别的进程，停止前再确认一次。
+    if [[ "$(trusted_uid "$pid")" != "$uid" ]] || ! kill "$pid"; then
         rm -f "$PENDING_DIR/$uid"
         return 1
     fi
@@ -142,7 +159,8 @@ resume_pending() {
         [[ -f "$file" ]] || continue
         uid=${file##*/}
         local -a fields=() session=()
-        if ! [[ "$uid" =~ ^[0-9]+$ ]] || ! user=$(id -nu "$uid" 2>/dev/null) ||
+        # root 的标记只会来自旧版脚本，其中的环境不可信。
+        if ! [[ "$uid" =~ ^[1-9][0-9]*$ ]] || ! user=$(id -nu "$uid" 2>/dev/null) ||
             fcitx_running "$uid"; then
             rm -f "$file"
             continue
@@ -175,8 +193,7 @@ main() {
     pids=$(pgrep -x fcitx5) || true
     resume_pending
     for pid in $pids; do
-        uid=$(ps -o uid= -p "$pid" | tr -d ' ')
-        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        uid=$(trusted_uid "$pid") || continue
         user=$(id -nu "$uid") || continue
         if restart_session "$pid" "$uid" "$user"; then
             echo "Nextalk: Fcitx5 插件已就绪 ($user) / Fcitx5 plugin ready"
