@@ -307,6 +307,33 @@ if bwrap --unshare-pid --dev-bind / / true 2>/dev/null; then
 else
     echo "跳过 容器用例：bwrap 不可用" >&2
 fi
+# Flatpak 版也在自己的命名空间里，但它是用户桌面上的输入法：算作在运行，也不去重启。
+# 不在本机的用户服务管理器中创建真实 scope，用仿造的 /proc 目录。
+fake="$root/proc"
+mkdir -p "$fake/ns"
+echo "2 (fcitx5) S 1" >"$fake/stat"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$uid" "$uid" "$uid" "$uid" >"$fake/status"
+printf 'XDG_RUNTIME_DIR=%s\0WAYLAND_DISPLAY=wayland-test\0' "$work" >"$fake/environ"
+echo "..$fake" >"$root/pids"
+scope=0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.fcitx.Fcitx5-1234.scope
+for namespace in 'pid:[1]' "$(readlink /proc/self/ns/pid)"; do
+    ln -sfn "$namespace" "$fake/ns/pid"
+    echo "$scope" >"$fake/cgroup"
+    expect 3 0 --check GTK_IM_MODULE=fcitx
+    expect 3 0 --ensure GTK_IM_MODULE=fcitx
+    for action in '' --removed; do
+        mark WAYLAND_DISPLAY=wayland-test
+        dispatch $action >"$root/output" 2>&1
+        [[ ! -s "$root/calls" && ! -s "$root/output" && ! -e "$marker" ]]
+    done
+done
+# 其他命名空间中的普通容器仍然忽略，cgroup 读不到时也一样。
+ln -sfn 'pid:[1]' "$fake/ns/pid"
+echo 0::/system.slice/docker-0123456789ab.scope >"$fake/cgroup"
+expect 0 0 --check GTK_IM_MODULE=fcitx
+rm "$fake/cgroup"
+expect 0 0 --check GTK_IM_MODULE=fcitx
+echo "通过 Flatpak 版在运行"
 # 命名空间读不到（其他用户的进程）时不当成容器，仍算在运行。
 if [[ -z $(readlink /proc/1/ns/pid) ]]; then
     echo 1 >"$root/pids"

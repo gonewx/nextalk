@@ -132,13 +132,20 @@ foreign_process() {
     [[ -n "$mine" && -n "$theirs" && "$mine" != "$theirs" ]]
 }
 
+# Flatpak 从 1.8 起把应用放在 app-flatpak-<应用>-<编号>.scope 中。它也有自己的 PID 命名空间，
+# 但属于用户的桌面，不是容器。读不到 cgroup 时不算。
+flatpak_process() {
+    [[ "$(cat "/proc/$1/cgroup" 2>/dev/null)" == */app-flatpak-* ]]
+}
+
 # 无法检查进程时按“在运行”处理，宁可不启动。
 fcitx_running() {
     local other pids code=0
     pids=$(pgrep -u "$1" -x fcitx5) || code=$?
     ((code <= 1)) || return 0
     for other in $pids; do
-        process_running "$other" && ! foreign_process "$other" && return 0
+        process_running "$other" || continue
+        if flatpak_process "$other" || ! foreign_process "$other"; then return 0; fi
     done
     return 1
 }
@@ -330,7 +337,8 @@ restart_all() {
     pids=$(pgrep -x fcitx5) || true
     resume_pending
     for pid in $pids; do
-        if foreign_process "$pid"; then continue; fi
+        # 无法在 Flatpak 沙箱内重新启动，因此也不停止。
+        if foreign_process "$pid" || flatpak_process "$pid"; then continue; fi
         uid=$(trusted_uid "$pid") || continue
         user=$(id -nu "$uid") || continue
         code=0
