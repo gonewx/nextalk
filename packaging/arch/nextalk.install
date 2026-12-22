@@ -47,6 +47,8 @@ _nextalk_restart_fcitx5_pid() {
         case "$kv" in SUDO_*) ;; *) envs+=("$kv") ;; esac
     done 2>/dev/null < "/proc/$pid/environ"
 
+    # 没有 setsid 就无法安全启动，不要先停掉还能用的实例。
+    command -v setsid >/dev/null 2>&1 || return 1
     # 编号可能已换成别的进程，发送信号前都要再确认一次。
     [ "$(_nextalk_trusted_uid "$pid")" = "$uid" ] || return 1
     kill "$pid" 2>/dev/null || return 1
@@ -59,10 +61,11 @@ _nextalk_restart_fcitx5_pid() {
         sleep 0.2
     fi
 
+    # 用 setsid 脱离管理员的终端，用户的程序不能接触它。
     if command -v runuser >/dev/null 2>&1; then
-        runuser -u "$user" -- env -i "${envs[@]}" fcitx5 -d </dev/null >/dev/null 2>&1
+        setsid -w runuser -u "$user" -- env -i "${envs[@]}" fcitx5 -d </dev/null >/dev/null 2>&1
     else
-        sudo -u "$user" env -i "${envs[@]}" fcitx5 -d </dev/null >/dev/null 2>&1
+        setsid -w sudo -u "$user" env -i "${envs[@]}" fcitx5 -d </dev/null >/dev/null 2>&1
     fi
     echo "$user"
 }

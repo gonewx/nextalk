@@ -92,18 +92,20 @@ launch_session() {
     for kv in "${session[@]}"; do options+=("--setenv=$kv"); done
     as_user+=(env -i "HOME=$home" "USER=$user" "LOGNAME=$user" PATH=/usr/local/bin:/usr/bin:/bin
         "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" "${session[@]}")
-    command -v "${as_user[0]}" >/dev/null || return 1
+    command -v "${as_user[0]}" >/dev/null && command -v setsid >/dev/null || return 1
+    # 用户的程序不能接触管理员的终端：脱离控制终端，下面的输出也不接到终端。
+    as_user=(setsid -w "${as_user[@]}")
 
     # 桌面环境可能已经自动重新拉起输入法。
     if ! fcitx_running "$uid" &&
         command -v systemd-run >/dev/null && [[ -S "$runtime/bus" ]] &&
         "${as_user[@]}" systemd-run --user --collect --quiet --property=Type=exec \
-            "${options[@]}" /usr/bin/fcitx5 </dev/null; then
+            "${options[@]}" /usr/bin/fcitx5 </dev/null >/dev/null 2>&1; then
         if wait_for_plugin "$runtime"; then return 0; fi
     fi
     # 没有用户服务管理器，或新实例启动后立即退出。不要重复启动仍在运行的实例。
     if ! fcitx_running "$uid"; then
-        "${as_user[@]}" fcitx5 -d </dev/null || return 1
+        "${as_user[@]}" fcitx5 -d </dev/null >/dev/null 2>&1 || return 1
     fi
     wait_for_plugin "$runtime"
 }
@@ -133,6 +135,8 @@ restart_session() {
         session+=("WAYLAND_DISPLAY=wayland-0")
     fi
     getent passwd "$uid" >/dev/null || return 1
+    # 没有 setsid 就无法安全启动，不要先停掉还能用的实例。
+    command -v setsid >/dev/null || return 1
     save_pending "$uid" "$runtime" "${session[@]}"
     # 等旧实例清理完套接字再启动，避免两个实例互删端点。
     # 读取环境期间编号可能已换成别的进程，停止前再确认一次。

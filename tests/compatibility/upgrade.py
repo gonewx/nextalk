@@ -59,6 +59,7 @@ def worker(old, new):
                         """
                     source "$1"
                     pgrep() { return 1; }
+                    setsid() { shift; "$@"; }
                     runuser() {
                         [[ "${*: -2}" == 'fcitx5 -d' ]] || return 1
                         fcitx5 -D "$disable" </dev/null &

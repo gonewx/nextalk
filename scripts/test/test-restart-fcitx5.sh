@@ -19,6 +19,8 @@ if plugin_ready "$work"; then echo "误判残留 socket" >&2; exit 1; fi
 mv "$work/nextalk-fcitx5.sock" "$work/bus"
 systemd-run() { exit 2; }
 pgrep() { return 1; }
+# 函数替身不能由外部的 setsid 启动，脱离终端由后面的用例检查。
+setsid() { shift; "$@"; }
 runuser() {
     if [[ " $* " == *' systemd-run '* ]]; then
         echo service >>"$work/calls"
@@ -182,11 +184,14 @@ PY
     sudo() { runuser "$@"; }
     systemd-run() { return 1; }
     sleep() { :; }
-    export -f set_uids pgrep ps id kill runuser sudo systemd-run sleep
+    command() {
+        case "${scene:-} $*" in 'no-setsid -v setsid'|'sudo -v runuser') return 1 ;; esac
+        builtin command "$@"
+    }
+    export -f set_uids pgrep ps id kill setsid runuser sudo systemd-run sleep command
 
-    check_copy() {
-        local copy=$1 expected=$3 actual
-        scene=$2
+    prepare() {
+        scene=$1
         rm -rf "$work/proc" "$NEXTALK_PENDING_DIR"
         mkdir -p "$work/proc/$fake_pid" "$work/proc/net"
         : >"$work/calls"
@@ -203,6 +208,10 @@ PY
             malformed) echo 'Name: fcitx5' >"$work/proc/$fake_pid/status" ;;
             *) set_uids "$me" "$me" "$me" "$me" ;;
         esac
+    }
+    check_copy() {
+        local copy=$1 expected=$3 actual
+        prepare "$2"
         run_copy "$fakes" "$copy" >"$work/output" 2>&1 || fail "$copy $scene 退出码"
         actual=$(cat "$work/calls")
         [[ "$actual" == "$expected" ]] || fail "$copy $scene：${actual//$'\n'/, }"
@@ -216,7 +225,7 @@ PY
     launched="launch $(command id -nu)"
     failed=''
     for copy in restart deb rpm arch; do
-        for scene in root real effective saved fs unreadable malformed raced; do
+        for scene in root real effective saved fs unreadable malformed raced no-setsid; do
             (check_copy "$copy" "$scene" '') || failed=1
         done
         (check_copy "$copy" normal "kill $fake_pid"$'\n'"$launched") || failed=1
@@ -235,8 +244,59 @@ PY
     run_copy "$fakes" restart >/dev/null 2>&1
     if [[ -s "$work/calls" || -e "$NEXTALK_PENDING_DIR/0" ]]; then echo "失败 root 标记" >&2; failed=1; fi
     [[ -z "$failed" ]]
+    echo "通过 不信任冒名进程"
+
+    # 在真实终端中执行，用户程序由真实的 setsid 启动，不能再接触管理员的终端。
+    mkdir "$work/bin"
+    cat >"$work/bin/runuser" <<'STUB'
+#!/bin/bash
+kind=daemon terminal=detached
+[[ " $* " != *' systemd-run '* ]] || kind=service
+if (: </dev/tty) 2>/dev/null; then
+    terminal=/dev/tty
+elif [[ -t 0 || -t 1 || -t 2 ]]; then
+    terminal=fd
+fi
+echo "${0##*/} $kind $terminal" >>"$work/calls"
+# 用户服务失败后应改用守护进程，守护进程要在脚本结束后继续运行。
+[[ "$kind" == daemon ]] || exit 1
+exec sleep 30 &
+echo "$!" >"$work/daemon"
+STUB
+    chmod +x "$work/bin/runuser"
+    cp "$work/bin/runuser" "$work/bin/sudo"
+    python3 - "$work/run/bus" <<'PY'
+import socket, sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+PY
+    unset -f setsid runuser sudo
+    export fakes
+    export -f run_copy
+    for copy in restart deb rpm arch; do
+        for launcher in runuser sudo; do
+            prepare "$([[ "$launcher" == sudo ]] && echo sudo || echo normal)"
+            rm -f "$work/daemon"
+            PATH="$work/bin:$PATH" SHELL=$(type -P bash) \
+                script -qec "run_copy \"\$fakes\" $copy" /dev/null </dev/null >"$work/output" 2>&1 ||
+                { echo "失败 $copy $launcher 退出码" >&2; failed=1; }
+            expected="kill $fake_pid"$'\n'
+            [[ "$copy" != restart ]] || expected+="$launcher service detached"$'\n'
+            expected+="$launcher daemon detached"
+            actual=$(cat "$work/calls")
+            [[ "$actual" == "$expected" ]] ||
+                { echo "失败 $copy $launcher 终端：${actual//$'\n'/, }" >&2; failed=1; }
+            builtin command sleep 0.2
+            if [[ -s "$work/daemon" ]] && builtin kill -0 "$(cat "$work/daemon")" 2>/dev/null; then
+                builtin kill "$(cat "$work/daemon")"
+            else
+                echo "失败 $copy $launcher 守护进程没有继续运行" >&2
+                failed=1
+            fi
+        done
+    done
+    [[ -z "$failed" ]]
 )
-echo "通过 不信任冒名进程"
+echo "通过 脱离管理员的终端"
 
 # 用户命名空间内的 root 进程，读取真实的 /proc。进程命名空间隔离了宿主的输入法。
 namespace() {
@@ -260,7 +320,8 @@ for uid in 0 "$(id -u)"; do
             runuser() { echo "launch $2" >>"$work/calls"; }
             sudo() { runuser "$@"; }
             systemd-run() { return 1; }
-            export -f runuser sudo systemd-run
+            setsid() { shift; "$@"; }
+            export -f runuser sudo systemd-run setsid
             "$work/fcitx5" -c "sleep 60; :" &
             pid=$!
             for i in {1..100}; do
