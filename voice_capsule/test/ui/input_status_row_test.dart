@@ -33,4 +33,26 @@ void main() {
     expect(find.textContaining('插件正在监听'), findsOneWidget);
     expect(find.textContaining('无法确认输入焦点'), findsOneWidget);
   });
+
+  testWidgets('焦点查询超时和多个活动窗口分别说明', (tester) async {
+    addTearDown(() => TextInjectionService.lastSubmission = null);
+    for (final (reason, text) in [
+      ('focus.timeout', '查询活动窗口超时'),
+      ('focus.ambiguous', '找到多个活动窗口'),
+    ]) {
+      TextInjectionService.lastSubmission =
+          (backend: 'none', outcome: Delivery.manual, reason: reason);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: InputStatusRow(
+        key: ValueKey(reason),
+        isZh: true,
+        mode: InjectionMode.auto,
+        authorized: false,
+        probe: () async => {'fcitxStatus': 'listening'},
+      ))));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(text), findsOneWidget);
+    }
+  });
 }

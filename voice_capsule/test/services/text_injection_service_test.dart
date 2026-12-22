@@ -1,14 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/services/fcitx_client.dart';
 import 'package:voice_capsule/services/gnome_inject_client.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/text_injection_service.dart';
 
+import '../helpers/mock_fcitx_server.dart';
+
 class _Desktop extends DesktopInput {
   @override
   bool portalReady = false;
   String? active = '11:Firefox';
   int sends = 0;
+  @override
+  String focusProblem = 'missing';
   @override
   Future<String?> focus() async => active;
   @override
@@ -133,5 +139,101 @@ void main() {
     desktop.active = null;
     expect(await run(() {}), Delivery.manual);
     expect(desktop.sends, 1);
+  });
+
+  group('Fcitx5 可用时由插件判断输入焦点', () {
+    late Directory dir;
+    late MockFcitxServer server;
+    late FcitxClient fcitx;
+    late GnomeInjectClient gnome;
+    late _Desktop desktop;
+    late TextInjectionService service;
+    setUp(() async {
+      dir = Directory.systemTemp.createTempSync('nextalk_inject_');
+      server = MockFcitxServer(path: '${dir.path}/fcitx.sock');
+      await server.start();
+      fcitx = FcitxClient(socketPath: server.socketPath);
+      gnome = GnomeInjectClient(backend: _Extension());
+      desktop = _Desktop();
+      service = TextInjectionService(desktop: desktop);
+    });
+    tearDown(() async {
+      await fcitx.dispose();
+      await gnome.dispose();
+      await server.stop();
+      dir.deleteSync(recursive: true);
+    });
+    Future<Delivery> run(String? later) {
+      service.captureTarget();
+      return service.inject(
+          text: '样本',
+          mode: InjectionMode.auto,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async => desktop.active = later);
+    }
+
+    test('桌面探测失败时仍经插件上屏', () async {
+      expect(await run(null), Delivery.submitted);
+      expect(server.decodedTexts, ['样本']);
+    });
+
+    test('无障碍树报告另一个窗口时仍经插件上屏', () async {
+      expect(await run('20:Google Chrome for Testing'), Delivery.submitted);
+      expect(server.decodedTexts, ['样本']);
+    });
+
+    test('插件报告没有输入焦点时改为手动，不走其他通道', () async {
+      server.reply = 2;
+      expect(await run('11:Firefox'), Delivery.manual);
+      expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
+      expect(desktop.sends, 0);
+    });
+  });
+
+  test('粘贴前无法确认焦点时不发送，并区分原因', () async {
+    final fcitx = FcitxClient(socketPath: '/nonexistent');
+    final gnome = GnomeInjectClient();
+    addTearDown(fcitx.dispose);
+    addTearDown(gnome.dispose);
+    for (final (later, problem, reason) in [
+      ('20:Other', 'missing', 'focus.changed'),
+      (null, 'missing', 'focus.missing'),
+      (null, 'timeout', 'focus.timeout'),
+      (null, 'ambiguous', 'focus.ambiguous'),
+    ]) {
+      final desktop = _Desktop();
+      final service = TextInjectionService(desktop: desktop)..captureTarget();
+      final result = await service.inject(
+          text: '样本',
+          mode: InjectionMode.paste,
+          fcitx: fcitx,
+          gnome: gnome,
+          cancelled: () => false,
+          prepare: () async {
+            desktop.active = later;
+            desktop.focusProblem = problem;
+          });
+      expect(result, Delivery.manual);
+      expect(desktop.sends, 0);
+      expect(TextInjectionService.lastSubmission?.reason, reason);
+    }
+  });
+
+  test('输入工具的退出码和超时对应不同的探测结果', () async {
+    final dir = Directory.systemTemp.createTempSync('nextalk_helper_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final helper = File('${dir.path}/helper');
+    Future<({String? value, String problem})> query(String body) async {
+      helper.writeAsStringSync('#!/bin/sh\n$body\n');
+      await Process.run('chmod', ['700', helper.path]);
+      return DesktopInput.query('accessible', executable: helper.path);
+    }
+
+    expect((await query('printf 11:Firefox')).value, '11:Firefox');
+    expect(await query('exit 2'), (value: null, problem: 'missing'));
+    expect(await query('exit 4'), (value: null, problem: 'ambiguous'));
+    expect(await query('exec sleep 5'), (value: null, problem: 'timeout'));
   });
 }

@@ -95,4 +95,13 @@ void main() {
     expect(a.steps, hasLength(3));
     expect(InputTrace.current, isNull);
   });
+
+  test('诊断报告保留焦点查询的各种原因', () async {
+    for (final result in ['timeout', 'ambiguous']) {
+      final trace = InputTrace()..mark('focus', result);
+      final events = await logger.recentEvents();
+      expect(events.last['id'], trace.id);
+      expect(events.last['result'], result);
+    }
+  });
 }

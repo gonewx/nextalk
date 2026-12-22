@@ -90,6 +90,9 @@ class _InputStatusRowState extends State<InputStatusRow> {
       Delivery.manual => switch (last.reason) {
           'focus.changed' => tr('窗口已切换，未发送', 'Focus changed'),
           'focus.missing' => tr('无法确认输入焦点', 'No confirmed focus'),
+          'focus.timeout' => tr('查询活动窗口超时', 'Focus check timed out'),
+          'focus.ambiguous' =>
+            tr('找到多个活动窗口，未发送', 'Multiple active windows'),
           'authorize.unavailable' => tr('未获得键盘授权', 'Keyboard not authorized'),
           'route.blocked' => tr('当前文本或窗口不支持自动输入', 'Unsupported text or target'),
           _ => tr('需手动粘贴', 'Manual paste required'),

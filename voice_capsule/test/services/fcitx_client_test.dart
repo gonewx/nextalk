@@ -69,13 +69,6 @@ void main() {
       });
     }
 
-    test('连接后发现焦点已变，不发送任何正文', () async {
-      await expectLater(client.sendText('不应送达', focusChanged: () async => true),
-          throwsA(FcitxError.noFocus));
-      await client.sendText('再次提交');
-      expect(server.decodedTexts, ['再次提交']);
-    });
-
     group('connect', () {
       test('应该成功连接到 Mock Server', () async {
         // Act

@@ -299,9 +299,7 @@ class FcitxClient {
 
   /// 发送文本。连接可能要十几秒，[isCancelled] 在写入之前一刻再问一次，
   /// 已取消就不写，返回 false；开始写入之后不再询问
-  Future<bool> sendText(String text,
-          {bool Function()? isCancelled,
-          Future<bool> Function()? focusChanged}) =>
+  Future<bool> sendText(String text, {bool Function()? isCancelled}) =>
       _exclusive(() async {
         bool cancelled() => isCancelled?.call() ?? false;
         if (_state != FcitxConnectionState.connected &&
@@ -309,10 +307,6 @@ class FcitxClient {
           return false;
         }
 
-        // 重连可能耗时数秒，写入前重新核对录音时的目标。
-        if (focusChanged != null && await focusChanged()) {
-          throw FcitxError.noFocus;
-        }
         // 从这里到写入不能有 await
         if (cancelled()) return false;
         // [FIX-H2] 在使用前检查 socket 是否有效，避免竞态条件下的空指针

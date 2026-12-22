@@ -59,26 +59,42 @@ class DesktopInput {
       installed &&
       WaylandClipboard.supported(portal: false, virtualKeyboard: true);
 
-  static Future<String?> probe(String action) async {
-    if (!installed) return null;
+  static Future<String?> probe(String action) async =>
+      (await query(action)).value;
+
+  /// [problem] 说明没有结果的原因，仅在 value 为空时有意义。
+  static Future<({String? value, String problem})> query(String action,
+      {String? executable}) async {
+    final path = executable ?? helper;
+    var problem = 'missing';
+    if (!File(path).existsSync()) return (value: null, problem: problem);
     try {
-      final process = await Process.start(helper, [action]);
+      final process = await Process.start(path, [action]);
       unawaited(process.stderr.drain<void>());
       final output = process.stdout.transform(utf8.decoder).join();
       final code = await process.exitCode
           .timeout(const Duration(milliseconds: 750), onTimeout: () {
         process.kill();
+        problem = 'timeout';
         return 2;
       });
       final value = await output;
-      if (code == 0) return value;
+      if (code == 0) return (value: value, problem: problem);
+      if (code == 4) problem = 'ambiguous';
     } catch (_) {
       // 未安装、显示服务不可达、辅助功能不可用。
     }
-    return null;
+    return (value: null, problem: problem);
   }
 
-  Future<String?> focus() => probe(wayland ? 'accessible' : 'focus');
+  /// 最近一次 [focus] 没有结果的原因，查不到不等于窗口已切换。
+  String focusProblem = 'missing';
+
+  Future<String?> focus() async {
+    final result = await query(wayland ? 'accessible' : 'focus');
+    focusProblem = result.problem;
+    return result.value;
+  }
 
   static bool terminal(String target) {
     final name = target.split(':').skip(1).join(':').toLowerCase();
@@ -198,8 +214,9 @@ class DesktopInput {
     }
     trace?.mark('clipboard', 'ok');
     try {
-      if (await focus() != target) {
-        trace?.mark('focus', 'changed');
+      final current = await focus();
+      if (current != target) {
+        trace?.mark('focus', current == null ? focusProblem : 'changed');
         return Delivery.protectedClipboard;
       }
       if (!await clipboard('Ready')) {
@@ -348,7 +365,7 @@ class TextInjectionService {
         !extension &&
         (target == null || mode == InjectionMode.native)) {
       if (target == null) {
-        trace.mark('focus', 'missing');
+        trace.mark('focus', desktop.focusProblem);
       } else {
         trace.mark('route', 'unavailable');
       }
@@ -363,18 +380,26 @@ class TextInjectionService {
     trace.mark('prepare', 'start');
     await prepare();
     trace.mark('prepare', 'ok');
+    // 仅用于插件以外的通道。插件提交时自行检查输入焦点，无障碍树可能只含
+    // 后台的无头浏览器，也可能超时，不能用来否决插件。
     Future<bool> moved() async {
-      final changed = target != null && await desktop.focus() != target;
-      trace.mark('focus', changed ? 'changed' : 'ok');
-      return changed;
+      if (target == null) return false;
+      final current = await desktop.focus();
+      trace.mark(
+          'focus',
+          current == target
+              ? 'ok'
+              : current == null
+                  ? desktop.focusProblem
+                  : 'changed');
+      return current != target;
     }
 
     if (cancelled()) return Delivery.cancelled;
     if (plugin) {
       trace.mark('send', 'start', route: 'fcitx5');
       try {
-        return await fcitx.sendText(text,
-                isCancelled: cancelled, focusChanged: moved)
+        return await fcitx.sendText(text, isCancelled: cancelled)
             ? Delivery.submitted
             : Delivery.cancelled;
       } on FcitxError catch (e) {

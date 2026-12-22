@@ -13,7 +13,7 @@
 
 在设置的「Wayland 自动粘贴」一行点「授权键盘」，在桌面提示中确认。RemoteDesktop 只申请键盘设备，不请求截图、鼠标或录屏。权限允许合成键盘事件，范围超过单次粘贴。点「结束授权」或退出 Nextalk 即断开会话。下次运行需重新授权。全局录音快捷键的授权与此相互独立。
 
-Wayland 通过 AT-SPI 查询应用名、进程和活动窗口对象，不读取文本。缺少无障碍信息、多个候选窗口或焦点改变时，不自动发送按键。Sway、Hyprland、river、Wayfire 上未授权 Portal 时会检查系统的 `/usr/bin/wtype`。可执行文件存在不代表合成器允许虚拟键盘。安装包的窗口优先使用 XWayland，无法连接时再用 Wayland。窗口定位在纯 Wayland 上仍受桌面限制。
+Wayland 通过 AT-SPI 查询应用名、进程和活动窗口对象，不读取文本。缺少无障碍信息、多个候选窗口或焦点改变时，不自动发送按键。经 Fcitx5 插件上屏时不使用此查询，由插件确认提交时是否有输入焦点，因此录音期间切换窗口，文字会进入切换后的输入框。Sway、Hyprland、river、Wayfire 上未授权 Portal 时会检查系统的 `/usr/bin/wtype`。可执行文件存在不代表合成器允许虚拟键盘。安装包的窗口优先使用 XWayland，无法连接时再用 Wayland。窗口定位在纯 Wayland 上仍受桌面限制。
 
 ### KDE 与 Sway 的无插件路径
 
@@ -93,6 +93,9 @@ NEXTALK_LOG_LEVEL=DEBUG nextalk
 | 事件 | 含义与处理 |
 | --- | --- |
 | `focus.changed` | 目标焦点变化。保持输入框激活，检查是否有弹窗抢焦点 |
+| `focus.missing` | 插件报告没有输入焦点，或桌面没有提供活动窗口信息。先点击输入框再录音 |
+| `focus.timeout` | 查询活动窗口超时，常见于系统负载过高。不表示窗口已切换 |
+| `focus.ambiguous` | 找到多个活动窗口，后台的无头浏览器也可能被算入。关闭后重试，或改用输入法插件 |
 | `route.blocked` | 当前模式不适合这段输入。检查终端的换行、制表符限制和短文本直输长度 |
 | `authorize.unavailable` | 当前缺少可用的按键通道。检查 Portal 键盘能力和设置中的授权状态 |
 | `clipboard.blocked` | 无法安全借用剪贴板。检查是否有图片或富文本 |

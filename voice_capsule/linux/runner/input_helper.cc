@@ -16,7 +16,8 @@
 
 namespace {
 // 0 成功，2 未发送，3 可能已部分发送。绝不把识别文本放进命令行。
-constexpr int skipped = 2, uncertain = 3;
+// 4 只用于活动窗口查询，表示候选不唯一。
+constexpr int skipped = 2, uncertain = 3, ambiguous = 4;
 bool failed = false;
 volatile std::sig_atomic_t cancelled = 0;
 int onError(Display *, XErrorEvent *) {
@@ -86,7 +87,9 @@ int accessibleFocus(const std::string *expected = nullptr) {
             atspi_accessible_get_role(window, nullptr) == ATSPI_ROLE_WINDOW;
         if (!stage) {
           auto pid = atspi_accessible_get_process_id(app, nullptr);
-          if (!target.empty() || !name || !pid || !ATSPI_OBJECT(window)->path)
+          if (!target.empty())
+            return ambiguous;
+          if (!name || !pid || !ATSPI_OBJECT(window)->path)
             return skipped;
           target =
               std::to_string(pid) + ATSPI_OBJECT(window)->path + ":" + name;

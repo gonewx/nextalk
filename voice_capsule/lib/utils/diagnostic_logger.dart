@@ -200,7 +200,7 @@ class DiagnosticLogger {
       r'^\[([0-9T:.-]{19,26})\] \[(DEBUG|INFO|WARN|ERROR)\] \[Input\] id=([0-9]{1,20}) '
       r'backend=(none|fcitx5|gnome|portal|xtest|unicode|wtype|wayland-keyboard) '
       r'stage=(focus|route|prepare|authorize|clipboard|send|read|restore|finish) '
-      r'result=(start|ok|missing|changed|blocked|unavailable|rejected|timeout|failed|submitted|manual|cancelled|uncertain|protectedClipboard) '
+      r'result=(start|ok|missing|ambiguous|changed|blocked|unavailable|rejected|timeout|failed|submitted|manual|cancelled|uncertain|protectedClipboard) '
       r'elapsed_ms=(\d{1,12}) stage_ms=(\d{1,12})$');
 
   Future<Map<String, Object>> report() async => {
