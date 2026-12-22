@@ -295,7 +295,7 @@ restart_session() {
     case $code in
         0) ;;
         1) return 3 ;;
-        *) return 1 ;;
+        *) return $((removing ? 3 : 1)) ;;
     esac
     drop_pending "$uid" "$user" "$runtime/$PENDING_NAME"
 }
@@ -346,6 +346,8 @@ restart_all() {
         case "$removing$code" in
             ?2) ;;
             00) echo "Nextalk: Fcitx5 插件已就绪 ($user) / Fcitx5 plugin ready" ;;
+            # 卸载时没有停止原进程，旧插件可能仍在其中。
+            11) echo "Nextalk: 未重启 Fcitx5 ($user)，如仍在运行请手动重启或重新登录 / Did not restart Fcitx5, if it is still running restart it or log in again" >&2 ;;
             10) echo "Nextalk: 已重启 Fcitx5 ($user) / Fcitx5 restarted" ;;
             01) echo "Nextalk: 无法确认 Fcitx5 插件已就绪 ($user)，请检查输入法 / Check Fcitx5 and the Nextalk addon" >&2 ;;
             *) echo "Nextalk: Fcitx5 未能重新启动 ($user)，请以该用户运行 fcitx5 -d 或重新登录 / Fcitx5 did not restart, as that user run fcitx5 -d or log in again" >&2 ;;

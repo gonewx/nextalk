@@ -36,6 +36,13 @@ jobs:
             xvfb xauth xdotool xclip x11-utils x11-xserver-utils dbus-x11 bubblewrap \
             libgl1-mesa-dri libegl1 python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
             python3-pyqt5 python3-pyqt6 fonts-noto-cjk
+      - name: 允许 bubblewrap 创建用户命名空间
+        if: matrix.suite == 'desktop'
+        run: |
+          # Ubuntu 24.04 默认由 AppArmor 限制。没有这个开关的内核不需要设置。
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Flutter 回归
         if: matrix.suite == 'flutter'
         working-directory: voice_capsule

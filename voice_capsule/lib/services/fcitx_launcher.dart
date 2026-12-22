@@ -69,7 +69,11 @@ class FcitxLauncher {
       (code, state) = await _script('--ensure');
     } catch (_) {}
     final log = DiagnosticLogger.instance;
-    if (code == _notNeeded) return false;
+    if (code == _notNeeded) {
+      // 自动兜底每次上屏都会走到这里，只记用户点击的。
+      if (!automatic) log.info('Fcitx', '用户请求启动 Fcitx5，当前会话不需要启动');
+      return false;
+    }
     if (code == _ready && state == 'listening') {
       log.info('Fcitx', 'Fcitx5 插件已在监听，无需启动');
       return true;

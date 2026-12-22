@@ -41,6 +41,11 @@ listen() {
     echo "测试监听者没有启动" >&2
     return 1
 }
+# CI 必须真正运行这些用例，本地缺少条件时只跳过。
+skip() {
+    echo "跳过 $1" >&2
+    [[ -z "${CI:-}" ]] || { echo "CI 中不允许跳过：需要 bubblewrap，且允许普通用户创建用户命名空间" >&2; return 1; }
+}
 stop_listener() {
     kill "$1" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
@@ -305,7 +310,7 @@ if bwrap --unshare-pid --dev-bind / / true 2>/dev/null; then
     kill "$foreign"
     echo "通过 忽略容器内的进程"
 else
-    echo "跳过 容器用例：bwrap 不可用" >&2
+    skip "容器用例：bwrap 不可用"
 fi
 # Flatpak 版也在自己的命名空间里，但它是用户桌面上的输入法：算作在运行，也不去重启。
 # 不在本机的用户服务管理器中创建真实 scope，用仿造的 /proc 目录。
@@ -528,6 +533,29 @@ kill -9 "$old"
 wait "$old" 2>/dev/null || true
 echo "通过 removed 不强杀"
 
+# 核对身份后、停止之前，编号换成了别的用户的进程：不停止也不启动，不说成没能重新启动。
+for action in main removed; do
+    start_old sleep 30
+    running=$old
+    mode=service listener=''
+    : > "$work/calls"
+    rm -f "$root/asked"
+    (
+        trusted_uid() {
+            if [[ -e "$root/asked" ]]; then echo $((EUID + 1)); else echo "$EUID"; fi
+            touch "$root/asked"
+        }
+        "$action"
+    ) >"$root/output" 2>&1
+    process_running "$old"
+    [[ -e "$root/asked" && ! -s "$work/calls" && ! -e "$marker" ]]
+    if grep 'did not restart\|Fcitx5 restarted\|plugin ready' "$root/output" >&2; then exit 1; fi
+    [[ $action == main ]] || grep -q '未重启.*Did not restart' "$root/output"
+    kill "$old"
+    wait "$old" 2>/dev/null || true
+done
+echo "通过 停止前再次核对身份"
+
 # ---- 以 root 运行：在 bwrap 的命名空间中，/run 为空，不影响本机 ----
 
 cat >"$root/as-root.sh" <<'SH'
@@ -720,7 +748,7 @@ SH
         --bind "$root" "$root" bash "$root/dump.sh" "$root"
     echo "通过 不可转储进程"
 else
-    echo "跳过 root 用例：bwrap 不可用" >&2
+    skip "root 用例：bwrap 不可用"
 fi
 
 # ---- 三种包的安装脚本 ----

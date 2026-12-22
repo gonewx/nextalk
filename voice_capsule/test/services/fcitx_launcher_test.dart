@@ -124,6 +124,8 @@ void main() {
     expect(await lines(make((_) => (0, 'listening')).recover),
         ['Fcitx5 插件已在监听，无需启动']);
     expect(await lines(make((_) => (3, 'not-needed')).recover), isEmpty);
+    expect(await lines(make((_) => (3, 'not-needed')).launch),
+        ['用户请求启动 Fcitx5，当前会话不需要启动']);
   });
 
   group('执行脚本', () {
