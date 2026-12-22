@@ -15,7 +15,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   DiagnosticLogger.dataHomeOverride = dir.path;
   // 组件测试不访问用户的输入法或桌面总线。
   SettingsWindow.probeInput = () async => {'fcitxStatus': 'listening'};
-  FcitxLauncher.instance = FcitxLauncher(script: (_) async => 3);
+  FcitxLauncher.instance = FcitxLauncher(script: (_) async => (3, 'not-needed'));
   AudioDeviceService.instance
     ..enumeratePulse = (() async => [])
     ..enumeratePortAudio = () async => [];

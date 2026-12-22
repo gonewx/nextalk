@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import '../utils/diagnostic_logger.dart';
+
+/// 脚本的退出码和标准输出中的状态词。
+typedef FcitxScriptResult = (int code, String state);
 
 /// 会话按 Fcitx 配置、插件已安装，但本用户没有任何 fcitx5 进程时拉起它。
 ///
@@ -12,7 +16,7 @@ import '../utils/diagnostic_logger.dart';
 /// 这里只负责限频和防止并发。
 class FcitxLauncher {
   FcitxLauncher({
-    Future<int> Function(String action)? script,
+    Future<FcitxScriptResult> Function(String action)? script,
     DateTime Function()? now,
     this.cooldown = const Duration(minutes: 1),
   })  : _script = script ?? _bundled,
@@ -26,7 +30,7 @@ class FcitxLauncher {
   static const _failed = 1;
   static const _notNeeded = 3;
 
-  final Future<int> Function(String action) _script;
+  final Future<FcitxScriptResult> Function(String action) _script;
   final DateTime Function() _now;
   final Duration cooldown;
   DateTime? _last;
@@ -35,7 +39,8 @@ class FcitxLauncher {
   /// 只判断本该运行的 fcitx5 是否缺失，不启动。
   Future<bool> recoverable() async {
     try {
-      return await _script('--check') == _ready;
+      final (code, _) = await _script('--check');
+      return code == _ready;
     } catch (_) {
       return false;
     }
@@ -59,42 +64,48 @@ class FcitxLauncher {
       _pending ??= _run(automatic).whenComplete(() => _pending = null);
 
   Future<bool> _run(bool automatic) async {
-    _last = _now();
-    final log = DiagnosticLogger.instance;
-    if (!automatic) log.warn('Fcitx', '用户请求启动 Fcitx5');
-    int code;
+    var (code, state) = (_failed, '');
     try {
-      code = await _script('--ensure');
-    } catch (_) {
-      code = _failed;
+      (code, state) = await _script('--ensure');
+    } catch (_) {}
+    final log = DiagnosticLogger.instance;
+    if (code == _notNeeded) return false;
+    if (code == _ready && state == 'listening') {
+      log.info('Fcitx', 'Fcitx5 插件已在监听，无需启动');
+      return true;
     }
-    switch (code) {
-      case _ready:
-        log.info('Fcitx', 'Fcitx5 插件已就绪');
-      case _notNeeded:
-        break;
-      default:
-        if (automatic) log.warn('Fcitx', '会话需要 Fcitx5 但未运行，自动启动');
-        log.warn('Fcitx', '无法启动 Fcitx5');
+    // 只有启动过或启动失败才限频，本来就不需要启动时不影响之后的恢复。
+    _last = _now();
+    log.warn('Fcitx', automatic ? '会话需要 Fcitx5 但未运行，自动启动' : '用户请求启动 Fcitx5');
+    if (code == _ready) {
+      log.info('Fcitx', 'Fcitx5 插件已就绪');
+    } else {
+      log.warn(
+          'Fcitx', state == 'not-ready' ? 'Fcitx5 已启动但插件未就绪' : '无法启动 Fcitx5');
     }
     return code == _ready;
   }
 
-  static Future<int> _bundled(String action) => runScript(
+  static Future<FcitxScriptResult> _bundled(String action) => runScript(
       '${File(Platform.resolvedExecutable).parent.path}/restart-fcitx5.sh',
       action);
 
   /// 便携包没有脚本，也不管理输入法，按不需要处理返回。
   @visibleForTesting
-  static Future<int> runScript(String path, String action,
+  static Future<FcitxScriptResult> runScript(String path, String action,
       {Duration timeout = const Duration(seconds: 15)}) async {
-    if (!await File(path).exists()) return _notNeeded;
+    if (!await File(path).exists()) return (_notNeeded, 'not-needed');
     final process = await Process.start('/bin/bash', [path, action]);
-    unawaited(process.stdout.drain<void>());
+    final output = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
     unawaited(process.stderr.drain<void>());
-    return process.exitCode.timeout(timeout, onTimeout: () {
+    final code = await process.exitCode.timeout(timeout, onTimeout: () {
       process.kill();
-      return _failed;
+      return -1;
     });
+    // 被结束的脚本可能留下仍持有输出的子进程，不等它。
+    if (code < 0) return (_failed, '');
+    return (code, (await output).trim());
   }
 }

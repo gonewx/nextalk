@@ -4,6 +4,8 @@
 #   --removed  卸载后以 root 运行：重启但不等待插件
 #   --ensure   应用以当前用户运行：本该运行却没有运行时启动。0 已就绪，1 失败，3 不需要处理
 #   --check    同上，但只判断不启动。0 应恢复，3 不需要
+# --ensure 在标准输出打印一个状态词：listening 本来就在监听，started 已启动并就绪，
+# not-ready 已启动但插件未就绪，failed 无法启动，not-needed 不需要处理。
 # 已有的 Fcitx5 进程不接管，其他输入法的会话不处理，仍在退出的 Fcitx5 不强制结束。
 # 在用户服务中以前台模式运行，避免安装结束后守护进程跟着安装器退出。
 
@@ -24,16 +26,50 @@ removing=0
 EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
 
 # 以目标用户身份执行。root 不直接操作用户目录中的文件，以免被符号链接引到别处。
+# 会话变量由用户控制，目标为 root 时一律拒绝，不把它们用于 root 身份的命令。
+# setsid 使命令脱离安装者的终端，用户的程序无法向 root 的终端注入输入。setsid 不可用时
+# 仍要执行，否则 fcitx5 停掉后起不来。
 run_as() {
     local uid=$1 user=$2
+    local -a detach=(setsid -w)
     shift 2
-    if [[ "$uid" == "$EUID" ]]; then
+    if [[ "$uid" == 0 ]]; then
+        return 1
+    elif [[ "$uid" == "$EUID" ]]; then
         "$@"
-    elif command -v runuser >/dev/null; then
-        runuser -u "$user" -- "$@"
-    else
-        sudo -u "$user" -- "$@"
+        return
     fi
+    setsid -w true 2>/dev/null </dev/null || detach=()
+    if command -v runuser >/dev/null; then
+        "${detach[@]}" runuser -u "$user" -- "$@"
+    else
+        "${detach[@]}" sudo -u "$user" -- "$@"
+    fi
+}
+
+# 进程名可以伪造：用户能用名为 fcitx5 的链接运行 setuid 程序，得到有效 uid 为 0、环境却由
+# 自己控制的进程。只有四个 uid 一致且不是 root 时才输出 uid，否则不碰该进程。
+# 不核对 /proc/PID/exe，包装脚本和升级后被替换的程序都对不上。
+trusted_uid() {
+    local key='' real='' effective='' saved='' fs=''
+    while read -r key real effective saved fs; do
+        [ "$key" = Uid: ] && break
+    done 2>/dev/null <"/proc/$1/status"
+    # 读不到时进程通常已退出，不提示。
+    [ "$key" = Uid: ] && [ -n "$fs" ] || return 1
+    if [ "$real" = 0 ] || [ "$real" != "$effective" ] ||
+        [ "$real" != "$saved" ] || [ "$real" != "$fs" ]; then
+        echo "Nextalk: 已跳过以 root 或混合身份运行的 Fcitx5 (PID $1)，请手动重启 / Skipped Fcitx5 running as root or with mixed user IDs, restart it manually" >&2
+        return 1
+    fi
+    echo "$real"
+}
+
+# 以 root 运行时，会话声称的运行时目录必须归该用户所有。
+runtime_owned() {
+    ((EUID != 0)) || [[ $(stat -L -c %u -- "$2" 2>/dev/null) == "$1" ]] && return 0
+    echo "Nextalk: 跳过 uid $1 的 Fcitx5，运行时目录不存在或不属于该用户 / Skipped Fcitx5 of uid $1, its runtime directory is missing or not owned by that user" >&2
+    return 1
 }
 
 # 抽象地址以 @ 开头。
@@ -138,7 +174,7 @@ display_alive() {
     [[ "$x11" =~ ^.+:[0-9]+(\.[0-9]+)?$ ]]
 }
 
-# 以给定的会话环境启动 fcitx5 并确认就绪。
+# 以给定的会话环境启动 fcitx5 并确认就绪。返回 1 无法启动，2 已启动但插件未就绪。
 launch_session() {
     local uid=$1 user=$2 home runtime kv binary=$FCITX5
     shift 2
@@ -146,7 +182,7 @@ launch_session() {
     home=$(getent passwd "$uid" | cut -d: -f6)
     [[ -n "$home" ]] || return 1
     runtime=$(session_runtime "$uid" "${session[@]}")
-    [[ "$runtime" == /* ]] || return 1
+    [[ "$runtime" == /* ]] && runtime_owned "$uid" "$runtime" || return 1
     for kv in "${session[@]}"; do options+=("--setenv=$kv"); done
     clean=(env -i "HOME=$home" "USER=$user" "LOGNAME=$user" PATH=/usr/local/bin:/usr/bin:/bin
         "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" "${session[@]}")
@@ -165,26 +201,30 @@ launch_session() {
         if [[ -z "${NEXTALK_FCITX5:-}" && ! -x "$FCITX5" ]]; then binary=fcitx5; fi
         run_as "$uid" "$user" "${clean[@]}" "$binary" -d </dev/null >/dev/null 2>&1 || return 1
     fi
-    wait_for_start "$uid" "$runtime"
+    wait_for_start "$uid" "$runtime" && return 0
+    fcitx_running "$uid" && return 2
+    return 1
 }
 
 # save_pending <uid> <用户> <运行时目录> <会话变量…>。写不进去不影响重启。
+# 独占创建，删除旧文件后又被植入链接时放弃写入。
 save_pending() {
     local uid=$1 user=$2 file="$3/$PENDING_NAME"
     shift 3
     printf '%s\0' "$@" | run_as "$uid" "$user" \
-        sh -c 'umask 077; rm -f -- "$1" && cat >"$1"' sh "$file" 2>/dev/null || true
+        timeout 5 sh -c 'umask 077; rm -f -- "$1" && set -C && cat >"$1"' sh "$file" >/dev/null 2>&1 || true
 }
 
 # 限制时间和大小，避免用户放置的特殊文件卡住安装。
 load_pending() {
-    read_session < <(run_as "$1" "$2" timeout 5 head -c 65536 -- "$3" 2>/dev/null)
+    read_session < <(run_as "$1" "$2" timeout 5 head -c 65536 -- "$3" </dev/null 2>/dev/null)
 }
 
 drop_pending() {
-    run_as "$1" "$2" rm -f -- "$3" 2>/dev/null || true
+    run_as "$1" "$2" rm -f -- "$3" </dev/null >/dev/null 2>&1 || true
 }
 
+# 返回 2 表示没有动原进程，已给出原因。
 restart_session() {
     local pid=$1 uid=$2 user=$3 runtime i
     [[ -r /proc/$pid/environ ]] || return 1
@@ -196,10 +236,13 @@ restart_session() {
         session+=("WAYLAND_DISPLAY=wayland-0")
     fi
     getent passwd "$uid" >/dev/null || return 1
+    # 必须在停掉原进程之前确认，否则停掉后无法启动。
+    runtime_owned "$uid" "$runtime" || return 2
     # 卸载后没有程序会再读标记。
     if ((!removing)); then save_pending "$uid" "$user" "$runtime" "${session[@]}"; fi
     # 等旧实例清理完套接字再启动，避免两个实例互删端点。
-    if ! kill "$pid"; then
+    # 读取环境期间编号可能已换成别的进程，停止前再确认一次。
+    if [[ "$(trusted_uid "$pid")" != "$uid" ]] || ! kill "$pid"; then
         drop_pending "$uid" "$user" "$runtime/$PENDING_NAME"
         return 1
     fi
@@ -223,7 +266,9 @@ resume_pending() {
         [[ -f "$file" ]] || continue
         runtime=${file%/*}
         uid=${runtime##*/}
-        [[ "$uid" =~ ^[0-9]+$ ]] && user=$(id -nu "$uid" 2>/dev/null) || continue
+        # 不含 uid 0：root 会话的 Fcitx5 不处理。
+        [[ "$uid" =~ ^[1-9][0-9]*$ ]] && user=$(id -nu "$uid" 2>/dev/null) || continue
+        runtime_owned "$uid" "$runtime" || continue
         if ((removing)) || fcitx_running "$uid"; then
             drop_pending "$uid" "$user" "$file"
             continue
@@ -244,26 +289,23 @@ resume_pending() {
 }
 
 restart_all() {
-    local pid uid user pids
+    local pid uid user pids code
     # 先处理以往留下的标记，再重启本次运行前已有的实例。本次超时留下的标记
     # 要留给下次：旧进程此刻仍在，立即检查会误以为不需要恢复。
     pids=$(pgrep -x fcitx5) || true
     resume_pending
     for pid in $pids; do
-        uid=$(ps -o uid= -p "$pid" | tr -d ' ')
-        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        uid=$(trusted_uid "$pid") || continue
         user=$(id -nu "$uid") || continue
-        if ((removing)); then
-            if restart_session "$pid" "$uid" "$user"; then
-                echo "Nextalk: 已重启 Fcitx5 ($user) / Fcitx5 restarted"
-            else
-                echo "Nextalk: 未能重启 Fcitx5 ($user)，请重新登录 / Could not restart Fcitx5, log in again" >&2
-            fi
-        elif restart_session "$pid" "$uid" "$user"; then
-            echo "Nextalk: Fcitx5 插件已就绪 ($user) / Fcitx5 plugin ready"
-        else
-            echo "Nextalk: 无法确认 Fcitx5 插件已就绪 ($user)，请检查输入法 / Check Fcitx5 and the Nextalk addon" >&2
-        fi
+        code=0
+        restart_session "$pid" "$uid" "$user" || code=$?
+        case "$removing$code" in
+            ?2) ;;
+            00) echo "Nextalk: Fcitx5 插件已就绪 ($user) / Fcitx5 plugin ready" ;;
+            10) echo "Nextalk: 已重启 Fcitx5 ($user) / Fcitx5 restarted" ;;
+            0*) echo "Nextalk: 无法确认 Fcitx5 插件已就绪 ($user)，请检查输入法 / Check Fcitx5 and the Nextalk addon" >&2 ;;
+            *) echo "Nextalk: 未能重启 Fcitx5 ($user)，请重新登录 / Could not restart Fcitx5, log in again" >&2 ;;
+        esac
     done
     return 0
 }
@@ -293,39 +335,51 @@ session_input_method() {
     echo "$result"
 }
 
-# --check 和 --ensure，以当前用户运行。
-ensure_session() {
-    local action=$1 uid=$EUID user runtime file
+# 判断本用户的 fcitx5 是否该启动。返回 0 应启动，3 不需要。动作为 --ensure 时删除过期标记。
+should_start() {
+    local action=$1 uid=$2 user=$3 file=$4
     local -a session=()
-    user=$(id -nu) || return 3
+    if fcitx_running "$uid" || [[ ! -x "$FCITX5" || ! -f "$ADDON_CONF" ]]; then return 3; fi
+    case "$(session_input_method)" in
+        fcitx) return 0 ;;
+        # 保留标记：这些变量可能是 GNOME 填入的，下次安装仍可能需要恢复。
+        other) return 3 ;;
+    esac
+    [[ -f "$file" ]] || return 3
+    load_pending "$uid" "$user" "$file"
+    display_alive "$(session_runtime "$uid" "${session[@]}")" "${session[@]}" && return 0
+    if [[ "$action" == --ensure ]]; then drop_pending "$uid" "$user" "$file"; fi
+    return 3
+}
+
+# 以当前用户运行。root 会话不处理。
+ensure_session() {
+    local action=$1 uid=$EUID user runtime file code=0
+    local -a session=()
     runtime=${XDG_RUNTIME_DIR:-}
     [[ "$runtime" == /* ]] || runtime="$RUNTIME_ROOT/$uid"
     file="$runtime/$PENDING_NAME"
     # 这里不删除标记：正在退出的旧插件也可能仍显示为在监听。
-    if plugin_ready "$runtime"; then
-        [[ "$action" == --ensure ]] && return 0
+    if [[ "$action" == --ensure ]] && plugin_ready "$runtime"; then
+        echo listening
+        return 0
+    fi
+    if ((uid == 0)) || plugin_ready "$runtime" || ! user=$(id -nu) ||
+        ! should_start "$action" "$uid" "$user" "$file"; then
+        if [[ "$action" == --ensure ]]; then echo not-needed; fi
         return 3
     fi
-    if fcitx_running "$uid" || [[ ! -x "$FCITX5" || ! -f "$ADDON_CONF" ]]; then return 3; fi
-    case "$(session_input_method)" in
-        fcitx) ;;
-        none)
-            [[ -f "$file" ]] || return 3
-            load_pending "$uid" "$user" "$file"
-            if ! display_alive "$(session_runtime "$uid" "${session[@]}")" "${session[@]}"; then
-                if [[ "$action" == --ensure ]]; then drop_pending "$uid" "$user" "$file"; fi
-                return 3
-            fi
-            ;;
-        *)
-            if [[ "$action" == --ensure ]]; then drop_pending "$uid" "$user" "$file"; fi
-            return 3
-            ;;
-    esac
     [[ "$action" == --ensure ]] || return 0
     read_session < "/proc/$$/environ"
-    launch_session "$uid" "$user" "${session[@]}" || return 1
-    drop_pending "$uid" "$user" "$file"
+    launch_session "$uid" "$user" "${session[@]}" || code=$?
+    case $code in
+        0)
+            drop_pending "$uid" "$user" "$file"
+            echo started
+            ;;
+        2) echo not-ready; return 1 ;;
+        *) echo failed; return 1 ;;
+    esac
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

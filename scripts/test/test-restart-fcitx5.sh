@@ -59,6 +59,11 @@ cat >"$root/bin/fcitx5" <<SH
 echo "daemon \$*" >>"$root/calls"
 printf '%s\n' "\${WAYLAND_DISPLAY:-}" >"$root/launched-display"
 [[ ! -e "$root/broken" ]] || exit 1
+if [[ -e "$root/no-plugin" ]]; then
+    sleep 600 &
+    echo \$! | tee -a "$root/started" >"$root/pids"
+    exit 0
+fi
 # 与真实守护进程一样继承标准输出，且比调用者活得更久。
 python3 "$root/listen.py" "$work/nextalk-fcitx5.sock" 30 &
 echo \$! >"$root/plugin-pid"
@@ -96,6 +101,7 @@ expect() {
     shift 2
     : >"$root/calls"
     entry "$@" >"$root/output" 2>&1 || code=$?
+    status=$(cat "$root/output")
     if [[ $code != "$want" || $(wc -l <"$root/calls") != "$starts" ]] || grep -q unexpected "$root/calls"; then
         echo "$*：退出码 $code（应为 $want），启动记录：" >&2
         cat "$root/calls" "$root/output" >&2
@@ -110,6 +116,8 @@ mark() { printf '%s\0' "XDG_RUNTIME_DIR=$work" "$@" >"$marker"; }
 
 listen "$work/nextalk-fcitx5.sock"
 expect 0 0 --ensure GTK_IM_MODULE=fcitx
+# 状态词是应用读取的全部输出。
+[[ "$status" == listening ]]
 expect 3 0 --check GTK_IM_MODULE=fcitx
 stop_listener "$listener"
 rm "$work/nextalk-fcitx5.sock"
@@ -129,6 +137,7 @@ echo "通过 check"
 
 for setting in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx; do
     expect 0 1 --ensure "$setting" WAYLAND_DISPLAY=wayland-test
+    [[ "$status" == started ]]
     plugin_ready "$work"
     [[ $(cat "$root/launched-display") == wayland-test && ! -e "$marker" ]]
     stop_plugin
@@ -149,8 +158,11 @@ echo "通过 ensure 仅有标记"
 for setting in GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus; do
     mark WAYLAND_DISPLAY=wayland-test
     expect 3 0 --ensure "$setting"
-    [[ ! -e "$marker" ]]
+    [[ "$status" == not-needed ]]
+    # 这些变量可能是 GNOME 填入的，不能证明用户换了输入法，标记留给下次安装。
+    [[ -f "$marker" ]]
 done
+rm "$marker"
 echo "通过 ensure 改用 ibus"
 
 # 套接字文件还在但没有监听者，和完全没有显示信息，都算过期。
@@ -194,8 +206,14 @@ echo "通过 ensure 缺少文件"
 touch "$root/broken"
 mark WAYLAND_DISPLAY=wayland-test
 expect 1 1 --ensure GTK_IM_MODULE=fcitx
-[[ -f "$marker" ]]
-rm "$root/broken" "$marker"
+[[ "$status" == failed && -f "$marker" ]]
+rm "$root/broken"
+# 进程已启动但一直没有插件。
+touch "$root/no-plugin"
+expect 1 1 --ensure GTK_IM_MODULE=fcitx
+[[ "$status" == not-ready && -f "$marker" ]]
+kill "$(cat "$root/pids")"
+rm "$root/no-plugin" "$root/pids" "$marker"
 echo "通过 ensure 启动失败"
 
 : >"$root/calls"
@@ -210,12 +228,34 @@ echo "通过 ensure 立即返回"
 expect 2 0 --unknown
 echo "通过 未知参数"
 
+# 安装和卸载入口的分派。旧标记目录在 /run 下，换成临时目录再运行。
+sed "s#^OLD_PENDING_DIR=.*#OLD_PENDING_DIR=$root/old-pending#" packaging/restart-fcitx5.sh >"$root/entry.sh"
+grep -qxF "OLD_PENDING_DIR=$root/old-pending" "$root/entry.sh"
+if grep -v '^#' "$root/entry.sh" | grep -q /run/nextalk; then exit 1; fi
+dispatch() {
+    : >"$root/calls"
+    command env -i PATH="$root/bin:/usr/bin:/bin" NEXTALK_RUNTIME_ROOT="$NEXTALK_RUNTIME_ROOT" \
+        NEXTALK_FCITX5="$NEXTALK_FCITX5" NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" /bin/bash "$root/entry.sh" "$@"
+}
+mkdir "$root/old-pending"
+mark WAYLAND_DISPLAY=wayland-test
+dispatch --removed
+[[ ! -s "$root/calls" && ! -e "$marker" && -d "$root/old-pending" ]]
+mark WAYLAND_DISPLAY=wayland-test
+dispatch >"$root/output"
+grep -q '已恢复' "$root/output"
+[[ $(wc -l <"$root/calls") == 1 && ! -e "$marker" && ! -e "$root/old-pending" ]]
+stop_plugin
+echo "通过 安装和卸载入口"
+
 # ---- 安装和卸载入口：直接调用函数 ----
+
+# 脚本用外部命令切换用户，函数替身截不住，另用 PATH 中的替身兜底。
+PATH="$root/bin:$PATH"
 
 # 模拟有用户总线的桌面，但绝不向真实的总线发请求。脚本经 env -i 启动程序，在此截住。
 python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/bus"
 systemd-run() { echo unexpected >>"$work/calls"; return 1; }
-runuser() { echo unexpected >>"$work/calls"; return 1; }
 running=''
 pgrep() {
     [[ -n "$running" ]] && process_running "$running" || return 1
@@ -293,12 +333,25 @@ cp -p "$marker" "$root/saved"
 ln -sf "$root/victim" "$marker"
 save_pending "$uid" "$user" "$work" "WAYLAND_DISPLAY=wayland-test"
 [[ ! -L "$marker" && $(stat -c %a "$marker") == 600 && $(cat "$root/victim") == untouched ]]
+# 删除旧文件之后、写入之前被植入链接时放弃写入，不跟随。
+(
+    mkdir "$root/race"
+    printf '#!/bin/bash\n/bin/rm "$@"\nln -s "%s" "%s"\n' "$root/victim" "$marker" >"$root/race/rm"
+    chmod +x "$root/race/rm"
+    PATH="$root/race:$PATH"
+    save_pending "$uid" "$user" "$work" "WAYLAND_DISPLAY=wayland-test"
+)
+[[ -L "$marker" && $(cat "$root/victim") == untouched ]]
+rm "$marker"
 cp -p "$root/saved" "$marker"
 echo "通过 标记权限"
 
 # 目标用户不是当前用户时，标记的读、写、删都交给 runuser，没有时用 sudo。
 (
-    runuser() { echo "runuser $1 $2 $3" >>"$root/identity"; cat >/dev/null; }
+    mkdir "$root/switch"
+    printf '#!/bin/bash\necho "runuser $1 $2 $3" >>"%s"\ncat >/dev/null\n' "$root/identity" >"$root/switch/runuser"
+    chmod +x "$root/switch/runuser"
+    PATH="$root/switch:$PATH"
     other=$((uid + 1))
     save_pending "$other" somebody "$work" A=1
     load_pending "$other" somebody "$marker" </dev/null
@@ -378,6 +431,150 @@ grep -q '退出超时' "$root/output"
 kill -9 "$old"
 wait "$old" 2>/dev/null || true
 echo "通过 removed 不强杀"
+
+# ---- 以 root 运行：在 bwrap 的命名空间中，/run 为空，不影响本机 ----
+
+cat >"$root/as-root.sh" <<'SH'
+set -eu
+root=$1
+trap 'echo "失败：root 用例第 $LINENO 行" >&2' ERR
+[[ $EUID == 0 ]]
+export NEXTALK_RUNTIME_ROOT="$root/root-run" NEXTALK_FCITX5="$root/bin/fcitx5" NEXTALK_ADDON_CONF="$root/nextalk.conf"
+export NEXTALK_EXIT_WAIT=50 PATH="$root/bin:/usr/bin:/bin"
+evil="$root/evil"
+mkdir -p "$evil" "$root/root-run/0" "$root/root-run/65534"
+: >"$root/calls"
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$evil/bus"
+echo 'DISPLAY=remote:1' | tr '\n' '\0' | tee "$root/root-run/0/nextalk-fcitx5.pending" >"$root/root-run/65534/nextalk-fcitx5.pending"
+# 名为 fcitx5 的符号链接，指向别的程序，环境由启动者控制。
+ln -s "$(readlink -f "$(command -v python3)")" "$evil/fcitx5"
+impostor() {
+    env -i XDG_RUNTIME_DIR="$1" DISPLAY=remote:1 DBUS_SESSION_BUS_ADDRESS="unixexec:path=$root/payload" \
+        "$evil/fcitx5" -c 'import time; time.sleep(600)' &
+    old=$!
+    echo "$old" >"$root/pids"
+    for i in {1..200}; do
+        [[ $(cat "/proc/$old/comm") == fcitx5 ]] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+# 没有停止、没有启动、没有切换用户，也没有写入标记。
+untouched() {
+    kill -0 "$old"
+    [[ ! -s "$root/calls" && -s "$root/root-run/0/nextalk-fcitx5.pending" && -s "$root/root-run/65534/nextalk-fcitx5.pending" ]]
+    [[ $(ls "$evil") == $'bus\nfcitx5' ]]
+}
+
+# 真实路径：完整运行脚本，uid 从 /proc 读取。
+impostor "$evil"
+for action in '' --removed; do
+    bash packaging/restart-fcitx5.sh $action >"$root/output" 2>&1
+    untouched
+    grep -q '跳过.*Skipped' "$root/output"
+done
+code=0
+XDG_RUNTIME_DIR="$evil" GTK_IM_MODULE=fcitx bash packaging/restart-fcitx5.sh --ensure >"$root/output" || code=$?
+[[ $code == 3 && $(cat "$root/output") == not-needed ]]
+untouched
+echo "通过 root 冒名进程"
+
+source packaging/restart-fcitx5.sh
+# 最后一道防线：root 身份下不替 root 执行任何带用户环境的命令。
+if run_as 0 root touch "$root/ran"; then exit 1; fi
+[[ ! -e "$root/ran" ]]
+
+# 命名空间里只有一个 uid，混合身份用内核格式的 status 文件检查。/proc/.. 即根目录。
+check_ids() {
+    printf 'Name:\tfcitx5\nUid:\t%s\nGid:\t0\t0\t0\t0\n' "$1" >"$root/status"
+    trusted_uid "..$root" 2>>"$root/output"
+}
+[[ $(check_ids $'65534\t65534\t65534\t65534') == 65534 ]]
+for ids in $'0\t0\t0\t0' $'65534\t0\t0\t0' $'0\t65534\t65534\t65534' $'65534\t1\t1\t1' $'65534\t1\t65534\t65534' \
+    $'65534\t65534\t0\t65534' $'65534\t65534\t65534\t0' ''; do
+    if [[ -n $(check_ids "$ids") ]]; then exit 1; fi
+done
+echo "通过 root 身份不一致的进程"
+
+# 目录属于 uid 0，进程和标记却声称属于 65534。
+trusted_uid() { echo 65534; }
+main >"$root/output" 2>&1
+untouched
+grep -q '目录.*directory' "$root/output"
+removed >"$root/output" 2>&1
+untouched
+mv "$root/pids" "$root/pids.saved"
+if launch_session 65534 nobody "XDG_RUNTIME_DIR=$evil" 2>/dev/null; then exit 1; fi
+mv "$root/pids.saved" "$root/pids"
+untouched
+echo "通过 root 他人的运行时目录"
+
+# 对照：身份和目录都一致时会停止原进程，并切换到该用户启动。/usr 在命名空间中属于 65534。
+kill "$old"
+impostor /usr
+main >"$root/output" 2>&1
+if process_running "$old"; then exit 1; fi
+grep -q 'unexpected runuser' "$root/calls"
+echo "通过 root 正常进程"
+
+# 管理员的终端：以用户身份启动的程序不能打开它，否则可能借此注入按键。
+rm "$root/pids"
+mkdir "$root/terminal"
+cat >"$root/terminal/runuser" <<STUB
+#!/bin/bash
+if (: </dev/tty) 2>/dev/null; then terminal=attached; else terminal=detached; fi
+[[ " \$* " == *' systemd-run '* ]] && kind=service || kind=daemon
+echo "\$kind \$terminal" >>"$root/calls"
+[[ \$kind == daemon && ! -e "$root/broken" ]] || exit 7
+# fcitx5 -d 自己也会脱离会话。
+$(command -v setsid) sleep 600 &
+echo \$! >"$root/pids"
+STUB
+chmod +x "$root/terminal/runuser"
+cat >"$root/terminal.sh" <<'INNER'
+set -eu
+: </dev/tty
+source packaging/restart-fcitx5.sh
+# 目录归属已单独验证，这里需要一个有用户总线的目录，两种启动方式才都会走到。
+runtime_owned() { return 0; }
+removing=1
+launch_session 65534 nobody "XDG_RUNTIME_DIR=$1/evil"
+INNER
+in_terminal() {
+    : >"$root/calls"
+    PATH="$root/terminal:$PATH" python3 -c '
+import os, pty, sys
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bash "$root/terminal.sh" "$root" </dev/null
+}
+in_terminal
+[[ $(cat "$root/calls") == $'service detached\ndaemon detached' ]]
+# 终端关闭后守护进程仍在运行。
+sleep 0.5
+process_running "$(cat "$root/pids")"
+rm "$root/pids"
+# 失败的退出码照常传回。
+touch "$root/broken"
+if in_terminal; then exit 1; fi
+rm "$root/broken"
+# setsid 不可用时仍能启动。
+printf '#!/bin/bash\nexit 127\n' >"$root/terminal/setsid"
+chmod +x "$root/terminal/setsid"
+in_terminal
+[[ $(tail -n 1 "$root/calls") == daemon* ]]
+process_running "$(cat "$root/pids")"
+echo "通过 root 终端隔离"
+SH
+sandbox=(bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc
+    --tmpfs /run --bind "$root" "$root")
+# 脚本用固定 PATH 启动程序，把系统中的 systemd-run 也换成替身。
+if [[ -e /usr/bin/systemd-run ]]; then sandbox+=(--ro-bind "$root/bin/systemd-run" /usr/bin/systemd-run); fi
+rm -f "$root/pids"
+if "${sandbox[@]}" true 2>/dev/null; then
+    "${sandbox[@]}" bash "$root/as-root.sh" "$root"
+    rm -f "$root/pids"
+else
+    echo "跳过 root 用例：bwrap 不可用" >&2
+fi
 
 # ---- 三种包的安装脚本 ----
 
