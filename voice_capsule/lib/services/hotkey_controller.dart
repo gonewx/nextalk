@@ -428,7 +428,7 @@ class HotkeyController {
 
     _abandonCopy();
     final submission = ++_submissionId;
-    _injection.captureTarget(fcitx: _fcitxClient, gnome: _gnomeClient);
+    _captureTarget();
     _committing = submission;
     _state = HotkeyState.submitting;
     _submitCancelled = false;
@@ -651,7 +651,7 @@ class HotkeyController {
       return;
     }
     final session = ++_submissionId;
-    _injection.captureTarget(fcitx: _fcitxClient, gnome: _gnomeClient);
+    _captureTarget();
     _heldToTalk = heldToTalk;
     _textIncomplete = false;
     _cloudLimitTimer?.cancel();
@@ -910,6 +910,15 @@ class HotkeyController {
     if (!copied) unawaited(_showWindow());
   }
 
+  /// 录音开始时就问好，上屏时不用再等
+  Future<bool> _usesX11 = Future.value(false);
+
+  /// 记住当前的输入位置，要在显示语音窗口之前调用
+  void _captureTarget() {
+    _injection.captureTarget(fcitx: _fcitxClient, gnome: _gnomeClient);
+    _usesX11 = WindowService.instance.usesX11();
+  }
+
   /// 把文本交给可用的后端 (停止录音后和用户重试时共用)
   ///
   /// 最终状态由得出结果的分支写：失败和“已复制”的提示要留在屏幕上，
@@ -918,6 +927,8 @@ class HotkeyController {
     if (text.isEmpty) return _hideAndBecomeIdle();
     bool cancelled() => submission != _submissionId || _submitCancelled;
     var hidden = false;
+    // 等待期间可能又开始了新的录音，先取出本段的。
+    final usesX11 = _usesX11;
     var result = Delivery.uncertain;
     FcitxError? error;
     try {
@@ -930,8 +941,8 @@ class HotkeyController {
         prepare: () async {
           hidden = true;
           await _hideWindow();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
         },
+        settle: !await usesX11,
       );
     } on FcitxError catch (e) {
       error = e;

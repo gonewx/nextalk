@@ -179,6 +179,13 @@ class _Fcitx extends FcitxClient {
   Object? error;
   Completer<void>? gate;
 
+  /// 接下来几次回复没有焦点，文字没有上屏
+  int withoutFocus = 0;
+
+  /// 每次收到文字距离窗口隐藏完成多久
+  final sentAfterHide = <Duration>[];
+  late Duration Function() sinceHidden;
+
   /// 还在连接，文字没有发出；之后连不上时报告 [connectError]
   Completer<void>? connectGate;
   FcitxError? connectError;
@@ -210,6 +217,11 @@ class _Fcitx extends FcitxClient {
     await connectGate?.future;
     if (isCancelled?.call() ?? false) return false;
     if (connectError != null) throw connectError!;
+    sentAfterHide.add(sinceHidden());
+    if (withoutFocus > 0) {
+      withoutFocus--;
+      throw FcitxError.noFocus;
+    }
     sent.add(text);
     mappedWhenSent.add(isMapped());
     armedWhenSent.add(CancelKeyService.instance.isArmed);
@@ -300,6 +312,11 @@ void main() {
   late String title;
   late Completer<void>? mapGate;
   late Completer<void>? hideGate;
+  late DateTime hiddenAt;
+
+  /// 原生层对 usesX11 的回答，默认和真实程序一样用 X11
+  late Future<Object?> Function() usesX11;
+  late int backendQueries;
   late List<String> clipboard;
   late bool clipboardFails;
   late Completer<void>? clipboardGate;
@@ -316,7 +333,10 @@ void main() {
     }
   }
 
-  Future<void> start(WidgetTester tester) async {
+  Future<void> start(WidgetTester tester,
+      {Future<Object?> Function()? backend}) async {
+    usesX11 = backend ?? () async => true;
+    backendQueries = 0;
     SharedPreferences.setMockInitialValues({
       WindowConstants.positionXKey: at.dx,
       WindowConstants.positionYKey: at.dy,
@@ -368,6 +388,7 @@ void main() {
           await hideGate?.future;
           if (hideFails) throw PlatformException(code: 'hide');
           mapped = false;
+          hiddenAt = tester.binding.clock.now();
       }
       return call.method.startsWith('is') ? false : null;
     });
@@ -390,6 +411,9 @@ void main() {
           setBounds((call.arguments as Map).cast<String, dynamic>());
         case 'getPosition':
           return {'x': bounds.left.toInt(), 'y': bounds.top.toInt()};
+        case 'usesX11':
+          backendQueries++;
+          return usesX11();
       }
       return null;
     });
@@ -432,7 +456,9 @@ void main() {
 
     states = StreamController.broadcast();
     pipeline = _Pipeline();
-    fcitx = _Fcitx()..isMapped = () => mapped;
+    fcitx = _Fcitx()
+      ..isMapped = (() => mapped)
+      ..sinceHidden = () => tester.binding.clock.now().difference(hiddenAt);
     gnome = _Gnome();
     pipeline.sentCount =
         () => fcitx.sent.length + gnome.sent.length + clipboard.length;
@@ -497,11 +523,12 @@ void main() {
   });
 
   /// 每个用例都检查：识别、润色、翻译的文字没有进入标准输出
-  void sessionTest(String name, Future<void> Function(WidgetTester) body) {
+  void sessionTest(String name, Future<void> Function(WidgetTester) body,
+      {Future<Object?> Function()? backend}) {
     testWidgets(name, (tester) async {
       printed = [];
       await runZoned(() async {
-        await start(tester);
+        await start(tester, backend: backend);
         try {
           await body(tester);
         } finally {
@@ -666,6 +693,74 @@ void main() {
       expect(pipeline.starts, 1);
       expectDot(tester, OrbPhase.preparing);
     });
+  });
+
+  group('上屏前的等待', () {
+    const settle = Duration(milliseconds: 100);
+
+    Future<void> say(WidgetTester tester) async {
+      await speak(tester);
+      await press(tester);
+      await run(tester, 800);
+    }
+
+    sessionTest('语音窗口用 X11 后端：隐藏后立刻上屏，只问一次后端', (tester) async {
+      await say(tester);
+      await say(tester);
+      expect(fcitx.sent, [original, original]);
+      expect(fcitx.sentAfterHide, [Duration.zero, Duration.zero]);
+      expect(fcitx.mappedWhenSent, [false, false]);
+      expect(backendQueries, 1);
+      expectHidden();
+    });
+
+    sessionTest('X11 后端，焦点稍后才恢复：短暂重试，上屏一次', (tester) async {
+      fcitx.withoutFocus = 2;
+      await say(tester);
+      expect(fcitx.sentAfterHide, hasLength(3));
+      expect(fcitx.sent, [original]);
+      expect(clipboard, isEmpty);
+      expectHidden();
+    });
+
+    for (final (name, backend) in <(String, Future<Object?> Function())>[
+      ('是 Wayland', () async => false),
+      ('没有实现', () async => throw MissingPluginException()),
+      ('调用失败', () async => throw PlatformException(code: 'failed')),
+      ('没有结果', () async => null),
+      ('一直不返回', () => Completer<Object?>().future),
+    ]) {
+      sessionTest('后端$name：等 100 毫秒，只上屏一次', (tester) async {
+        await say(tester);
+        expect(fcitx.sent, [original]);
+        expect(fcitx.sentAfterHide.single, greaterThanOrEqualTo(settle));
+        expectHidden();
+
+        fcitx.withoutFocus = 9;
+        await say(tester);
+        expect(fcitx.sentAfterHide, hasLength(2), reason: '没有焦点时不重试');
+        expect(clipboard, [original]);
+      }, backend: backend);
+    }
+
+    sessionTest('Wayland 后端，点重试：同样等 100 毫秒', (tester) async {
+      await failCommit(tester);
+      fcitx.error = null;
+      await tester.tap(find.text('重试提交'));
+      await run(tester, 600);
+      expect(fcitx.sent, [original, original]);
+      expect(fcitx.sentAfterHide, everyElement(greaterThanOrEqualTo(settle)));
+    }, backend: () async => false);
+
+    Completer<Object?>? answer;
+    sessionTest('后端的回答晚于时限：这一次等，之后不再等', (tester) async {
+      await say(tester);
+      expect(fcitx.sentAfterHide.single, greaterThanOrEqualTo(settle));
+      answer!.complete(true);
+      await run(tester, 10);
+      await say(tester);
+      expect(fcitx.sentAfterHide.last, Duration.zero);
+    }, backend: () => (answer ??= Completer()).future);
   });
 
   group('Esc', () {
@@ -1269,6 +1364,9 @@ void main() {
         pipeline.cloud = cloud;
         await failCommit(tester);
         expect(tray.currentStatus, TrayStatus.warning);
+        fcitx
+          ..error = null
+          ..withoutFocus = 9;
         unawaited(controller.retrySubmit());
         await run(tester, 50);
         unawaited(controller.cancel());
@@ -1605,6 +1703,9 @@ void main() {
       switch (stage) {
         case '识别':
           pipeline.stopGate = gate;
+        case '等待焦点':
+          // 约 80 毫秒后恢复
+          fcitx.withoutFocus = 4;
         case '发送':
           fcitx.gate = gate;
       }

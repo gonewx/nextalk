@@ -6,6 +6,7 @@ import 'package:voice_capsule/services/fcitx_client.dart';
 import 'package:voice_capsule/services/gnome_inject_client.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 import 'package:voice_capsule/services/text_injection_service.dart';
+import 'package:voice_capsule/utils/input_trace.dart';
 
 import '../helpers/mock_fcitx_server.dart';
 
@@ -23,10 +24,12 @@ class _Desktop extends DesktopInput {
   }
 
   Completer<void>? focusGate;
+  void Function()? onSend;
   @override
   Future<Delivery> send(String target, String text, InjectionMode mode,
       bool Function() cancelled) async {
     sends++;
+    onSend?.call();
     return Delivery.submitted;
   }
 }
@@ -35,6 +38,10 @@ class _Extension implements GnomeInjectBackend {
   String reply =
       'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)';
   bool timeout = false;
+
+  /// 依次用于接下来几次提交的回复，用完后用 [reply]
+  final replies = <String>[];
+  void Function()? onCommit;
   int commits = 0;
   Completer<void>? gate;
   @override
@@ -66,13 +73,23 @@ class _Extension implements GnomeInjectBackend {
   @override
   Future<String> commitText(String text) async {
     commits++;
+    onCommit?.call();
     await gate?.future;
     if (timeout) throw StateError('no reply');
-    return reply;
+    return replies.isEmpty ? reply : replies.removeAt(0);
   }
 
   @override
   Future<void> dispose() async {}
+}
+
+/// 看上去可用，发送前才发现连不上
+class _Unreachable extends FcitxClient {
+  @override
+  Future<bool> isAvailable() async => true;
+  @override
+  Future<bool> sendText(String text, {bool Function()? isCancelled}) async =>
+      throw FcitxError.reconnectFailed;
 }
 
 void main() {
@@ -406,7 +423,7 @@ void main() {
     test('扩展报告没有可用窗口：改为手动，不转 Portal', () async {
       capture();
       expect(await inject(prepare: () => extension.token = ''), Delivery.manual);
-      expect(extension.checkedWith, ['7']);
+      expect(extension.checkedWith.toSet(), {'7'}, reason: '重试也用本段的标识');
       expect(extension.commits, 0);
       expect(desktop.sends, 0);
       expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
@@ -468,6 +485,382 @@ void main() {
       extension.tokenGate!.complete();
       expect(await result, Delivery.cancelled);
       expect(extension.checkedWith, isEmpty);
+    });
+  });
+
+  group('上屏前的等待和重试', () {
+    const noContext = 'ERR: panel(no focused ibus input context); im(';
+    late Directory dir;
+    late MockFcitxServer server;
+    late FcitxClient fcitx;
+    late GnomeInjectClient gnome;
+    late _Extension extension;
+    late _Desktop desktop;
+    late TextInjectionService service;
+
+    /// 从窗口隐藏完成开始计时
+    late Stopwatch hidden;
+
+    /// 每次发送距离窗口隐藏完成多少毫秒
+    late List<int> sentAt;
+    late InputTrace trace;
+    var isCancelled = false;
+
+    setUp(() async {
+      dir = Directory.systemTemp.createTempSync('nextalk_settle_');
+      hidden = Stopwatch();
+      sentAt = [];
+      isCancelled = false;
+      void sent() => sentAt.add(hidden.elapsedMilliseconds);
+      server = MockFcitxServer(path: '${dir.path}/fcitx.sock')
+        ..extended = true
+        ..onMessage = sent;
+      await server.start();
+      fcitx = FcitxClient(
+          socketPath: server.socketPath,
+          flushTimeout: const Duration(milliseconds: 300),
+          retryDelay: Duration.zero);
+      gnome = GnomeInjectClient(
+          backend: extension = _Extension()
+            ..hasFocusToken = true
+            ..reply = 'OK'
+            ..onCommit = sent);
+      desktop = _Desktop()..onSend = sent;
+      service = TextInjectionService(desktop: desktop);
+    });
+    tearDown(() async {
+      await fcitx.dispose();
+      await gnome.dispose();
+      await server.stop();
+      dir.deleteSync(recursive: true);
+    });
+
+    Future<void> capture() {
+      service.captureTarget(fcitx: fcitx, gnome: gnome);
+      return service.targetCaptured;
+    }
+
+    Future<Delivery> inject(
+            {bool settle = false,
+            String text = '样本',
+            InjectionMode mode = InjectionMode.auto}) =>
+        service.inject(
+            text: text,
+            mode: mode,
+            fcitx: fcitx,
+            gnome: gnome,
+            settle: settle,
+            trace: trace = InputTrace(steps: []),
+            cancelled: () => isCancelled,
+            prepare: () async {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              hidden
+                ..reset()
+                ..start();
+            });
+
+    /// 高负载时单次可能偶尔变慢，取三次中最快的
+    Future<int> fastest(Future<int> Function() measure) async {
+      var best = await measure();
+      for (var i = 0; i < 2; i++) {
+        final next = await measure();
+        if (next < best) best = next;
+      }
+      return best;
+    }
+
+    test('插件正常：窗口隐藏后立刻发送', () async {
+      expect(
+          await fastest(() async {
+            sentAt.clear();
+            await capture();
+            expect(await inject(), Delivery.submitted);
+            return sentAt.single;
+          }),
+          lessThan(50));
+      expect(server.decodedTexts, ['样本', '样本', '样本']);
+    });
+
+    test('插件先报告没有焦点，第三次才成功：只上屏一次', () async {
+      server.replies.addAll([2, 2]);
+      await capture();
+      expect(await inject(), Delivery.submitted);
+      expect(server.opcodes, [0x01, 0x02, 0x02, 0x02]);
+      expect(sentAt[1] - sentAt[0], greaterThanOrEqualTo(20));
+      expect(sentAt[2] - sentAt[1], greaterThanOrEqualTo(20));
+      expect(trace.failure, isNull);
+      expect(trace.steps!.where((s) => s['result'] == 'missing'), isEmpty,
+          reason: '日志只记录最后一次结果');
+    });
+
+    test('插件一直报告没有焦点：约 100 毫秒后改为手动', () async {
+      server.reply = 2;
+      expect(
+          await fastest(() async {
+            sentAt.clear();
+            await capture();
+            expect(await inject(), Delivery.manual);
+            final total = hidden.elapsedMilliseconds;
+            expect(total, greaterThanOrEqualTo(100));
+            expect(sentAt.last, greaterThanOrEqualTo(100),
+                reason: '固定等待时能上屏的，现在也要能');
+            expect(sentAt.length, inInclusiveRange(2, 6));
+            expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
+            expect(trace.steps!.where((s) => s['result'] == 'missing'),
+                hasLength(1));
+            return total;
+          }),
+          lessThan(250));
+      expect(extension.commits, 0);
+      expect(desktop.sends, 0);
+    });
+
+    test('重试期间取消：不再发送', () async {
+      server
+        ..reply = 2
+        ..onMessage = () {
+          sentAt.add(0);
+          if (sentAt.length == 2) isCancelled = true;
+        };
+      await capture();
+      expect(await inject(), Delivery.cancelled);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(sentAt, hasLength(2));
+    });
+
+    for (final (name, reply, matcher) in [
+      ('回复 4', 4, completion(Delivery.moved)),
+      ('回复超时', null, throwsA(FcitxError.sendFailed)),
+      ('回复不明', 0, throwsA(FcitxError.sendFailed)),
+    ]) {
+      test('插件$name：不重试', () async {
+        await capture();
+        server.reply = reply;
+        await expectLater(inject(), matcher);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(sentAt, hasLength(1));
+        expect(extension.commits, 0);
+      });
+    }
+
+    test('插件断线：不重试', () async {
+      await capture();
+      server
+        ..reply = null
+        ..onMessage = () {
+          sentAt.add(0);
+          unawaited(server.disconnectClient());
+        };
+      await expectLater(inject(), throwsA(FcitxError.sendFailed));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(sentAt, hasLength(1));
+    });
+
+    test('重试期间开始新录音：新的记录排在重试之后', () async {
+      server
+        ..replies.addAll([2, 2, 2])
+        ..onMessage = () {
+          sentAt.add(0);
+          // 第一次被拒绝之前就要求记住新的位置
+          if (sentAt.length == 1) {
+            service.captureTarget(fcitx: fcitx, gnome: gnome);
+          }
+        };
+      await capture();
+      expect(await inject(text: '第一段'), Delivery.submitted);
+      expect(await inject(text: '第二段'), Delivery.submitted);
+      expect(server.opcodes, [0x01, 0x02, 0x02, 0x02, 0x02, 0x01, 0x02]);
+      expect(server.decodedTexts, [...List.filled(4, '第一段'), '第二段']);
+    });
+
+    for (final checks in [true, false]) {
+      test('插件连不上，改用${checks ? '新' : '旧'}扩展：隐藏满 100 毫秒才发送', () async {
+        extension.hasFocusToken = checks;
+        await capture();
+        // 套接字还在监听列表里，但连接会失败
+        final broken = _Unreachable();
+        addTearDown(broken.dispose);
+        final result = await service.inject(
+            text: '样本',
+            mode: InjectionMode.auto,
+            fcitx: broken,
+            gnome: gnome,
+            cancelled: () => false,
+            prepare: () async => hidden.start());
+        expect(result, Delivery.submitted);
+        expect(sentAt.single, greaterThanOrEqualTo(100));
+      });
+    }
+
+    group('没有 Fcitx5', () {
+      setUp(() => server.stop());
+
+      test('新扩展：窗口隐藏后立刻发送', () async {
+        expect(
+            await fastest(() async {
+              sentAt.clear();
+              await capture();
+              expect(await inject(), Delivery.submitted);
+              return sentAt.single;
+            }),
+            lessThan(50));
+      });
+
+      for (final reason in [
+        'no focused window',
+        'X11/XWayland target not reachable via text-input',
+        'Main.inputMethod is null',
+        'no active text input in focused window',
+      ]) {
+        test('新扩展先报告没有焦点（$reason）再成功：只上屏一次', () async {
+          extension.replies.addAll(['$noContext$reason)', '$noContext$reason)']);
+          await capture();
+          expect(await inject(), Delivery.submitted);
+          expect(sentAt, hasLength(3));
+          expect(extension.checkedWith, ['7', '7', '7']);
+          expect(trace.failure, isNull);
+          expect(desktop.sends, 0);
+        });
+      }
+
+      test('新扩展先报告没有可用窗口再成功：只上屏一次', () async {
+        await capture();
+        extension.token = '';
+        final result = inject();
+        while (extension.checkedWith.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        extension.token = '7';
+        expect(await result, Delivery.submitted);
+        expect(extension.commits, 1);
+      });
+
+      test('重试期间开始新录音：仍用本段的标识', () async {
+        extension
+          ..replies.add('${noContext}no focused window)')
+          ..onCommit = () {
+            sentAt.add(0);
+            if (sentAt.length == 1) {
+              extension.token = '8';
+              service.captureTarget(fcitx: fcitx, gnome: gnome);
+            }
+          };
+        await capture();
+        expect(await inject(), Delivery.moved);
+        expect(extension.checkedWith, ['7', '7']);
+        expect(sentAt, hasLength(1));
+      });
+
+      test('重试期间取消：不再发送', () async {
+        extension
+          ..reply = '${noContext}no focused window)'
+          ..onCommit = () {
+            sentAt.add(0);
+            if (sentAt.length == 2) isCancelled = true;
+          };
+        await capture();
+        expect(await inject(), Delivery.cancelled);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(sentAt, hasLength(2));
+      });
+
+      for (final (reply, outcome) in [
+        ('${noContext}TypeError: im.commit failed)', Delivery.manual),
+        ('${noContext}no focused window) extra', Delivery.manual),
+        (
+          'ERR: panel(focus state unknown); im(no focused window)',
+          Delivery.manual
+        ),
+        (
+          'ERR: panel(TypeError: commit_text failed); im(no focused window)',
+          Delivery.manual
+        ),
+        (
+          'ERR: panel(ibus panel service unavailable); im(no focused window)',
+          Delivery.manual
+        ),
+        ('ERR: focus changed', Delivery.moved),
+      ]) {
+        test('新扩展返回 $reply：不重试', () async {
+          extension.reply = reply;
+          await capture();
+          expect(await inject(), outcome);
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          expect(sentAt, hasLength(1));
+        });
+      }
+
+      test('扩展没有回复：不重试', () async {
+        extension.timeout = true;
+        await capture();
+        expect(await inject(), Delivery.uncertain);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(sentAt, hasLength(1));
+      });
+
+      test('新扩展一直没有焦点，转 Portal：隐藏满 100 毫秒，不再多等', () async {
+        extension.reply = '${noContext}no active text input in focused window)';
+        desktop.portalReady = true;
+        await capture();
+        expect(await inject(), Delivery.submitted);
+        expect(desktop.sends, 1);
+        expect(extension.commits, inInclusiveRange(2, 6));
+        expect(sentAt.last, greaterThanOrEqualTo(100));
+      });
+
+      test('旧扩展：隐藏满 100 毫秒才发送，不重试', () async {
+        extension
+          ..hasFocusToken = false
+          ..reply = '${noContext}no focused window)';
+        await capture();
+        expect(await inject(), Delivery.manual);
+        expect(sentAt.single, greaterThanOrEqualTo(100));
+      });
+
+      for (final settle in [false, true]) {
+        test('粘贴通道（settle: $settle）：隐藏满 100 毫秒才发送，只等一次', () async {
+          expect(
+              await fastest(() async {
+                sentAt.clear();
+                await capture();
+                expect(await inject(settle: settle, mode: InjectionMode.paste),
+                    Delivery.submitted);
+                expect(sentAt.single, greaterThanOrEqualTo(100));
+                return sentAt.single;
+              }),
+              lessThan(180));
+        });
+      }
+
+      test('settle 时扩展：等 100 毫秒，只提交一次', () async {
+        extension.reply = '${noContext}no focused window)';
+        await capture();
+        expect(await inject(settle: true), Delivery.manual);
+        expect(sentAt.single, greaterThanOrEqualTo(100));
+      });
+    });
+
+    for (final (reply, outcome) in [
+      (3, Delivery.submitted),
+      (2, Delivery.manual)
+    ]) {
+      test('settle 时插件回复 $reply：等 100 毫秒，只发送一次', () async {
+        server.reply = reply;
+        await capture();
+        expect(await inject(settle: true), outcome);
+        expect(sentAt.single, greaterThanOrEqualTo(100));
+      });
+    }
+
+    test('settle 等待期间取消：不发送', () async {
+      await capture();
+      final result = inject(settle: true);
+      while (!hidden.isRunning) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      isCancelled = true;
+      expect(await result, Delivery.cancelled);
+      expect(sentAt, isEmpty);
     });
   });
 

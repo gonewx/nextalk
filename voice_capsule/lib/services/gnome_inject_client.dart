@@ -136,8 +136,23 @@ class GnomeInjectClient {
   /// 录音开始后换了窗口，扩展明确没有提交
   bool focusChanged = false;
 
-  /// 扩展明确没有提交，因为当前没有输入焦点
+  /// 扩展明确没有提交，因为当前没有输入焦点，可以重试
   bool noFocus = false;
+
+  /// 扩展能否核对窗口，由 [isAvailable] 探测；旧扩展为 false
+  bool get hasFocusToken => _backend?.hasFocusToken ?? false;
+
+  // 扩展在调用 im.commit() 之前返回的原因。异常不在其中，那时可能已经提交。
+  static const _imRejected =
+      r'X11/XWayland target not reachable via text-input|Main\.inputMethod is null|no active text input in focused window';
+  static final _noFocusReply = RegExp(
+      r'^ERR: panel\(no focused ibus input context\); im\((no focused window|'
+      '$_imRejected'
+      r')\)$');
+  static final _rejectedReply = RegExp(
+      r'^ERR: panel\((ibus panel service unavailable|focus state unknown|no focused ibus input context)\); im\(('
+      '$_imRejected'
+      r')\)$');
 
   /// [backend] 可注入 fake 用于测试；缺省时首次使用才懒加载真实 D-Bus 连接
   /// （避免在无 session bus 的环境构造即抛异常）。
@@ -238,12 +253,11 @@ class GnomeInjectClient {
         noFocus = true;
         return false;
       }
-      noFocus = result.startsWith('ERR: panel(no focused ibus input context)');
-      rejectedBeforeCommit = RegExp(
-        r'^ERR: panel\((ibus panel service unavailable|focus state unknown|no focused ibus input context)\); im\((X11/XWayland target not reachable via text-input|Main\.inputMethod is null|no active text input in focused window)\)$',
-      ).hasMatch(result);
+      noFocus = _noFocusReply.hasMatch(result);
+      rejectedBeforeCommit = _rejectedReply.hasMatch(result);
+      // 没有焦点时可能重试，由调用方记录最后的结果。
       // ignore: avoid_print
-      print('[GnomeInjectClient] ❌ CommitText 返回失败');
+      if (!noFocus) print('[GnomeInjectClient] ❌ CommitText 返回失败');
     } catch (e) {
       uncertain = true;
       // ignore: avoid_print

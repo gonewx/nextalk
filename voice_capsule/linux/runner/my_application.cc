@@ -245,6 +245,17 @@ static FlValue* nextalk_get_position(GtkWindow* window) {
   return fl_value_new_null();
 }
 
+// 语音窗口是否用 X11 后端。Wayland 后端的窗口一显示就拿走焦点，Dart 据此决定
+// 上屏前要不要等焦点恢复
+static gboolean nextalk_uses_x11(GtkWindow* window) {
+#ifdef GDK_WINDOWING_X11
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  return native != nullptr && GDK_IS_X11_WINDOW(native);
+#else
+  return FALSE;
+#endif
+}
+
 // 按顺序给出几种字体，返回系统实际会用的那一种；找不到时返回空
 static FlValue* nextalk_match_font_family(GtkWindow* window, FlValue* args) {
   if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_LIST) {
@@ -370,6 +381,9 @@ static void nextalk_handle_window_call(GtkWindow* window, FlMethodCall* call) {
   } else if (g_strcmp0(fl_method_call_get_name(call), "getPosition") == 0) {
     g_autoptr(FlValue) position = nextalk_get_position(window);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(position));
+  } else if (g_strcmp0(fl_method_call_get_name(call), "usesX11") == 0) {
+    g_autoptr(FlValue) x11 = fl_value_new_bool(nextalk_uses_x11(window));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(x11));
   } else if (g_strcmp0(fl_method_call_get_name(call), "matchFontFamily") == 0) {
     g_autoptr(FlValue) family =
         nextalk_match_font_family(window, fl_method_call_get_args(call));

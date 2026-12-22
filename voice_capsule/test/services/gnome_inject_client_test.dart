@@ -284,7 +284,7 @@ void main() {
         expect(backend.probeCalls, 1);
       });
 
-      test('只有面板报告没有输入焦点时才算没有焦点', () async {
+      test('两个接口都明确没有提交，且面板没有输入焦点，才算没有焦点', () async {
         await client.captureTarget();
         for (final (result, expected) in [
           (
@@ -295,6 +295,24 @@ void main() {
             'ERR: panel(no focused ibus input context); im(X11/XWayland target not reachable via text-input)',
             true
           ),
+          (
+            'ERR: panel(no focused ibus input context); im(no focused window)',
+            true
+          ),
+          (
+            'ERR: panel(no focused ibus input context); im(Main.inputMethod is null)',
+            true
+          ),
+          // commit() 抛异常时可能已经提交
+          (
+            'ERR: panel(no focused ibus input context); im(TypeError: commit)',
+            false
+          ),
+          (
+            'ERR: panel(Error: no focused ibus input context); im(no focused window)',
+            false
+          ),
+          ('ERR: panel(no focused ibus input context)', false),
           (
             'ERR: panel(focus state unknown); im(no active text input in focused window)',
             false

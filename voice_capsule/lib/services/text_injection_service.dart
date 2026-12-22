@@ -295,6 +295,13 @@ class TextInjectionService {
   TextInjectionService({DesktopInput? desktop})
       : desktop = desktop ?? DesktopInput();
   final DesktopInput desktop;
+
+  /// 语音窗口隐藏后，焦点最迟应在这段时间内回到原窗口
+  static const settleDelay = Duration(milliseconds: 100);
+
+  /// 插件或新版扩展明确回复“没有焦点”后，隔多久再试
+  static const retryInterval = Duration(milliseconds: 20);
+
   // 设置页只保留最近一次提交的通道及状态，不保存输入内容或窗口标识。
   static ({String backend, Delivery outcome, String? reason})? lastSubmission;
   Future<String?> _target = Future.value(null);
@@ -334,6 +341,8 @@ class TextInjectionService {
     return gnome.target;
   }
 
+  /// [prepare] 隐藏语音窗口。[settle] 为 true 时 (窗口会抢焦点) 先等 [settleDelay]
+  /// 再提交，不重试；否则立刻提交，只在明确没有焦点时重试，粘贴通道仍会等。
   Future<Delivery> inject({
     required String text,
     required InjectionMode mode,
@@ -341,6 +350,7 @@ class TextInjectionService {
     required GnomeInjectClient gnome,
     required bool Function() cancelled,
     required Future<void> Function() prepare,
+    bool settle = false,
     InputTrace? trace,
   }) {
     final event = trace ?? InputTrace();
@@ -358,8 +368,8 @@ class TextInjectionService {
       event.mark('focus', 'start');
       try {
         final result =
-            await _inject(text, mode, fcitx, gnome, cancelled, prepare, event,
-                checked);
+            await _inject(text, mode, fcitx, gnome, cancelled, prepare, settle,
+                event, checked);
         lastSubmission =
             (backend: event.backend, outcome: result, reason: event.failure);
         event.mark('finish', result.name);
@@ -388,6 +398,7 @@ class TextInjectionService {
       GnomeInjectClient gnome,
       bool Function() cancelled,
       Future<void> Function() prepare,
+      bool settle,
       InputTrace trace,
       void Function() checked) async {
     // 等待期间可能又开始了新的录音，先取出本段的。
@@ -440,6 +451,11 @@ class TextInjectionService {
                 : 'none');
     trace.mark('prepare', 'start');
     await prepare();
+    var settled = false;
+    final settling =
+        Future<void>.delayed(settleDelay, () => settled = true);
+    // 焦点恢复之前，插件可能选中另一组仍有焦点的输入框，不会回复没有焦点。
+    if (settle) await settling;
     trace.mark('prepare', 'ok');
     // 仅用于粘贴通道。插件和 GNOME 扩展提交时自行核对，无障碍树可能只含
     // 后台的无头浏览器，也可能超时，不能用来否决它们。
@@ -460,9 +476,18 @@ class TextInjectionService {
     if (plugin) {
       trace.mark('send', 'start', route: 'fcitx5');
       try {
-        return await fcitx.sendText(text, isCancelled: cancelled)
-            ? Delivery.submitted
-            : Delivery.cancelled;
+        while (true) {
+          // 等满之后才发出的是最后一次，固定等待时能上屏的不会漏掉。
+          final last = settled;
+          try {
+            return await fcitx.sendText(text, isCancelled: cancelled)
+                ? Delivery.submitted
+                : Delivery.cancelled;
+          } on FcitxError catch (e) {
+            if (last || e != FcitxError.noFocus) rethrow;
+          }
+          await Future<void>.delayed(retryInterval);
+        }
       } on FcitxError catch (e) {
         if (e == FcitxError.noFocus) {
           trace.mark('focus', 'missing');
@@ -490,9 +515,19 @@ class TextInjectionService {
       }
     }
     if (extension || (plugin && await gnome.isAvailable())) {
+      // 旧扩展不核对窗口，不能提前提交。
+      if (plugin || !gnome.hasFocusToken) await settling;
       if (cancelled()) return Delivery.cancelled;
       trace.mark('send', 'start', route: 'gnome');
-      if (await gnome.commitTextTo(text, shellToken)) return Delivery.submitted;
+      while (true) {
+        final last = settled;
+        if (await gnome.commitTextTo(text, shellToken)) {
+          return Delivery.submitted;
+        }
+        if (last || !gnome.noFocus) break;
+        await Future<void>.delayed(retryInterval);
+        if (cancelled()) return Delivery.cancelled;
+      }
       if (gnome.focusChanged) {
         trace.mark('focus', 'changed');
         return Delivery.moved;
@@ -509,6 +544,7 @@ class TextInjectionService {
       // 后续仍检查模式、原窗口、取消状态和剪贴板，禁止向其他窗口补发。
     }
     if (mode == InjectionMode.native || target == null) return Delivery.manual;
+    await settling;
     if (cancelled()) return Delivery.cancelled;
     if (await moved()) return Delivery.manual;
     if (cancelled()) return Delivery.cancelled;

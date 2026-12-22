@@ -11,6 +11,12 @@ class MockFcitxServer {
   Socket? _lastClient;
   int? reply = 3;
 
+  /// 依次用于接下来几条文字的回复，用完后用 [reply]
+  final List<int> replies = [];
+
+  /// 收到每条文字时调用，在回复之前
+  void Function()? onMessage;
+
   /// 新插件支持扩展帧；旧插件把它当成超长消息，直接断开连接
   bool extended = false;
 
@@ -89,7 +95,9 @@ class MockFcitxServer {
         }
       }
       receivedMessages.add(messageBytes);
-      if (reply != null) client.add([reply!]);
+      onMessage?.call();
+      final answer = replies.isEmpty ? reply : replies.removeAt(0);
+      if (answer != null) client.add([answer]);
 
       // 解码文本
       try {

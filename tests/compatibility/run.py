@@ -347,6 +347,13 @@ class Session:
             )
             check(self.row["clipboard_restored"] is not False, "剪贴板未恢复")
 
+    def repeat_native(self, actual):
+        for _ in range(self.args.repeat):
+            # 应用在录音开始时就记住输入位置，查询不计入上屏耗时。
+            self.command(op="capture")
+            self.inject("重复", "native", captured=True)
+        self.verify(actual, "重复" * self.args.repeat)
+
     def focus_change(self):
         with self.editor() as first:
             self.command(op="capture")
@@ -640,7 +647,8 @@ class Session:
         if not (addon / "libnextalk.so").exists():
             raise Skip("没有构建 Fcitx5 插件")
         conf = Path(".local/share/fcitx5/addon")
-        conf.mkdir(parents=True)
+        conf.mkdir(parents=True, exist_ok=True)
+        Path("nextalk-fcitx5.sock").unlink(missing_ok=True)
         shutil.copy(addon / "nextalk.conf", conf)
         lib = run("pkg-config", "--variable=libdir", "Fcitx5Core").strip()
         env = dict(os.environ, FCITX_ADDON_DIRS=f"{addon}:{lib}/fcitx5")
@@ -667,7 +675,13 @@ class Session:
                     self.inject(TEXT, "native", "manual")
                 self.roundtrip("gtk3", self.args.text or TEXT, "native")
 
+        def repeat():
+            with self.input_method(), self.editor() as actual:
+                self.repeat_native(actual)
+
         self.case("commit", test)
+        if not self.args.text:
+            self.case("repeat", repeat)
 
     def wayland(self):
         desktop = self.suite.split("-")[0]
@@ -717,7 +731,7 @@ class Session:
                 "--wayland-display=nt-wl",
             ]
 
-        def test(focus_token=False):
+        def test(focus_token=False, repeat=False):
             cmd = compositor()
             available(cmd[0])
             os.environ.pop("NO_AT_BRIDGE", None)
@@ -933,6 +947,9 @@ class Session:
                     if focus_token:
                         self.focus_token(actual)
                         return
+                    if repeat:
+                        self.repeat_native(actual)
+                        return
                     text = self.args.text or TEXT
                     if sway_paste:
                         run(
@@ -971,6 +988,7 @@ class Session:
         self.case(name, test)
         if desktop == "gnome" and not self.args.portal and not self.args.text:
             self.case("focus-token", lambda: test(focus_token=True))
+            self.case("repeat", lambda: test(repeat=True))
 
     def focus_token(self, first):
         """GNOME 扩展自行核对窗口：不变才提交，换了窗口就明确拒绝。"""

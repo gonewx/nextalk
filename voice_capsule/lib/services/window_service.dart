@@ -99,6 +99,8 @@ class WindowService with WindowListener {
     _backend = FlutterWindowBackend(
         contentVisible: _contentVisible, cardUpward: _cardUpward);
     _backend!.onHidden = () async => onHidden?.call();
+    // 提前问好，上屏时直接用；不等它，也不推迟启动
+    unawaited(usesX11());
     await Future.wait([_backend!.initialize(), _matchUiFont()]);
     _log('Flutter window backend initialized');
 
@@ -220,6 +222,32 @@ class WindowService with WindowListener {
     await _backend!.flushPendingSave();
   }
 
+  /// 语音窗口是否用 X11 后端，运行期间不变；还不知道时为 null
+  bool? _usesX11;
+
+  /// 语音窗口是否用 X11 后端。查询失败、超时或没有实现时为 false，从不抛异常
+  ///
+  /// Wayland 后端的窗口一显示就拿走焦点，隐藏后稍晚才还回去，上屏前要等。
+  /// 只记住得到的回答；超时后才到的回答留给下一次用。
+  Future<bool> usesX11() async {
+    final known = _usesX11;
+    if (known != null) return known;
+    try {
+      final reply = const MethodChannel('nextalk/window')
+          .invokeMethod<bool>('usesX11')
+          .then((value) {
+        if (value != null && _usesX11 == null) {
+          _usesX11 = value;
+          _log('窗口后端: ${value ? 'X11' : 'Wayland'}');
+        }
+        return value ?? false;
+      });
+      return await reply.timeout(const Duration(milliseconds: 500));
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 开始拖拽窗口
   Future<void> startDragging() async {
     if (!_isInitialized || _backend == null) return;
@@ -292,6 +320,7 @@ class WindowService with WindowListener {
   /// 必须 await：后端会在此把挂起的防抖位置真正落盘（拖动后立刻退出时唯一的机会）
   Future<void> dispose() async {
     await _backend?.dispose();
+    _usesX11 = null;
     _isInitialized = false;
   }
 
