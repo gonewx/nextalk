@@ -497,6 +497,10 @@ class TextInjectionService {
         trace.mark('focus', 'changed');
         return Delivery.moved;
       }
+      if (gnome.noFocus && !gnome.rejectedBeforeCommit) {
+        trace.mark('focus', 'missing');
+        return Delivery.manual;
+      }
       trace.mark('send', gnome.uncertain ? 'uncertain' : 'rejected');
       if (gnome.uncertain) return Delivery.uncertain;
       if (!gnome.rejectedBeforeCommit || !desktop.portalReady) {

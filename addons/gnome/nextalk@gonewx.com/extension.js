@@ -14,9 +14,10 @@
 // 验证可注入 Wayland 原生及 XWayland 窗口；_panelService 是 gnome-shell
 // 私有字段，因此保留 Main.inputMethod 路径作为回退。
 //
-// GetFocusToken()→(s) 返回当前窗口的内部编号，没有窗口时为空字符串，
-// 不返回标题和应用名。CommitTextIfFocused(ss)→(s) 在窗口仍是该编号时才提交，
-// 否则返回 'ERR: focus changed'；编号为空时不核对。
+// GetFocusToken()→(s) 返回当前窗口的内部编号，不返回标题和应用名。没有窗口，
+// 或当前窗口是 Nextalk 自己时为空字符串。CommitTextIfFocused(ss)→(s) 在窗口
+// 仍是该编号时才提交，换了窗口返回 'ERR: focus changed'，没有可用窗口返回
+// 'ERR: no focus'；编号为空时不核对。
 //
 // GrabCancelKey(b)→(b)：录音期间临时抢占 Esc 加速键，按下时发出
 // CancelRequested 信号，Nextalk 据此取消本次语音输入。胶囊窗口不接受
@@ -32,6 +33,9 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as IBusManager from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+// 即程序名，Wayland 和 X11 窗口的 wm_class_instance 都是它。
+const APP_ID = 'com.gonewx.nextalk';
 
 const IFACE = `<node>
 <interface name="com.gonewx.nextalk.Inject">
@@ -214,14 +218,21 @@ export default class NextalkInjectExtension extends Extension {
     }
 
     GetFocusToken() {
+        // 语音窗口用 Wayland 后端时一显示就拿走焦点，不能当成输入目标。
         const window = global.display.focus_window;
-        return window ? String(window.get_id()) : '';
+        return window && window.get_wm_class_instance() !== APP_ID
+            ? String(window.get_id()) : '';
     }
 
     // 核对和提交在同一次调用内完成，中间不会切换窗口。
     CommitTextIfFocused(text, token) {
-        if (token && token !== this.GetFocusToken())
-            return 'ERR: focus changed';
+        if (token) {
+            const current = this.GetFocusToken();
+            if (!current)
+                return 'ERR: no focus';
+            if (current !== token)
+                return 'ERR: focus changed';
+        }
         return this.CommitText(text);
     }
 

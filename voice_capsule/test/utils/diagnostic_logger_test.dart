@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/services/text_injection_service.dart';
 import 'package:voice_capsule/utils/diagnostic_logger.dart';
 import 'package:voice_capsule/utils/input_trace.dart';
 
@@ -68,6 +69,16 @@ void main() {
     expect(jsonDecode(output.readAsStringSync())['events'], events);
     expect(output.statSync().mode & 63, 0);
     expect(output.parent.statSync().mode & 63, 0);
+  });
+
+  test('每种上屏结果都进入诊断报告', () async {
+    await logger.initialize();
+    for (final delivery in Delivery.values) {
+      InputTrace().mark('finish', delivery.name, level: 'WARN');
+    }
+    final events = await logger.recentEvents();
+    expect(events.map((e) => e['result']).toSet(),
+        containsAll(Delivery.values.map((d) => d.name)));
   });
 
   test('错误对话框仅导出固定错误类别', () async {

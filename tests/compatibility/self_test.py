@@ -133,7 +133,7 @@ def window(title):
     return wid
 
 
-def receiver(kind, name):
+def receiver(kind, name, program="nt-receiver"):
     # 不通过剪贴板读取测试结果，避免污染恢复测试。
     def save(value):
         tmp = Path(name + ".tmp")
@@ -158,7 +158,7 @@ def receiver(kind, name):
         gi.require_version("Gtk", kind[-1] + ".0")
         from gi.repository import GLib, Gtk
 
-        GLib.set_prgname("nt-receiver")
+        GLib.set_prgname(program)
         win = Gtk.Window(title=name)
         edit = Gtk.TextView()
         edit.set_wrap_mode(Gtk.WrapMode.CHAR)

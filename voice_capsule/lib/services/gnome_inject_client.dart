@@ -44,11 +44,11 @@ abstract class GnomeInjectBackend {
   /// 扩展能否核对窗口，由 [probe] 设置；旧扩展为 false。
   bool get hasFocusToken;
 
-  /// 当前窗口的标识，没有窗口时为空字符串。
+  /// 当前窗口的标识，没有窗口或当前窗口是 Nextalk 自己时为空字符串。
   Future<String> focusToken();
 
-  /// 当前窗口与 [token] 一致才提交，否则返回 'ERR: focus changed'；
-  /// [token] 为空时不核对。
+  /// 当前窗口与 [token] 一致才提交，否则返回 'ERR: focus changed'，
+  /// 没有可用窗口时返回 'ERR: no focus'；[token] 为空时不核对。
   Future<String> commitTextIfFocused(String text, String token);
 
   /// 释放底层连接。
@@ -232,6 +232,10 @@ class GnomeInjectClient {
       // 扩展工作正常，不必重新探测。
       if (result == 'ERR: focus changed') {
         focusChanged = true;
+        return false;
+      }
+      if (result == 'ERR: no focus') {
+        noFocus = true;
         return false;
       }
       noFocus = result.startsWith('ERR: panel(no focused ibus input context)');

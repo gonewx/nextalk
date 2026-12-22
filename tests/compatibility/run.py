@@ -1014,6 +1014,24 @@ class Session:
         self.inject(TEXT, "native", captured=True)
         self.verify(first, TEXT * 2)
 
+        # Wayland 后端的语音窗口一显示就拿走焦点，不能当成输入目标。
+        own = "nt-own"
+        with child(PY, HERE / "self_test.py", "gtk3", own, "com.gonewx.nextalk"):
+            wait(lambda: shell("GetFocusToken") != token, 10, "同名窗口没有焦点")
+            time.sleep(0.5)
+            check(shell("CommitTextIfFocused", "占位", "") == "OK", "空标识没有提交")
+            self.verify(lambda: contents(own), "占位")
+            check(shell("GetFocusToken") == "", "把 Nextalk 自己当成了输入目标")
+            result = shell("CommitTextIfFocused", TEXT, token)
+            check(result == "ERR: no focus", "没有报告缺少输入目标")
+            self.inject(TEXT, "native", expected="manual", captured=True)
+            self.verify(lambda: first() + contents(own), TEXT * 2 + "占位")
+            self.command(op="capture")
+        wait(lambda: shell("GetFocusToken") == token, 10, "没有回到第一个窗口")
+        time.sleep(0.5)
+        self.inject(TEXT, "native", captured=True)
+        self.verify(first, TEXT * 3)
+
     def wayland_clipboard_checks(self, actual, text):
         self.stage = "clipboard"
         # 主用例已成功读回，再验证受保护的剪贴板不会引发第二次提交。

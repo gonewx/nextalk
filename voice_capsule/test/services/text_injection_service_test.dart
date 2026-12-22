@@ -56,6 +56,7 @@ class _Extension implements GnomeInjectBackend {
   @override
   Future<String> commitTextIfFocused(String text, String token) async {
     checkedWith.add(token);
+    if (token.isNotEmpty && this.token.isEmpty) return 'ERR: no focus';
     if (token.isNotEmpty && token != this.token) return 'ERR: focus changed';
     return commitText(text);
   }
@@ -400,6 +401,23 @@ void main() {
       expect(desktop.sends, 0);
       expect(TextInjectionService.lastSubmission?.outcome, Delivery.moved);
       expect(TextInjectionService.lastSubmission?.reason, 'focus.changed');
+    });
+
+    test('扩展报告没有可用窗口：改为手动，不转 Portal', () async {
+      capture();
+      expect(await inject(prepare: () => extension.token = ''), Delivery.manual);
+      expect(extension.checkedWith, ['7']);
+      expect(extension.commits, 0);
+      expect(desktop.sends, 0);
+      expect(TextInjectionService.lastSubmission?.reason, 'focus.missing');
+    });
+
+    test('录音开始时没有可用窗口：不核对，提交到当前窗口', () async {
+      extension.token = '';
+      capture();
+      expect(
+          await inject(prepare: () => extension.token = '8'), Delivery.submitted);
+      expect(extension.checkedWith, ['']);
     });
 
     test('扩展明确未提交：窗口没变才转 Portal', () async {

@@ -272,6 +272,18 @@ void main() {
         expect(client.focusChanged, isFalse);
       });
 
+      test('没有可用窗口：明确未提交，不算窗口变了，也不允许换通道', () async {
+        await client.captureTarget();
+        backend.commitResult = 'ERR: no focus';
+        expect(await client.commitText('甲'), isFalse);
+        expect(client.noFocus, isTrue);
+        expect(client.focusChanged, isFalse);
+        expect(client.uncertain, isFalse);
+        expect(client.rejectedBeforeCommit, isFalse);
+        await client.isAvailable();
+        expect(backend.probeCalls, 1);
+      });
+
       test('只有面板报告没有输入焦点时才算没有焦点', () async {
         await client.captureTarget();
         for (final (result, expected) in [
