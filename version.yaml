@@ -2,8 +2,8 @@
 # 应用和插件版本独立管理
 
 # Flutter 应用版本 (同步到 voice_capsule/pubspec.yaml)
-app_version: "0.8.3"
+app_version: "0.8.4"
 app_build: 1
 
 # Fcitx5 插件版本
-addon_version: "0.3.4"
+addon_version: "0.3.5"
