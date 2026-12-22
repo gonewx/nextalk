@@ -59,6 +59,11 @@ cat >"$root/bin/fcitx5" <<SH
 echo "daemon \$*" >>"$root/calls"
 printf '%s\n' "\${WAYLAND_DISPLAY:-}" >"$root/launched-display"
 [[ ! -e "$root/broken" ]] || exit 1
+if [[ -e "$root/short" ]]; then
+    sleep 1 &
+    echo \$! >"$root/pids"
+    exit 0
+fi
 if [[ -e "$root/no-plugin" ]]; then
     sleep 600 &
     echo \$! | tee -a "$root/started" >"$root/pids"
@@ -235,7 +240,8 @@ if grep -v '^#' "$root/entry.sh" | grep -q /run/nextalk; then exit 1; fi
 dispatch() {
     : >"$root/calls"
     command env -i PATH="$root/bin:/usr/bin:/bin" NEXTALK_RUNTIME_ROOT="$NEXTALK_RUNTIME_ROOT" \
-        NEXTALK_FCITX5="$NEXTALK_FCITX5" NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" /bin/bash "$root/entry.sh" "$@"
+        NEXTALK_FCITX5="$NEXTALK_FCITX5" NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" NEXTALK_EXIT_WAIT=5 \
+        /bin/bash "$root/entry.sh" "$@"
 }
 mkdir "$root/old-pending"
 mark WAYLAND_DISPLAY=wayland-test
@@ -247,6 +253,69 @@ grep -q '已恢复' "$root/output"
 [[ $(wc -l <"$root/calls") == 1 && ! -e "$marker" && ! -e "$root/old-pending" ]]
 stop_plugin
 echo "通过 安装和卸载入口"
+
+# 停掉后没能重新启动：说明怎么恢复，不显示成功，也不让包管理器失败。
+stopped() {
+    rm -f "$marker"
+    command env -i XDG_RUNTIME_DIR="$work" WAYLAND_DISPLAY=wayland-test "${@:2}" &
+    old=$!
+    echo "$old" | tee -a "$root/started" >"$root/pids"
+    for i in {1..200}; do
+        [[ $(cat "/proc/$old/comm") == sleep ]] && break
+        sleep 0.05
+    done
+    dispatch $1 >"$root/output" 2>&1
+    if grep '已重启\|已就绪' "$root/output" >&2; then return 1; fi
+    grep -q '运行 fcitx5 -d 或重新登录.*run fcitx5 -d or log in again' "$root/output" || { cat "$root/output" >&2; return 1; }
+}
+for action in '' --removed; do
+    touch "$root/broken"
+    stopped "$action" sleep 600
+    if process_running "$old"; then exit 1; fi
+    rm "$root/broken"
+    # 旧进程一直不退出。
+    stopped "$action" bash -c 'trap "" TERM; exec sleep 600'
+    kill -9 "$old"
+    wait "$old" 2>/dev/null || true
+done
+# 新进程启动后很快退出。
+touch "$root/short"
+stopped --removed sleep 600
+rm "$root/short" "$root/pids"
+echo "通过 停止后未能启动"
+
+# 真实的另一个 PID 命名空间，相当于容器中的 fcitx5：不处理，也不算作本机在运行。
+if bwrap --unshare-pid --dev-bind / / true 2>/dev/null; then
+    bwrap --unshare-pid --die-with-parent --info-fd 9 --dev-bind / / sleep 600 9>"$root/info" </dev/null >/dev/null 2>&1 &
+    echo $! >>"$root/started"
+    for i in {1..200}; do
+        foreign=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["child-pid"])' "$root/info" 2>/dev/null) && break
+        sleep 0.05
+    done
+    echo "$foreign" >"$root/pids"
+    [[ $(readlink "/proc/$foreign/ns/pid") != "$(readlink /proc/self/ns/pid)" ]]
+    expect 0 0 --check GTK_IM_MODULE=fcitx
+    expect 0 1 --ensure GTK_IM_MODULE=fcitx
+    stop_plugin
+    for action in '' --removed; do
+        dispatch $action >"$root/output" 2>&1
+        kill -0 "$foreign"
+        [[ ! -s "$root/calls" && ! -s "$root/output" ]]
+    done
+    kill "$foreign"
+    echo "通过 忽略容器内的进程"
+else
+    echo "跳过 容器用例：bwrap 不可用" >&2
+fi
+# 命名空间读不到（其他用户的进程）时不当成容器，仍算在运行。
+if [[ -z $(readlink /proc/1/ns/pid) ]]; then
+    echo 1 >"$root/pids"
+    expect 3 0 --ensure GTK_IM_MODULE=fcitx
+    echo "通过 命名空间读不到"
+else
+    echo "跳过 命名空间读不到：当前用户能读 1 号进程" >&2
+fi
+rm -f "$root/pids"
 
 # ---- 安装和卸载入口：直接调用函数 ----
 
@@ -435,9 +504,9 @@ echo "通过 removed 不强杀"
 # ---- 以 root 运行：在 bwrap 的命名空间中，/run 为空，不影响本机 ----
 
 cat >"$root/as-root.sh" <<'SH'
-set -eu
+set -eEu
 root=$1
-trap 'echo "失败：root 用例第 $LINENO 行" >&2' ERR
+trap 'echo "失败：root 用例第 $LINENO 行"; cat "$root/calls" "$root/output"' ERR
 [[ $EUID == 0 ]]
 export NEXTALK_RUNTIME_ROOT="$root/root-run" NEXTALK_FCITX5="$root/bin/fcitx5" NEXTALK_ADDON_CONF="$root/nextalk.conf"
 export NEXTALK_EXIT_WAIT=50 PATH="$root/bin:/usr/bin:/bin"
@@ -486,8 +555,8 @@ if run_as 0 root touch "$root/ran"; then exit 1; fi
 
 # 命名空间里只有一个 uid，混合身份用内核格式的 status 文件检查。/proc/.. 即根目录。
 check_ids() {
-    printf 'Name:\tfcitx5\nUid:\t%s\nGid:\t0\t0\t0\t0\n' "$1" >"$root/status"
-    trusted_uid "..$root" 2>>"$root/output"
+    printf 'Name:\tfcitx5\nUid:\t%s\nGid:\t0\t0\t0\t0\n' "$1" >"$root/owned/status"
+    trusted_uid "..$root/owned" 2>>"$root/output"
 }
 [[ $(check_ids $'65534\t65534\t65534\t65534') == 65534 ]]
 for ids in $'0\t0\t0\t0' $'65534\t0\t0\t0' $'0\t65534\t65534\t65534' $'65534\t1\t1\t1' $'65534\t1\t65534\t65534' \
@@ -495,6 +564,20 @@ for ids in $'0\t0\t0\t0' $'65534\t0\t0\t0' $'0\t65534\t65534\t65534' $'65534\t1\
     if [[ -n $(check_ids "$ids") ]]; then exit 1; fi
 done
 echo "通过 root 身份不一致的进程"
+
+# setuid 程序把四个 uid 都换成了 65534，环境仍是调用者的：environ 不归 65534 所有。
+printf 'Uid:\t65534\t65534\t65534\t65534\n' >"$root/borrowed/status"
+echo "2 (fcitx5) S 1" >"$root/borrowed/stat"
+printf 'XDG_RUNTIME_DIR=/usr\0DISPLAY=remote:1\0' >"$root/borrowed/environ"
+mv "$root/pids" "$root/pids.saved"
+echo "..$root/borrowed" >"$root/pids"
+for action in main removed; do
+    $action >"$root/output" 2>&1
+    untouched
+    grep -q '跳过.*Skipped' "$root/output"
+done
+mv "$root/pids.saved" "$root/pids"
+echo "通过 root 借用环境的进程"
 
 # 目录属于 uid 0，进程和标记却声称属于 65534。
 trusted_uid() { echo 65534; }
@@ -512,6 +595,22 @@ echo "通过 root 他人的运行时目录"
 # 对照：身份和目录都一致时会停止原进程，并切换到该用户启动。/usr 在命名空间中属于 65534。
 kill "$old"
 impostor /usr
+# 缺少切换用户的工具或 setsid 时不停止原进程。
+mkdir "$root/tools"
+for tool in awk bash cat cut env getent head id readlink rm sh sleep stat timeout tr; do
+    ln -s "$(command -v "$tool")" "$root/tools/$tool"
+done
+for tool in pgrep systemd-run; do ln -s "$root/bin/$tool" "$root/tools/$tool"; done
+for present in setsid runuser sudo; do
+    ln -s "$(command -v "$present")" "$root/tools/$present"
+    for action in main removed; do
+        (PATH="$root/tools"; $action) >"$root/output" 2>&1
+        untouched
+        grep -q '未重启.*Did not restart' "$root/output"
+    done
+    rm "$root/tools/$present"
+done
+echo "通过 root 缺少工具"
 main >"$root/output" 2>&1
 if process_running "$old"; then exit 1; fi
 grep -q 'unexpected runuser' "$root/calls"
@@ -556,22 +655,43 @@ rm "$root/pids"
 touch "$root/broken"
 if in_terminal; then exit 1; fi
 rm "$root/broken"
-# setsid 不可用时仍能启动。
+# setsid 不能用时不启动，不退回到有终端的方式。
 printf '#!/bin/bash\nexit 127\n' >"$root/terminal/setsid"
 chmod +x "$root/terminal/setsid"
-in_terminal
-[[ $(tail -n 1 "$root/calls") == daemon* ]]
-process_running "$(cat "$root/pids")"
+if in_terminal; then exit 1; fi
+[[ ! -s "$root/calls" ]]
 echo "通过 root 终端隔离"
 SH
 sandbox=(bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc
     --tmpfs /run --bind "$root" "$root")
 # 脚本用固定 PATH 启动程序，把系统中的 systemd-run 也换成替身。
+# 系统文件在命名空间中属于 65534，借来当作属于该用户的 environ。
+mkdir -p "$root/owned" "$root/borrowed"
+: >"$root/owned/environ"
+sandbox+=(--ro-bind /etc/passwd "$root/owned/environ")
 if [[ -e /usr/bin/systemd-run ]]; then sandbox+=(--ro-bind "$root/bin/systemd-run" /usr/bin/systemd-run); fi
 rm -f "$root/pids"
 if "${sandbox[@]}" true 2>/dev/null; then
     "${sandbox[@]}" bash "$root/as-root.sh" "$root"
     rm -f "$root/pids"
+    # 真实的不可转储进程（setuid 程序切换身份后就是这样）：environ 不归它的 uid 所有。
+    cat >"$root/dump.sh" <<'SH'
+set -eu
+source packaging/restart-fcitx5.sh
+for dumpable in 1 0; do
+    python3 -c 'import ctypes, sys, time
+ctypes.CDLL(None).prctl(4, int(sys.argv[1]), 0, 0, 0)
+print(flush=True)
+time.sleep(600)' $dumpable >"$1/ready$dumpable" &
+    until [[ -s "$1/ready$dumpable" ]]; do sleep 0.05; done
+    code=0
+    environ_owned $! "$EUID" || code=1
+    [[ $code != "$dumpable" ]]
+done
+SH
+    bwrap --unshare-user --uid 1000 --gid 1000 --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc \
+        --bind "$root" "$root" bash "$root/dump.sh" "$root"
+    echo "通过 不可转储进程"
 else
     echo "跳过 root 用例：bwrap 不可用" >&2
 fi
@@ -620,7 +740,8 @@ package() {
 }
 echo 1 >"$root/pids"
 for kind in deb rpm arch; do
-    printf 'echo "$0 $*" >>"%s"\n' "$root/script-calls" >"$root/opt/restart-fcitx5.sh"
+    # 脚本给出提示并失败时，包的卸载仍要成功。
+    printf 'echo "$0 $*" >>"%s"\necho 恢复提示\nexit 1\n' "$root/script-calls" >"$root/opt/restart-fcitx5.sh"
     : >"$root/script-calls"
     if [[ $kind != arch ]]; then
         # 升级时不复制，也不重启。
@@ -633,6 +754,7 @@ for kind in deb rpm arch; do
     # 包文件此时已删除，只能用副本。
     rm "$root/opt/restart-fcitx5.sh"
     package $kind-after
+    grep -q 恢复提示 "$root/output"
     [[ $(cat "$root/script-calls") == "$root/run-nextalk/restart-fcitx5.sh --removed" ]]
     [[ ! -e "$root/run-nextalk" ]]
     # 副本不存在时不报错，只提示重新登录。

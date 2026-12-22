@@ -27,11 +27,9 @@ EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
 
 # 以目标用户身份执行。root 不直接操作用户目录中的文件，以免被符号链接引到别处。
 # 会话变量由用户控制，目标为 root 时一律拒绝，不把它们用于 root 身份的命令。
-# setsid 使命令脱离安装者的终端，用户的程序无法向 root 的终端注入输入。setsid 不可用时
-# 仍要执行，否则 fcitx5 停掉后起不来。
+# setsid 使命令脱离安装者的终端，用户的程序无法向 root 的终端注入输入。
 run_as() {
     local uid=$1 user=$2
-    local -a detach=(setsid -w)
     shift 2
     if [[ "$uid" == 0 ]]; then
         return 1
@@ -39,17 +37,31 @@ run_as() {
         "$@"
         return
     fi
-    setsid -w true 2>/dev/null </dev/null || detach=()
     if command -v runuser >/dev/null; then
-        "${detach[@]}" runuser -u "$user" -- "$@"
+        setsid -w runuser -u "$user" -- "$@"
     else
-        "${detach[@]}" sudo -u "$user" -- "$@"
+        setsid -w sudo -u "$user" -- "$@"
     fi
+}
+
+# run_as 能否切换到该用户。必须在停掉 fcitx5 之前确认。
+can_run_as() {
+    if [[ "$1" == "$EUID" ]]; then return 0; fi
+    if { command -v runuser || command -v sudo; } >/dev/null &&
+        setsid -w true 2>/dev/null </dev/null; then return 0; fi
+    echo "Nextalk: 未重启 uid $1 的 Fcitx5，缺少 runuser（或 sudo）或 setsid，请手动重启 / Did not restart Fcitx5 of uid $1, runuser (or sudo) or setsid is missing, restart it manually" >&2
+    return 1
 }
 
 # 进程名可以伪造：用户能用名为 fcitx5 的链接运行 setuid 程序，得到有效 uid 为 0、环境却由
 # 自己控制的进程。只有四个 uid 一致且不是 root 时才输出 uid，否则不碰该进程。
+# setuid 程序还能把四个 uid 都换成另一个普通用户，此时环境仍由原来的调用者控制，但进程不可
+# 转储，environ 归 root 所有，因此以 root 运行时再核对它的属主。带文件能力的 fcitx5 也会被跳过。
 # 不核对 /proc/PID/exe，包装脚本和升级后被替换的程序都对不上。
+environ_owned() {
+    [[ $(stat -c %u "/proc/$1/environ" 2>/dev/null) == "$2" ]]
+}
+
 trusted_uid() {
     local key='' real='' effective='' saved='' fs=''
     while read -r key real effective saved fs; do
@@ -60,6 +72,12 @@ trusted_uid() {
     if [ "$real" = 0 ] || [ "$real" != "$effective" ] ||
         [ "$real" != "$saved" ] || [ "$real" != "$fs" ]; then
         echo "Nextalk: 已跳过以 root 或混合身份运行的 Fcitx5 (PID $1)，请手动重启 / Skipped Fcitx5 running as root or with mixed user IDs, restart it manually" >&2
+        return 1
+    fi
+    if ((EUID == 0)) && ! environ_owned "$1" "$real"; then
+        # 核对期间退出的进程不提示。
+        [[ ! -e "/proc/$1/environ" ]] ||
+            echo "Nextalk: 已跳过无法确认环境来源的 Fcitx5 (PID $1)，请手动重启 / Skipped Fcitx5 whose environment cannot be trusted, restart it manually" >&2
         return 1
     fi
     echo "$real"
@@ -106,22 +124,34 @@ process_running() {
         [[ "${state##*) }" != Z* && "${state##*) }" != X* ]]
 }
 
+# 进程是否在其他 PID 命名空间，例如宿主机上看到的容器内 fcitx5。读不到时不当成不同。
+foreign_process() {
+    local mine theirs
+    mine=$(readlink /proc/self/ns/pid 2>/dev/null)
+    theirs=$(readlink "/proc/$1/ns/pid" 2>/dev/null)
+    [[ -n "$mine" && -n "$theirs" && "$mine" != "$theirs" ]]
+}
+
 # 无法检查进程时按“在运行”处理，宁可不启动。
 fcitx_running() {
     local other pids code=0
     pids=$(pgrep -u "$1" -x fcitx5) || code=$?
     ((code <= 1)) || return 0
     for other in $pids; do
-        process_running "$other" && return 0
+        process_running "$other" && ! foreign_process "$other" && return 0
     done
     return 1
 }
 
 # 新实例启动后的确认。
 wait_for_start() {
+    local i
     if ((removing)); then
-        sleep 0.5
-        fcitx_running "$1"
+        # 多看一会儿，新进程可能启动后很快退出。
+        for i in 1 2 3 4 5; do
+            sleep 0.3
+            fcitx_running "$1" || return 1
+        done
     else
         wait_for_plugin "$2"
     fi
@@ -224,9 +254,9 @@ drop_pending() {
     run_as "$1" "$2" rm -f -- "$3" </dev/null >/dev/null 2>&1 || true
 }
 
-# 返回 2 表示没有动原进程，已给出原因。
+# 返回 1 无法确认就绪，2 已说明原因，3 停掉后没能重新启动。
 restart_session() {
-    local pid=$1 uid=$2 user=$3 runtime i
+    local pid=$1 uid=$2 user=$3 runtime i code=0
     [[ -r /proc/$pid/environ ]] || return 1
     local -a session=()
     read_session < "/proc/$pid/environ" || return 1
@@ -237,7 +267,7 @@ restart_session() {
     fi
     getent passwd "$uid" >/dev/null || return 1
     # 必须在停掉原进程之前确认，否则停掉后无法启动。
-    runtime_owned "$uid" "$runtime" || return 2
+    runtime_owned "$uid" "$runtime" && can_run_as "$uid" || return 2
     # 卸载后没有程序会再读标记。
     if ((!removing)); then save_pending "$uid" "$user" "$runtime" "${session[@]}"; fi
     # 等旧实例清理完套接字再启动，避免两个实例互删端点。
@@ -251,10 +281,15 @@ restart_session() {
         sleep 0.1
     done
     if process_running "$pid"; then
-        echo "Nextalk: Fcitx5 退出超时，请在退出后运行 fcitx5 -d / Fcitx5 is still exiting, run fcitx5 -d once it has exited" >&2
-        return 1
+        echo "Nextalk: Fcitx5 退出超时，请在它退出后运行 fcitx5 -d 或重新登录 / Fcitx5 is still exiting, once it has exited run fcitx5 -d or log in again" >&2
+        return 2
     fi
-    launch_session "$uid" "$user" "${session[@]}" || return 1
+    launch_session "$uid" "$user" "${session[@]}" || code=$?
+    case $code in
+        0) ;;
+        1) return 3 ;;
+        *) return 1 ;;
+    esac
     drop_pending "$uid" "$user" "$runtime/$PENDING_NAME"
 }
 
@@ -268,7 +303,7 @@ resume_pending() {
         uid=${runtime##*/}
         # 不含 uid 0：root 会话的 Fcitx5 不处理。
         [[ "$uid" =~ ^[1-9][0-9]*$ ]] && user=$(id -nu "$uid" 2>/dev/null) || continue
-        runtime_owned "$uid" "$runtime" || continue
+        runtime_owned "$uid" "$runtime" && can_run_as "$uid" || continue
         if ((removing)) || fcitx_running "$uid"; then
             drop_pending "$uid" "$user" "$file"
             continue
@@ -295,6 +330,7 @@ restart_all() {
     pids=$(pgrep -x fcitx5) || true
     resume_pending
     for pid in $pids; do
+        if foreign_process "$pid"; then continue; fi
         uid=$(trusted_uid "$pid") || continue
         user=$(id -nu "$uid") || continue
         code=0
@@ -303,8 +339,8 @@ restart_all() {
             ?2) ;;
             00) echo "Nextalk: Fcitx5 插件已就绪 ($user) / Fcitx5 plugin ready" ;;
             10) echo "Nextalk: 已重启 Fcitx5 ($user) / Fcitx5 restarted" ;;
-            0*) echo "Nextalk: 无法确认 Fcitx5 插件已就绪 ($user)，请检查输入法 / Check Fcitx5 and the Nextalk addon" >&2 ;;
-            *) echo "Nextalk: 未能重启 Fcitx5 ($user)，请重新登录 / Could not restart Fcitx5, log in again" >&2 ;;
+            01) echo "Nextalk: 无法确认 Fcitx5 插件已就绪 ($user)，请检查输入法 / Check Fcitx5 and the Nextalk addon" >&2 ;;
+            *) echo "Nextalk: Fcitx5 未能重新启动 ($user)，请以该用户运行 fcitx5 -d 或重新登录 / Fcitx5 did not restart, as that user run fcitx5 -d or log in again" >&2 ;;
         esac
     done
     return 0
