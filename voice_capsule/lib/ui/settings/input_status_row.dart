@@ -118,7 +118,7 @@ class _InputStatusRowState extends State<InputStatusRow> {
                 data?['fcitxStatus'] == 'stale') &&
             (widget.mode == InjectionMode.auto ||
                 widget.mode == InjectionMode.native) &&
-            FcitxLauncher.instance.expected;
+            data?['fcitxRecoverable'] == true;
         final note = busy
             ? tr('正在检测…', 'Checking…')
             : data == null

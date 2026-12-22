@@ -55,4 +55,29 @@ void main() {
       expect(find.textContaining(text), findsOneWidget);
     }
   });
+
+  testWidgets('只在可以恢复且插件缺失时显示启动按钮', (tester) async {
+    for (final (status, recoverable, shown) in [
+      ('missing', true, true),
+      ('stale', true, true),
+      ('missing', false, false),
+      ('stale', false, false),
+      ('unknown', true, false),
+      ('listening', true, false),
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: InputStatusRow(
+        key: ValueKey('$status$recoverable'),
+        isZh: true,
+        mode: InjectionMode.auto,
+        authorized: false,
+        probe: () async =>
+            {'fcitxStatus': status, 'fcitxRecoverable': recoverable},
+      ))));
+      await tester.pumpAndSettle();
+      expect(find.text('启动 Fcitx5'), shown ? findsOneWidget : findsNothing,
+          reason: '$status $recoverable');
+    }
+  });
 }

@@ -50,7 +50,7 @@ def worker(old, new):
             wait(lambda: Path(SOCKET).is_socket())
             with connect():
                 install(new / "libnextalk.so", new / "nextalk.conf")
-                # 使用实际退出等待、启动和就绪检查。替换用户切换器，限定到私有会话。
+                # 使用实际退出等待、启动和就绪检查。替换启动命令，限定到私有会话。
                 start = time.monotonic()
                 sp.run(
                     [
@@ -59,8 +59,9 @@ def worker(old, new):
                         """
                     source "$1"
                     pgrep() { return 1; }
-                    runuser() {
-                        [[ "${*: -2}" == 'fcitx5 -d' ]] || return 1
+                    # 脚本经 env -i 启动 fcitx5，在此换成带隔离参数的前台实例。
+                    env() {
+                        [[ "${*: -1}" == -d ]] || return 1
                         fcitx5 -D "$disable" </dev/null &
                         echo "$!" > new.pid
                     }
@@ -70,7 +71,7 @@ def worker(old, new):
                         ROOT / "packaging/restart-fcitx5.sh",
                         str(proc.pid),
                     ],
-                    env=dict(os.environ, disable=DISABLE, NEXTALK_PENDING_DIR="pending"),
+                    env=dict(os.environ, disable=DISABLE),
                     check=True,
                     timeout=55,
                 )

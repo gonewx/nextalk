@@ -19,6 +19,12 @@ case "$1" in
         # Clean symlinks
         rm -f /usr/bin/nextalk /usr/bin/nextalk-toggle
 
+        # 插件文件删除后（postrm）才重启 Fcitx5，届时安装目录已不在，先留一份脚本
+        if [ "$1" = remove ]; then
+            install -d -m 700 /run/nextalk &&
+                install -D -m 700 /opt/nextalk/restart-fcitx5.sh /run/nextalk/restart-fcitx5.sh || true
+        fi
+
         echo ""
         echo "═══════════════════════════════════════════════════════════"
         if is_chinese; then

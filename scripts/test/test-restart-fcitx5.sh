@@ -2,10 +2,75 @@
 # 隔离安装钩子：只使用临时目录中的 Unix 套接字，不操作桌面输入法。
 set -eu
 cd "$(dirname "$0")/../.."
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-export NEXTALK_PENDING_DIR="$work/pending"
+uid=$(id -u) user=$(id -un)
+root=$(mktemp -d)
+# 与真实布局一致：<运行时根目录>/<uid>。
+work="$root/run/$uid"
+marker="$work/nextalk-fcitx5.pending"
+mkdir -p "$work" "$root/bin"
+cleanup() {
+    local pid
+    # 不显示被结束的后台任务。
+    exec 2>/dev/null
+    # 只结束本测试记录过的进程。
+    while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done <"$root/started"
+    rm -rf "$root"
+}
+: >"$root/started"
+trap cleanup EXIT
+trap 'echo "失败：第 $LINENO 行" >&2' ERR
+export NEXTALK_RUNTIME_ROOT="$root/run" NEXTALK_FCITX5="$root/bin/fcitx5" NEXTALK_ADDON_CONF="$root/nextalk.conf"
+: >"$NEXTALK_ADDON_CONF"
+
+# 在后台监听一个套接字，不占用调用者的输出。
+cat >"$root/listen.py" <<'PY'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1].replace("@", "\0", 1))
+s.listen()
+time.sleep(float(sys.argv[2]))
+PY
+listen() {
+    python3 "$root/listen.py" "$1" 600 </dev/null >/dev/null 2>&1 &
+    listener=$!
+    echo "$listener" >>"$root/started"
+    for i in {1..200}; do
+        awk -v path="$1" '$4 == "00010000" && $8 == path { found=1 } END { exit !found }' /proc/net/unix && return 0
+        sleep 0.05
+    done
+    echo "测试监听者没有启动" >&2
+    return 1
+}
+stop_listener() {
+    kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+listen "$work/wayland-test"
+display=$listener
+
+# 独立运行脚本时使用的替身。脚本会用固定 PATH 清空环境，因此假的 fcitx5 写死路径。
+cat >"$root/bin/pgrep" <<SH
+#!/bin/bash
+cat "$root/pids" 2>/dev/null
+[[ -s "$root/pids" ]]
+SH
+cat >"$root/bin/fcitx5" <<SH
+#!/bin/bash
+echo "daemon \$*" >>"$root/calls"
+printf '%s\n' "\${WAYLAND_DISPLAY:-}" >"$root/launched-display"
+[[ ! -e "$root/broken" ]] || exit 1
+# 与真实守护进程一样继承标准输出，且比调用者活得更久。
+python3 "$root/listen.py" "$work/nextalk-fcitx5.sock" 30 &
+echo \$! >"$root/plugin-pid"
+echo \$! >>"$root/started"
+SH
+for name in systemd-run runuser sudo; do
+    printf '#!/bin/bash\necho "unexpected %s" >>"%s"\nexit 1\n' "$name" "$root/calls" >"$root/bin/$name"
+done
+chmod +x "$root"/bin/*
+
 source packaging/restart-fcitx5.sh
+OLD_PENDING_DIR="$root/old-pending"
 
 # 已退出的插件也会留下同名文件。
 python3 - "$work/nextalk-fcitx5.sock" <<'PY'
@@ -14,12 +79,149 @@ s = socket.socket(socket.AF_UNIX)
 s.bind(sys.argv[1])
 PY
 if plugin_ready "$work"; then echo "误判残留 socket" >&2; exit 1; fi
+rm "$work/nextalk-fcitx5.sock"
 
-# 模拟有用户总线的桌面，但绝不向真实的总线发请求。
-mv "$work/nextalk-fcitx5.sock" "$work/bus"
-systemd-run() { exit 2; }
-pgrep() { return 1; }
-runuser() {
+# ---- 应用入口：作为独立进程运行。运行时目录中没有 bus，不会走到用户服务管理器 ----
+
+entry() {
+    local action=$1
+    shift
+    command env -i PATH="$root/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="$work" \
+        NEXTALK_RUNTIME_ROOT="$NEXTALK_RUNTIME_ROOT" NEXTALK_FCITX5="$NEXTALK_FCITX5" \
+        NEXTALK_ADDON_CONF="$NEXTALK_ADDON_CONF" "$@" /bin/bash packaging/restart-fcitx5.sh "$action"
+}
+# expect <退出码> <启动次数> <入口> [环境变量…]
+expect() {
+    local want=$1 starts=$2 code=0
+    shift 2
+    : >"$root/calls"
+    entry "$@" >"$root/output" 2>&1 || code=$?
+    if [[ $code != "$want" || $(wc -l <"$root/calls") != "$starts" ]] || grep -q unexpected "$root/calls"; then
+        echo "$*：退出码 $code（应为 $want），启动记录：" >&2
+        cat "$root/calls" "$root/output" >&2
+        return 1
+    fi
+}
+stop_plugin() {
+    kill "$(cat "$root/plugin-pid")"
+    rm -f "$root/plugin-pid" "$work/nextalk-fcitx5.sock"
+}
+mark() { printf '%s\0' "XDG_RUNTIME_DIR=$work" "$@" >"$marker"; }
+
+listen "$work/nextalk-fcitx5.sock"
+expect 0 0 --ensure GTK_IM_MODULE=fcitx
+expect 3 0 --check GTK_IM_MODULE=fcitx
+stop_listener "$listener"
+rm "$work/nextalk-fcitx5.sock"
+echo "通过 ensure 已就绪"
+
+expect 0 0 --check GTK_IM_MODULE=fcitx
+# 只判断，不改动标记。
+mark WAYLAND_DISPLAY=gone
+expect 3 0 --check
+[[ -f "$marker" ]]
+mark WAYLAND_DISPLAY=wayland-test
+expect 0 0 --check
+[[ -f "$marker" ]]
+rm "$marker"
+expect 3 0 --check
+echo "通过 check"
+
+for setting in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx; do
+    expect 0 1 --ensure "$setting" WAYLAND_DISPLAY=wayland-test
+    plugin_ready "$work"
+    [[ $(cat "$root/launched-display") == wayland-test && ! -e "$marker" ]]
+    stop_plugin
+done
+# GNOME 会给没有设置的变量补上 ibus，只要有一项要求 fcitx 就仍按 fcitx 处理。
+expect 0 1 --ensure GTK_IM_MODULE=fcitx XMODIFIERS=@im=ibus
+stop_plugin
+echo "通过 ensure 恢复"
+
+mark WAYLAND_DISPLAY=wayland-test
+expect 0 1 --ensure WAYLAND_DISPLAY="$work/wayland-test"
+# 启动时用当前会话的变量，不用标记里的旧值。
+[[ $(cat "$root/launched-display") == "$work/wayland-test" && ! -e "$marker" ]]
+stop_plugin
+expect 3 0 --ensure
+echo "通过 ensure 仅有标记"
+
+for setting in GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus; do
+    mark WAYLAND_DISPLAY=wayland-test
+    expect 3 0 --ensure "$setting"
+    [[ ! -e "$marker" ]]
+done
+echo "通过 ensure 改用 ibus"
+
+# 套接字文件还在但没有监听者，和完全没有显示信息，都算过期。
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/wayland-gone"
+for setting in WAYLAND_DISPLAY=wayland-gone WAYLAND_DISPLAY=missing DISPLAY=:97531 LANG=C; do
+    mark "$setting"
+    expect 3 0 --ensure
+    [[ ! -e "$marker" ]]
+done
+echo "通过 ensure 标记过期"
+
+listen "@/tmp/.X11-unix/X97531"
+for name in :97531 :97531.0 unix:97531 remote:97532; do
+    display_alive "$work" "DISPLAY=$name"
+done
+stop_listener "$listener"
+if display_alive "$work" DISPLAY=:97531; then exit 1; fi
+echo "通过 X11 显示判断"
+
+sleep 600 &
+echo $! | tee -a "$root/started" >"$root/pids"
+mark WAYLAND_DISPLAY=wayland-test
+expect 3 0 --ensure GTK_IM_MODULE=fcitx
+expect 3 0 --check GTK_IM_MODULE=fcitx
+# 它可能正是安装时没能及时退出的旧进程，标记要留到它退出之后。
+[[ -f "$marker" ]]
+kill "$(cat "$root/pids")"
+rm "$root/pids" "$marker"
+echo "通过 ensure 已有进程"
+
+expect 3 0 --ensure GTK_IM_MODULE=fcitx NEXTALK_FCITX5="$root/missing"
+expect 3 0 --ensure GTK_IM_MODULE=fcitx NEXTALK_ADDON_CONF="$root/missing"
+# 无法检查进程时宁可不启动。
+mv "$root/bin/pgrep" "$root/pgrep"
+printf '#!/bin/bash\nexit 2\n' >"$root/bin/pgrep"
+chmod +x "$root/bin/pgrep"
+expect 3 0 --ensure GTK_IM_MODULE=fcitx
+mv "$root/pgrep" "$root/bin/pgrep"
+echo "通过 ensure 缺少文件"
+
+touch "$root/broken"
+mark WAYLAND_DISPLAY=wayland-test
+expect 1 1 --ensure GTK_IM_MODULE=fcitx
+[[ -f "$marker" ]]
+rm "$root/broken" "$marker"
+echo "通过 ensure 启动失败"
+
+: >"$root/calls"
+export root work
+export -f entry
+timeout 8 bash -c 'x=$(entry --ensure GTK_IM_MODULE=fcitx 2>&1)'
+kill -0 "$(cat "$root/plugin-pid")"
+[[ $(wc -l <"$root/calls") == 1 ]]
+stop_plugin
+echo "通过 ensure 立即返回"
+
+expect 2 0 --unknown
+echo "通过 未知参数"
+
+# ---- 安装和卸载入口：直接调用函数 ----
+
+# 模拟有用户总线的桌面，但绝不向真实的总线发请求。脚本经 env -i 启动程序，在此截住。
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/bus"
+systemd-run() { echo unexpected >>"$work/calls"; return 1; }
+runuser() { echo unexpected >>"$work/calls"; return 1; }
+running=''
+pgrep() {
+    [[ -n "$running" ]] && process_running "$running" || return 1
+    echo "$running"
+}
+env() {
     if [[ " $* " == *' systemd-run '* ]]; then
         echo service >>"$work/calls"
         [[ "$mode" != unavailable ]] || return 1
@@ -28,28 +230,36 @@ runuser() {
         echo daemon >>"$work/calls"
         [[ "$mode" != unavailable ]] || return 1
     fi
-    python3 - "$work/nextalk-fcitx5.sock" <<'PY' &
-import socket, sys, time
-s = socket.socket(socket.AF_UNIX)
-s.bind(sys.argv[1])
-s.listen()
-time.sleep(10)
-PY
-    listener=$!
+    if [[ "$mode" == removed ]]; then
+        # 插件已经删除，只有进程，没有套接字。
+        sleep 600 &
+        listener=$!
+        running=$listener
+    else
+        python3 "$root/listen.py" "$work/nextalk-fcitx5.sock" 600 &
+        listener=$!
+    fi
+    echo "$listener" >>"$root/started"
+}
+# 启动带会话环境的旧进程，等它完成 exec，避免误读父进程的环境。
+start_old() {
+    command env -i XDG_RUNTIME_DIR="$work" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/bus" \
+        WAYLAND_DISPLAY=wayland-test SECRET_TOKEN=do-not-save "$@" &
+    old=$!
+    echo "$old" >>"$root/started"
+    for i in {1..200}; do
+        grep -zqxF "XDG_RUNTIME_DIR=$work" "/proc/$old/environ" 2>/dev/null &&
+            [[ $(cat "/proc/$old/comm") == sleep ]] && return 0
+        sleep 0.05
+    done
+    return 1
 }
 
 for mode in service exited unavailable; do
     listener=''
     : > "$work/calls"
-    env -i XDG_RUNTIME_DIR="$work" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/bus" sleep 30 &
-    old=$!
-    # 等子进程完成 exec，避免误读父进程的会话环境。
-    for i in {1..100}; do
-        grep -zqxF "XDG_RUNTIME_DIR=$work" "/proc/$old/environ" && break
-        sleep 0.01
-    done
-    grep -zqxF "XDG_RUNTIME_DIR=$work" "/proc/$old/environ"
-    if restart_session "$old" "$(id -u)" "$(id -un)"; then
+    start_old sleep 30
+    if restart_session "$old" "$uid" "$user"; then
         [[ "$mode" != unavailable ]]
         plugin_ready "$work"
     else
@@ -62,61 +272,177 @@ for mode in service exited unavailable; do
     fi
     # 只有停掉后未能拉起时才留下标记。
     if [[ "$mode" == unavailable ]]; then
-        [[ -f "$NEXTALK_PENDING_DIR/$(id -u)" ]]
+        [[ -f "$marker" ]]
     else
-        [[ ! -e "$NEXTALK_PENDING_DIR/$(id -u)" ]]
+        [[ ! -e "$marker" ]]
     fi
     if [[ -n "$listener" ]]; then
-        kill "$listener"
-        wait "$listener" || true
+        stop_listener "$listener"
         rm "$work/nextalk-fcitx5.sock"
     fi
     echo "通过 $mode"
 done
 
-# 上次安装留下的标记：同一登录周期内按原环境补起并删除标记。
+# 标记只给本人读，只含白名单中的会话变量，没有时间戳。
+[[ $(stat -c %a "$marker") == 600 ]]
+[[ $(tr '\0' '\n' <"$marker" | sort) == "$(printf '%s\n' "DBUS_SESSION_BUS_ADDRESS=unix:path=$work/bus" "WAYLAND_DISPLAY=wayland-test" "XDG_RUNTIME_DIR=$work" | sort)" ]]
+# 旧文件权限过宽或是符号链接时，不沿用也不跟随。
+echo untouched >"$root/victim"
+chmod 644 "$root/victim"
+cp -p "$marker" "$root/saved"
+ln -sf "$root/victim" "$marker"
+save_pending "$uid" "$user" "$work" "WAYLAND_DISPLAY=wayland-test"
+[[ ! -L "$marker" && $(stat -c %a "$marker") == 600 && $(cat "$root/victim") == untouched ]]
+cp -p "$root/saved" "$marker"
+echo "通过 标记权限"
+
+# 目标用户不是当前用户时，标记的读、写、删都交给 runuser，没有时用 sudo。
+(
+    runuser() { echo "runuser $1 $2 $3" >>"$root/identity"; cat >/dev/null; }
+    other=$((uid + 1))
+    save_pending "$other" somebody "$work" A=1
+    load_pending "$other" somebody "$marker" </dev/null
+    drop_pending "$other" somebody "$marker" </dev/null
+    [[ $(cat "$root/identity") == $'runuser -u somebody --\nrunuser -u somebody --\nrunuser -u somebody --' ]]
+)
+cmp "$root/saved" "$marker"
+echo "通过 以目标用户操作标记"
+
+# 读取时再过滤一次，标记中的其他变量不会传给 fcitx5。
+printf '%s\0' LD_PRELOAD=/tmp/x.so "XDG_RUNTIME_DIR=$work" PATH=/tmp >"$marker"
+load_pending "$uid" "$user" "$marker"
+[[ "${session[*]}" == "XDG_RUNTIME_DIR=$work" ]]
+cp -p "$root/saved" "$marker"
+echo "通过 标记白名单"
+
+# 上次安装留下的标记：显示服务仍在时按原环境补起并删除标记。
 mode=service listener=''
 : > "$work/calls"
 resume_pending
 [[ $(cat "$work/calls") == service ]]
 plugin_ready "$work"
-[[ ! -e "$NEXTALK_PENDING_DIR/$(id -u)" ]]
-kill "$listener"
-wait "$listener" || true
+[[ ! -e "$marker" ]]
+stop_listener "$listener"
 rm "$work/nextalk-fcitx5.sock"
 echo "通过 恢复标记"
 
-# 运行时目录已重建（重新登录）的旧标记直接丢弃，不启动输入法。
-printf '%s\0' stale "XDG_RUNTIME_DIR=$work" >"$NEXTALK_PENDING_DIR/$(id -u)"
+# 显示服务已不在（注销后运行时目录没有清空）的旧标记直接丢弃，不启动输入法。
+mark WAYLAND_DISPLAY=wayland-gone
 : > "$work/calls"
 resume_pending
-[[ ! -s "$work/calls" && ! -e "$NEXTALK_PENDING_DIR/$(id -u)" ]]
+[[ ! -s "$work/calls" && ! -e "$marker" ]]
 echo "通过 丢弃过期标记"
 
 # 重现 0.8.0 事故：旧实例迟迟不退出，脚本超时放弃。标记必须留到下一次安装，
 # 届时旧实例已退出，按原环境补起。
-stubborn=''
-pgrep() {
-    [[ -n "$stubborn" ]] && process_running "$stubborn" || return 1
-    echo "$stubborn"
-}
 EXIT_WAIT=5
-env -i XDG_RUNTIME_DIR="$work" DBUS_SESSION_BUS_ADDRESS="unix:path=$work/bus" \
-    bash -c 'trap "" TERM; exec sleep 30' &
-stubborn=$!
-for i in {1..100}; do
-    grep -zqxF "XDG_RUNTIME_DIR=$work" "/proc/$stubborn/environ" 2>/dev/null && break
-    sleep 0.01
-done
+start_old bash -c 'trap "" TERM; exec sleep 600'
+running=$old
 mode=service listener=''
 : > "$work/calls"
+mkdir -p "$OLD_PENDING_DIR"
+: >"$OLD_PENDING_DIR/$uid"
 main 2>/dev/null
-[[ ! -s "$work/calls" && -f "$NEXTALK_PENDING_DIR/$(id -u)" ]]
-kill -9 "$stubborn"
-wait "$stubborn" || true
+[[ ! -s "$work/calls" && -f "$marker" ]]
+# v0.8.2、v0.8.3 的旧标记目录不再使用。
+[[ ! -e "$OLD_PENDING_DIR" ]]
+kill -9 "$old"
+wait "$old" 2>/dev/null || true
 main
-[[ $(cat "$work/calls") == service && ! -e "$NEXTALK_PENDING_DIR/$(id -u)" ]]
+[[ $(cat "$work/calls") == service && ! -e "$marker" ]]
 plugin_ready "$work"
-kill "$listener"
-wait "$listener" || true
+stop_listener "$listener"
+rm "$work/nextalk-fcitx5.sock"
 echo "通过 超时后下次安装恢复"
+
+# 卸载：插件已删除，只确认新进程在运行。以往留下的标记一并清除。
+start_old sleep 30
+running=$old
+mode=removed listener=''
+: > "$work/calls"
+mark WAYLAND_DISPLAY=wayland-test
+removed >"$root/output" 2>&1
+[[ $(cat "$work/calls") == service && ! -e "$marker" ]]
+if process_running "$old"; then exit 1; fi
+grep -q "已重启.*restarted" "$root/output"
+stop_listener "$listener"
+echo "通过 removed"
+
+start_old bash -c 'trap "" TERM; exec sleep 600'
+running=$old
+: > "$work/calls"
+removed >"$root/output" 2>&1
+process_running "$old"
+[[ ! -s "$work/calls" && ! -e "$marker" ]]
+grep -q '退出超时' "$root/output"
+kill -9 "$old"
+wait "$old" 2>/dev/null || true
+echo "通过 removed 不强杀"
+
+# ---- 三种包的安装脚本 ----
+
+scripts="$root/scripts"
+mkdir "$scripts"
+cp packaging/deb/{postinst,prerm,postrm} packaging/restart-fcitx5.sh "$scripts/"
+cp packaging/arch/nextalk.install "$scripts/arch"
+for section in posttrans preun postun; do
+    # 取出一段脚本，并还原模板中的 %% 转义。
+    awk -v name="%$section" '
+        /^%[a-z]/ { inside = ($1 == name); next }
+        inside { gsub(/%%/, "%"); print }
+    ' packaging/rpm/nextalk.spec.template >"$scripts/rpm-$section"
+    [[ -s "$scripts/rpm-$section" ]]
+done
+for file in "$scripts"/*; do
+    bash -n "$file"
+    if grep -Eq 'kill +-(9|KILL|s)' "$file"; then echo "${file##*/} 强制结束进程" >&2; exit 1; fi
+done
+echo "通过 安装脚本语法"
+
+# 实际执行各包的卸载脚本。先把系统路径换成临时目录，确认没有遗漏再运行。
+mkdir "$root/opt"
+for file in prerm postrm arch rpm-preun rpm-postun; do
+    sed -i "s#/usr/bin/nextalk#$root/usr-bin#g; s#/run/nextalk#$root/run-nextalk#g; s#/opt/nextalk#$root/opt#g" "$scripts/$file"
+    if grep -v '^ *#' "$scripts/$file" | grep -E '(^|[^A-Za-z0-9_.-])/(usr|opt|run|etc|var)/' >&2; then exit 1; fi
+done
+package() {
+    local step=$1
+    case "$step" in
+        deb-before) set -- "$scripts/prerm" remove ;;
+        deb-after) set -- "$scripts/postrm" remove ;;
+        deb-upgrade-before) set -- "$scripts/prerm" upgrade 9 ;;
+        deb-upgrade-after) set -- "$scripts/postrm" upgrade 9 ;;
+        rpm-before) set -- "$scripts/rpm-preun" 0 ;;
+        rpm-after) set -- "$scripts/rpm-postun" 0 ;;
+        rpm-upgrade-before) set -- "$scripts/rpm-preun" 1 ;;
+        rpm-upgrade-after) set -- "$scripts/rpm-postun" 1 ;;
+        arch-before) set -- -c 'source "$1"; pre_remove' arch "$scripts/arch" ;;
+        arch-after) set -- -c 'source "$1"; post_remove' arch "$scripts/arch" ;;
+    esac
+    command env -i PATH="$root/bin:/usr/bin:/bin" LANG=zh_CN.UTF-8 /bin/bash "$@" >"$root/output" 2>&1
+}
+echo 1 >"$root/pids"
+for kind in deb rpm arch; do
+    printf 'echo "$0 $*" >>"%s"\n' "$root/script-calls" >"$root/opt/restart-fcitx5.sh"
+    : >"$root/script-calls"
+    if [[ $kind != arch ]]; then
+        # 升级时不复制，也不重启。
+        package $kind-upgrade-before
+        package $kind-upgrade-after
+        [[ ! -e "$root/run-nextalk" && ! -s "$root/script-calls" ]]
+    fi
+    package $kind-before
+    [[ $(stat -c %a "$root/run-nextalk") == 700 && $(stat -c %a "$root/run-nextalk/restart-fcitx5.sh") == 700 ]]
+    # 包文件此时已删除，只能用副本。
+    rm "$root/opt/restart-fcitx5.sh"
+    package $kind-after
+    [[ $(cat "$root/script-calls") == "$root/run-nextalk/restart-fcitx5.sh --removed" ]]
+    [[ ! -e "$root/run-nextalk" ]]
+    # 副本不存在时不报错，只提示重新登录。
+    package $kind-before
+    package $kind-after
+    grep -q '重新登录' "$root/output"
+    [[ ! -e "$root/run-nextalk" ]]
+    [[ $(wc -l <"$root/script-calls") == 1 ]]
+    echo "通过 $kind 卸载脚本"
+done

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../utils/diagnostic_logger.dart';
 import 'fcitx_client.dart';
+import 'fcitx_launcher.dart';
 import 'gnome_inject_client.dart';
 import 'paste_portal.dart';
 import 'portal_hotkey_service.dart';
@@ -16,6 +17,7 @@ Future<Map<String, Object>> inputCapabilities() async {
   try {
     final status = await fcitx.availability();
     final socket = status == FcitxAvailability.listening;
+    final recoverable = !socket && await FcitxLauncher.instance.recoverable();
     final extension = await gnome.isAvailable();
     final xtest = await DesktopInput.probe('probe') != null;
     final keyboard = await PastePortal.instance.available();
@@ -28,6 +30,7 @@ Future<Map<String, Object>> inputCapabilities() async {
       'session': DesktopInput.wayland ? 'Wayland' : 'X11',
       'fcitxSocket': status != FcitxAvailability.missing,
       'fcitxStatus': status.name,
+      'fcitxRecoverable': recoverable,
       'gnomeExtension': extension,
       'inputHelper': DesktopInput.installed,
       'xtest': xtest,
@@ -95,6 +98,7 @@ Future<int> inputDoctor(
       '显示协议',
       'Fcitx5 套接字路径存在',
       'Fcitx5 监听状态',
+      '可启动 Fcitx5',
       'GNOME 扩展',
       '输入辅助程序',
       'XTest（仅 X11）',
