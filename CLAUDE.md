@@ -40,6 +40,7 @@ nextalk/
 
 **IPC 协议**: Unix Domain Socket (`$XDG_RUNTIME_DIR/nextalk-fcitx5.sock`)
 - 格式: `[4字节长度 LE] + [UTF-8 文本]`
+- v0.9.0 起另有扩展帧（长度最高位为 1），用于记住和核对输入位置，详见 `docs/architecture_zh.md` §4.1.1
 
 **FFI 架构**: 零拷贝音频流水线
 - PortAudio 采集 -> Dart `Pointer<Float>` -> Sherpa 推理 (同一内存指针)
