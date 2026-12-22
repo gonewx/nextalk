@@ -244,7 +244,7 @@ nextalk/
 
 v0.2.14 引入的 GNOME 扩展后端此前未在本文记录。自 v0.3.3（2026-11-01）起，注入链为 **Fcitx5 插件 socket → GNOME Shell 扩展（IBus 主 Panel → Main.inputMethod）→ 剪贴板**。`HotkeyController` 通过 `decideInjectBackend` 选择后端；Fcitx5 连接类错误也会先尝试 GNOME，再回退剪贴板。其他 Fcitx5 错误保留现有错误 UI 和文本保护流程。
 
-`GnomeInjectClient` 通过会话总线调用扩展 `nextalk@gonewx.com`：目标 `org.gnome.Shell`，对象 `/com/gonewx/nextalk/Inject`，接口 `com.gonewx.nextalk.Inject`，方法 `CommitText(s) → (s)`（返回 `OK` / `ERR: ...`）。探测超时为 500ms，可用性结果缓存（负结果缓存 60 秒），提交失败后使缓存失效。提交前隐藏语音窗口；失败后恢复窗口显示剪贴板提示。
+`GnomeInjectClient` 通过会话总线调用扩展 `nextalk@gonewx.com`：目标 `org.gnome.Shell`，对象 `/com/gonewx/nextalk/Inject`，接口 `com.gonewx.nextalk.Inject`，方法 `CommitText(s) → (s)`（返回 `OK` / `ERR: ...`）。探测超时为 500ms，可用性结果缓存（负结果缓存 3 秒），提交失败后使缓存失效。提交前隐藏语音窗口；失败后恢复窗口显示剪贴板提示。
 
 v0.9.0 的扩展另有两个方法。`GetFocusToken() → (s)` 返回当前窗口的内部编号，不含标题和应用名；没有窗口，或当前窗口是 Nextalk 自己时为空。`CommitTextIfFocused(ss) → (s)` 在窗口仍是该编号时才提交，换了窗口返回 `ERR: focus changed`，没有可用窗口返回 `ERR: no focus`，编号为空时不核对。应用在录音开始时取编号，提交时交给扩展核对，不再用 AT-SPI 判断。旧扩展没有这两个方法，仍用 `CommitText`，不核对窗口。Wayland 会话更新扩展后要重新登录才会加载新版。
 
