@@ -226,6 +226,7 @@ nextalk/
 * **超时分层**: 探测用短超时（2s，快速判定接口缺失），`CreateSession`/`BindShortcuts` 用长超时（10 分钟）。授权对话框会一直挂着等用户操作、`Response` 在用户点按钮时必然发出，长超时仅兜底"既不弹框也不回复"的异常 backend；实测 60s 会在首启用户未及时处理授权框时超时锁定，用户稍后批准也无法在本次会话生效。
 * **GNOME 48.0 假失败兼容**: xdg-desktop-portal-gnome 48.0（Debian 13 在售版本）`shell_grab_accelerators_done()` 成功路径漏赋 response（未初始化栈值，上游 commit `27511907` 已修复但 Debian 13 未收录），静默授权绑定实际已生效却回 `Response` code=2。`bindShortcuts` 捕获 `PortalRequestFailedException` 后用 `shortcutsActuallyBound()` 判定：results 携带覆盖全部请求 id 的非空 shortcuts 数组 = 实际绑定成功，按成功处理（真失败路径 results 为空 vardict，不会误判）。
 * **生命周期**: 无 restore token（规范不提供），每次启动用稳定 shortcut id + app_id 重新注册，backend 负责记忆用户绑定（GNOME 存于 dconf `/org/gnome/settings-daemon/global-shortcuts/`：`applications` 键为索引，per-app 子路径存快捷键本体；请求与已存储一致时静默批准不弹框）；D-Bus 连接必须全程保活（连接断开 = session 销毁 = 快捷键失效）；单次运行禁重复重绑（避免 GNOME 反复弹窗），但用户在授权框主动取消（`Response` code=1）不锁定，允许后续重试。`dispose` 接入 `TrayService.onBeforeExit` 关闭 session 与连接。
+* **失效恢复**: portal 重启或 session 被关闭后重新注册，依次等 1、5、30 秒，次数用完或用户取消后降级到系统快捷键。
 
 **第三代 — 系统快捷键（回退，硬需求）**:
 
@@ -233,11 +234,13 @@ nextalk/
 * **命令**: `nextalk-toggle`（轻量触发器，随 deb/rpm 安装为 `/usr/bin/nextalk-toggle`；底层等价 `nextalk --toggle`，另有 `--show`/`--hide`）
 * **触发条件**: Portal backend 不支持（接口缺失、版本不足、CreateSession/BindShortcuts 失败或超时）时，`PortalHotkeyService` 静默降级到此路径，降级原因写入 `DiagnosticLogger`，设置窗口展示当前快捷键模式（Portal / 系统）。
 
-**支持矩阵**: KDE Plasma 5.27+、GNOME 48+、Hyprland 支持 Portal 自动注册；wlroots/Sway、Ubuntu 22.04 (GNOME 42)/24.04 (GNOME 46) 默认会话不支持，走系统快捷键回退。
+**支持矩阵**: KDE Plasma 5.27+、GNOME 48+ 支持 Portal 自动注册；Hyprland 有该接口但忽略建议按键，要手动绑定；wlroots/Sway、Ubuntu 22.04 (GNOME 42)/24.04 (GNOME 46) 默认会话不支持，走系统快捷键回退。
 
 **单实例管理**:
 * 应用启动时检测已有实例
 * 若已运行，经 Unix Socket（`$XDG_RUNTIME_DIR/nextalk.sock`）转发命令
+* 检测和建立 socket 时持有 `nextalk.sock.lock`，同时启动的进程只有一个成为主实例
+* 已在运行时再次无参数启动，会让运行中的实例打开设置
 * 单实例 socket 用于应用内部通信，与 Fcitx5 插件 socket 相互独立
 
 #### 4.1.3 三级文本注入与剪贴板回退
@@ -257,7 +260,7 @@ v0.9.0 的扩展另有两个方法。`GetFocusToken() → (s)` 返回当前窗�
 | 2b. Panel 不可用或返回 ERR | 尝试 `Main.inputMethod.commit()`；拒绝 X11/XWayland、无窗口焦点及 `currentFocus` 为 null 的情况（getter 为 undefined 时检查 `_currentFocus`） |
 | 3. 扩展不可用、D-Bus 失败/超时或内部两条路径均失败 | 复制到剪贴板；扩展在两条路径均失败时返回 ERR |
 
-Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 从按键开始录音起捕获 Esc 取消输入，到开始上屏时归还；不等窗口出现，也无需让语音窗口获取焦点。
+Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1`；焦点状态未知或无真实焦点上下文时返回 ERR。inputMethod 兜底仅可达 Wayland 原生 text-input 客户端。若两个焦点属性均为 undefined，当前代码仍尝试 `im.commit()`，不能视为送达保证。`CommitTextViaPanel` 保留为仅走 Panel 的诊断方法。`GrabCancelKey` / `CancelRequested` 从按键开始录音起捕获 Esc 取消输入，到开始上屏时归还；应用意外退出时，扩展在它离开总线后自动归还；不等窗口出现，也无需让语音窗口获取焦点。
 
 保留剪贴板行为：
 
@@ -341,16 +344,14 @@ Panel 路径跟踪 `focus-in` / `focus-out`，忽略假上下文 `InputContext_1
 
 #### 4.2.3 数据流与并发模型
 
-流式路径保持零拷贝设计：
+采集路径不拷贝，送往识别时拷贝一次：
 
 1. **内存分配**: Dart 用 `calloc` 分配堆外缓冲区（`Pointer<Float>`）。
 2. **采集**: 该指针传给 `pa_simple_read`（或回退的 `Pa_ReadStream`），音频数据直接写入该内存。
-3. **推理**: **同一指针**传给 Sherpa 的 `AcceptWaveform`，Dart/C 边界无数据拷贝。
-4. **结果**: 仅识别文本字符串拷贝回 Dart 托管内存用于 UI 显示。
+3. **推理**: 每块声音（100ms，6.4KB）复制后发给识别用的后台 isolate，在那里送入 Sherpa 的 `AcceptWaveform`。缓冲区马上会被下一次读取覆盖，所以必须复制。
+4. **结果**: 后台把识别文字发回界面线程，一到就显示，不等下一块声音。
 
-离线路径（SenseVoice）在 VAD 分段时存在必要的语音段缓冲，不属于零拷贝范畴。
-
-**并发模型（v2.1 结论回填）**: 流水线和推理在**主 Isolate** 以异步循环运行。打开、读取和枚举录音设备的原生调用可能长时间不返回，用 `Isolate.run` 放到后台，传递的是缓冲区地址，仍然没有拷贝；同一个采集对象同一时刻只有一个调用，它返回之前不释放也不再使用它的流和缓冲区。实践验证单块处理耗时远小于块间隔，UI 动画未出现可感知掉帧，原"掉帧则迁移到 `Isolate.spawn`"的预案未触发，现状为最终决定。
+**并发模型**: 流水线在界面线程以异步循环运行。打开、读取和枚举录音设备的原生调用可能长时间不返回，用 `Isolate.run` 放到后台，传递的是缓冲区地址；同一个采集对象同一时刻只有一个调用，它返回之前不释放也不再使用它的流和缓冲区。本地引擎的加载和识别由 `BackgroundAsrEngine` 放在常驻的后台 isolate 里（v0.9.2 起），消息按顺序处理。每次发话有编号，取消时编号写进共享内存，后台跳过还在排队的声音；已经开始的那一段算完即丢弃。切换引擎时先加载新引擎，成功后等到空闲再换掉旧的，失败则旧引擎不变。标点模型仍在界面线程运行，预览只算末尾约 120 字，算完隔 300ms 才再算。
 
 ### 4.3 FFI 接口定义
 
@@ -383,12 +384,12 @@ typedef AcceptWaveformDart = void Function(Pointer<Void> stream, int sampleRate,
 | :--- | :--- | :--- |
 | Zipformer（int8 与 standard 权重同在一个压缩包） | 流式识别 | ✅ 压缩包有官方校验值，下载即校验 |
 | Qwen3-ASR 0.6B | 离线识别 | ✅ 下载后校验压缩包 |
-| SenseVoice | 离线识别 | ⚠️ 代码里没有校验值，跳过 |
+| SenseVoice（int8） | 离线识别 | ✅ 下载后校验；自定义地址的包不校验 |
 | silero_vad.onnx | 端点检测（单文件，Qwen3-ASR 和 SenseVoice 共用） | ✅ 下载后校验 |
 | CT-Transformer 标点模型 | 给 Zipformer 的文字补标点 | ✅ 下载后校验压缩包 |
 | 润色模型（Qwen3.5 GGUF） | 润色和翻译 | ✅ 下载后校验 |
 
-校验值写在代码里，使用自定义下载地址时同样校验；手动放入目录的文件不校验。Qwen3-ASR 的下载与配置见 [Qwen3-ASR 说明](qwen3-asr.md)。DeepSeek 无本地模型文件，仅需密钥配置。
+校验值写在代码里，使用自定义下载地址时同样校验（SenseVoice 除外）；手动放入目录的文件不校验。Qwen3-ASR 的下载与配置见 [Qwen3-ASR 说明](qwen3-asr.md)。DeepSeek 无本地模型文件，仅需密钥配置。
 
 标点模型不在下载页里。正在使用 Zipformer 且模型已装好时，在后台下载：启动时、切换到 Zipformer 时、下载页下载完成或检测到模型时、打开自动补标点时；Zipformer 是自己放进目录的，下次录音结束后开始下载。网络出错时，由录音结束触发重试，间隔 1、2、4 … 60 分钟。权限、磁盘、校验、解压或加载出错时，这次运行不再由录音重试，其他时机仍会再试。模型文件损坏时删除并重新下载一次。下载失败只是没有标点，不影响识别和上屏。模型在界面线程加载，所以等到没有录音和上屏时才加载。
 
@@ -397,7 +398,7 @@ typedef AcceptWaveformDart = void Function(Pointer<Void> stream, int sampleRate,
 3. **启动流程**: 应用启动 → 检查所需模型完整性 → 缺失则打开模型选择窗口，由用户选择下载或配置；齐备则初始化引擎。没有保存过引擎的用户（没有配置文件、没有 `engine` 或写法无效），继续使用默认引擎改变之前用的：装了 Qwen3-ASR 就用它，否则依次是 SenseVoice、Zipformer，不打开窗口。一个本地模型都没有才算新安装，默认 Zipformer；之后安装别的模型不会自动切换。生成的配置文件写的是正在使用的引擎；新安装后只装了别的模型、也没有点选过的，下次启动时把配置文件里的引擎改成正在使用的。已有的配置文件没有写引擎的，不改动。DeepSeek 仅检查密钥配置，不下载模型。下载支持进度、处理阶段显示与取消。
 4. **模型来源**: GitHub Releases（`k2-fsa/sherpa-onnx`）。
 5. **自定义 URL**: 支持经配置文件按引擎（zipformer/sensevoice/qwen3_asr）分别自定义下载地址（2026-07-09 修复：此前 SenseVoice 字段不生效）。
-6. **已知限制**: 没有校验值的模型（SenseVoice）仅做存在性/结构检查，供应链完整性依赖下载源可信（见 §6）。
+6. **已知限制**: SenseVoice 自定义地址的包仅做存在性/结构检查，供应链完整性依赖下载源可信（见 §6）。
 
 ### 4.5 设置服务
 
@@ -449,7 +450,7 @@ audio:
 
 **统一设置窗口与系统托盘**：
 
-托盘提供模型选择、设置、重连 Fcitx5、关于和退出；左键打开设置。`SettingsWindow` 汇集模型列表、配置与下载，`ModelSelectionView` 仅允许选择已就绪引擎。保存 DeepSeek 配置不会自动切换。
+托盘提供模型选择、设置、重连 Fcitx5、关于和退出；再次启动 Nextalk 也会打开设置。`SettingsWindow` 汇集模型列表、配置与下载，`ModelSelectionView` 仅允许选择已就绪引擎。保存 DeepSeek 配置不会自动切换。
 
 设置窗口是可聚焦的普通不透明窗口，语音窗口保持透明且不抢焦点；`FlutterWindowBackend` 与 Linux runner 的 `nextalk/window` 通道负责切换。设置打开时录音快捷键显示提示；关闭后用户需选中目标输入框并再次触发录音，不自动录音或承诺恢复原焦点。打开设置之前有上屏失败的文字还没处理时，关闭设置后卡片会回来。语言、录音设备、快捷键信息和高级配置入口集中在设置页。
 
@@ -469,9 +470,8 @@ audio:
 
 ### 5.1 版本管理（v2.1 新增）
 
-* **权威来源**: 根目录 `version.yaml`（`app_version` 当前 0.4.0，`addon_version` 当前 0.3.1，应用与插件版本独立管理）。
-* `scripts/docker-build.sh` 读取 `version.yaml`，经 `--dart-define=APP_VERSION` 注入应用；`pubspec.yaml` 的 version 字段不作为发布版本依据。
-* **已知缺口**: `scripts/build-pkg.sh` 直接重建时未传 `--dart-define`，产出二进制自报版本为 "dev"——发布构建应走 docker-build.sh 路径，或修复 build-pkg.sh。
+* **权威来源**: 根目录 `version.yaml`（`app_version` 和 `addon_version`，应用与插件版本独立管理）。
+* `scripts/docker-build.sh` 和 `scripts/build-pkg.sh` 读取 `version.yaml`，经 `--dart-define=APP_VERSION` 注入应用；`pubspec.yaml` 的 version 字段不作为发布版本依据。
 
 ### 5.2 库链接策略
 
@@ -521,7 +521,7 @@ bundle/
 * **/tmp 回退风险（v2.1 记载）**: `XDG_RUNTIME_DIR` 未设置时插件回退到 `/tmp/nextalk-fcitx5.sock`——世界可写目录下的可预测路径，存在被抢占/符号链接攻击的风险（`chmod 600` 无法防止路径抢占）。缓解：正常桌面会话始终设置 `XDG_RUNTIME_DIR`；该回退仅为异常环境兜底。后续可考虑拒绝启动替代回退。
 * **消息上限**: 单条消息上限 1MB，防止畸形长度前缀导致的内存放大。
 * **网络权限**: Flutter 客户端仅在模型下载时需要网络。
-* **下载校验**: 除 SenseVoice 外，所有模型下载后都强制校验 SHA256；SenseVoice 没有校验值，跳过（已知限制，见 §4.4）。
+* **下载校验**: 所有模型下载后都强制校验 SHA256；只有 SenseVoice 配置了自定义地址时不校验（见 §4.4）。
 * **音频故障**: 采集流打开失败（如设备独占/不存在）时，UI 以状态指示可视化告警，并可在设置窗口重新选择设备。录音途中的故障见 §4.2.1。
 * **日志**: `~/.local/share/nextalk/logs/diagnostic.log` 在每个启动阶段开始前写一行，启动停住时最后一行就是停住的地方；只有主实例写，转发 `--toggle` 等命令的进程不写。应用和 Fcitx5 插件的日志只写文字长度，不写识别、润色或翻译的内容。插件的改动要重启 Fcitx5 才生效：安装 DEB、RPM 和 Arch 包时会自动重启，重启没有成功或手动安装插件时要自己重启。
 * **初始化向导（Story 3-7）**: 首次运行引导模型下载、Fcitx5 插件检测与快捷键配置；致命错误弹对话框并给出恢复指引，提交失败保留已识别文本供复制/重试。

@@ -56,7 +56,7 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
 * **FR6 [System]: Global Hotkey** *(v1.3 update, Story 3-10)*
     * **Logic**: Press to wake/start recording; press again to stop/submit/hide.
     * **Implementation (progressive enhancement, two additive coexisting paths)**:
-        * **4th generation — Portal auto-registration (preferred)**: On supported desktops (KDE 5.27+, GNOME 48+, Hyprland), the app auto-registers a global shortcut (default Super+Z) on first launch via XDG Desktop Portal `org.freedesktop.portal.GlobalShortcuts`; the system shows a one-time authorization dialog, and it takes effect immediately once confirmed — **works out of the box, no manual configuration in system settings needed**.
+        * **4th generation — Portal auto-registration (preferred)**: On supported desktops (KDE 5.27+, GNOME 48+), the app auto-registers a global shortcut (default Super+Z) on first launch via XDG Desktop Portal `org.freedesktop.portal.GlobalShortcuts`; the system shows a one-time authorization dialog, and it takes effect immediately once confirmed — **works out of the box, no manual configuration in system settings needed**.
         * **3rd generation — system shortcut (fallback, hard requirement)**: When Portal is unsupported (GNOME <48, wlroots, Ubuntu 22.04/24.04 default sessions), it silently degrades; the user binds the `nextalk-toggle` command in system settings; the app also provides `--show`/`--hide` commands.
     * Single-instance mechanism: a new process forwards the command to the running instance via an internal Unix Socket.
     * Degradation is transparent to the user: no error dialog, no startup blocking; the reason is written to the diagnostic log, and the tray shows the current hotkey mode (Portal / system) as a read-only item.
@@ -87,7 +87,7 @@ Linux users lack beautiful and practical voice input tools. This project **Nexta
     * Text commit path (socket submission → Fcitx5 `commitString`) latency < 20ms.
     * Streaming recognition real-time factor RTF < 1 (processing a 100ms audio chunk must take < 100ms; target < 10ms on reference hardware).
     * UI animations remain smooth during recording (no perceptible frame drops).
-* **NFR2 [Privacy]** *(v1.2 corrected)*: Recognition inference is fully offline; voice data never leaves the local machine. Network access is required only for one-time **initial model download**; custom URLs or manually placed model files enable fully offline deployment.
+* **NFR2 [Privacy]** *(v1.2 corrected)*: Local engines recognize speech fully offline and voice data never leaves the machine. If the user chooses the DeepSeek cloud engine, recordings are uploaded to DeepSeek. With local engines, network access is required only for one-time **initial model download**; custom URLs or manually placed model files enable fully offline deployment.
 * **NFR3 [Compatibility]**: Compatible with Ubuntu 22.04+ (X11/Wayland native support; both shortcuts and text submission support Wayland).
 * **NFR4 [Experience]**: Window launch without black frame flicker (based on C++ Runner modification).
 

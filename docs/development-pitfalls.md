@@ -317,10 +317,14 @@ This single fact explains three linked symptoms:
 
 ```cpp
 // voice_capsule/linux/runner/main.cc
-setenv("GDK_BACKEND", "x11,wayland", 0);
+const char* backend = getenv("GDK_BACKEND");
+if (backend == nullptr || strcmp(backend, "x11,wayland") == 0) {
+  unsetenv("GDK_BACKEND");
+  gdk_set_allowed_backends("x11,wayland");
+}
 ```
 
-All three preconditions are mandatory:
+All four preconditions are mandatory:
 
 - **It must be a fallback chain, not plain `x11`.** With plain `x11`, the moment no
   X server is reachable GTK prints `cannot open display` and exits with code 1 —
@@ -340,8 +344,11 @@ All three preconditions are mandatory:
   The chain delegates the availability decision to GDK, covers more cases, and
   removes the hand-rolled probe.
 
-- **Never override an explicit user setting**: `overwrite=0` (shell side:
+- **Never override any other explicit user setting** (shell side:
   `${GDK_BACKEND:-x11,wayland}`), preserving the escape hatch.
+- **Do not leave it in the environment** (since v0.9.2): `GDK_BACKEND` is inherited by the
+  browser that `xdg-open` launches and forces it onto XWayland too. Use
+  `gdk_set_allowed_backends` and drop the same value set by the launchers.
 - **Every entry point must agree.** `.desktop`, the `nextalk-toggle.sh` cold-start
   fallback, and running the binary directly — otherwise one path always slips
   through.

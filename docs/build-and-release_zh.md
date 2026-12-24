@@ -42,7 +42,10 @@ flowchart TD
         I[tag v* 触发 release.yml] --> J[拉取 builder 镜像<br/>ghcr.io]
         J --> K[容器内构建<br/>Flutter + 插件]
         K --> L[build-pkg.sh<br/>--skip-build]
-        L --> M[上传 artifacts<br/>+ 创建 GitHub Release]
+        L --> M[上传 artifacts<br/>各发行版安装测试]
+        I --> N[桌面兼容性测试]
+        M --> O[全部通过后<br/>创建 GitHub Release]
+        N --> O
     end
 
     H -.触发.-> I
@@ -191,6 +194,9 @@ packaging/
 本地手动出一个可分发的包（跨发行版兼容）：
 
 ```bash
+# 0. 首次构建先下载 llama-server（润色和翻译用）
+./scripts/fetch-llama.sh
+
 # 1. Docker 构建（保证兼容性）
 ./scripts/docker-build.sh --clean
 
@@ -259,6 +265,8 @@ sequenceDiagram
 3. **推送 main**
 4. **打 tag 并推送** — 这一步是触发 CI 的信号
 
+> 脚本只能在 `main` 分支上运行，本地 `main` 落后于远端时会拒绝，先运行 `git pull`。
+
 > ⚠️ 发布前脚本会检查工作区是否干净。有未提交更改会提示你确认，别在脏工作区盲目回车。
 
 ### 一次典型发布
@@ -277,16 +285,19 @@ git checkout main && git pull
 
 ## 五、CI/CD（GitHub Actions）
 
-两个 workflow 各司其职：
+三个 workflow 各司其职：
 
 | Workflow | 触发条件 | 职责 |
 |----------|---------|------|
 | `docker.yml` | `docker/**` 变更推到 main | 构建 builder 镜像并推到 `ghcr.io` |
-| `release.yml` | 推送 `v*` tag（或手动） | 用 builder 镜像构建、打包、发 Release |
+| `release.yml` | 推送 `v*` tag（或手动） | 用 builder 镜像构建、打包，测试全部通过后发 Release |
+| `compatibility.yml` | PR、推送到 main、每周定时，以及被 `release.yml` 调用 | Flutter 测试（开发用和发布用两个版本）、静态检查、脚本测试和桌面兼容性测试 |
 
 ### builder 镜像（docker.yml）
 
 发布构建依赖一个**预构建的编译环境镜像** `ghcr.io/<owner>/nextalk-builder:u22`（Ubuntu 22.04 + Flutter + Fcitx5 开发库）。它只在 `docker/` 目录变化时才重建并推送，因此正式发布时 CI 直接拉现成镜像，省去每次重装工具链的时间。
+
+`release.yml` 按固定摘要拉取镜像，不跟随 `u22` 标签。镜像重建后，要把 `release.yml` 里的 `BUILDER_IMAGE` 更新为新摘要，否则发布仍用旧镜像。各 action 也固定到提交。
 
 ```mermaid
 flowchart LR
@@ -298,31 +309,36 @@ flowchart LR
 
 ### 发布流水线（release.yml）
 
-打 `v*` tag 后，`release.yml` 依次执行：
+打 `v*` tag 后，`release.yml` 先核对标签与 `version.yaml` 一致，再同时运行兼容性测试和下面的构建：
 
 ```mermaid
 flowchart TD
-    T[push tag v*] --> L1[登录 ghcr.io]
-    L1 --> L2[拉取 builder 镜像<br/>拉不到则本地现构建]
+    T[push tag v*] --> V[核对标签与 version.yaml]
+    V --> L1[登录 ghcr.io]
+    V --> C[compatibility.yml<br/>完整测试]
+    L1 --> L2[按固定摘要拉取 builder 镜像<br/>拉不到就失败]
     L2 --> L3[容器内: sync-version<br/>+ flutter build + cmake/make 插件]
     L3 --> L4[安装打包依赖<br/>dpkg-dev rpm imagemagick]
     L4 --> L5[Extract version<br/>pubspec 版本 + → -]
     L5 --> L6["build-pkg.sh --deb/--rpm/--arch/--portable --skip-build"]
     L6 --> L7[上传 artifacts<br/>deb / rpm / pkg.tar.zst / tar.gz 保留 30 天]
-    L7 --> L8["创建 GitHub Release<br/>generate_release_notes: true"]
+    L7 --> I["安装测试<br/>Debian 12/13、Ubuntu 24.04、Fedora 43、Arch"]
+    I --> L8["创建 GitHub Release<br/>generate_release_notes: true"]
+    C --> L8
 ```
 
 几个关键点：
 
+- **测试通过才发布**：兼容性测试、构建或任一发行版的安装测试失败，都不会创建 Release。安装测试在干净容器里安装、启动、卸载，见 `scripts/test/test-package-install.sh`。
 - **`--skip-build`**：容器已经构建过产物，打包步骤直接复用，不重复编译。
 - **版本注入**：CI 在容器内自己跑了一遍 `sync-version` 逻辑（从 `version.yaml` 同步到 pubspec），保证 CI 与本地版本一致。
 - **预发布判定**：tag 含 `-alpha` / `-beta` / `-rc` 时自动标记为 prerelease。所以想发预览版，打 `v0.3.0-rc1` 这样的 tag 即可。
 - **Release Notes**：`generate_release_notes: true` 会根据两个 tag 间的 commit/PR 自动生成变更说明。
-- **手动触发**：`release.yml` 支持 `workflow_dispatch`，可在不打 tag 的情况下手动跑（`create_release` 输入控制是否发 Release）。
+- **手动触发**：`release.yml` 支持 `workflow_dispatch`，可在不打 tag 的情况下手动跑，只构建和测试。要发 Release，运行时选择 `v*` 标签并勾选 `create_release`。
 
 ### 权限要求
 
-- `release.yml` 需要 `contents: write`（创建 Release）+ `packages: read`（拉镜像）。
+- `release.yml` 只有发布任务有 `contents: write`（创建 Release），构建任务用 `packages: read`（拉镜像）。
 - `docker.yml` 需要 `packages: write`（推镜像）。
 - 均使用内置 `GITHUB_TOKEN`，无需额外配置 secret。
 
@@ -330,7 +346,7 @@ flowchart TD
 
 ## 六、发布 Checklist
 
-涉及 Linux 文字输入的版本，建议在发布前按[兼容性测试指南](compatibility.md)分别查看严格桌面矩阵、KDE 无插件和 KVM 结果。兼容性工作流与发布工作流独立运行。KVM 用例从只读 ISO 加载调试构建，安装包、桌面登录和升级仍需在目标系统上另行验证。
+涉及 Linux 文字输入的版本，建议在发布前按[兼容性测试指南](compatibility.md)分别查看严格桌面矩阵、KDE 无插件和 KVM 结果。发布工作流会先运行兼容性工作流，不通过就不发布。KVM 用例从只读 ISO 加载调试构建，安装包、桌面登录和升级仍需在目标系统上另行验证。
 
 正式发一个版本前，逐项确认：
 
@@ -341,7 +357,7 @@ flowchart TD
 - [ ] 运行 `./scripts/release.sh <patch|minor|major> "说明"`
 - [ ] 在 [GitHub Actions](https://github.com/gonewx/nextalk/actions) 观察 `release.yml` 跑通
 - [ ] 检查 Release 页的 DEB/RPM/Arch 产物、免插件便携包与自动生成的 Release Notes
-- [ ] 在干净的目标发行版上验证安装：`sudo dpkg -i` / `sudo rpm -i` / `sudo pacman -U`
+- [ ] 在干净的目标发行版上验证安装：`sudo apt install ./包名` / `sudo dnf install ./包名` / `sudo pacman -U 包名`
 
 ---
 

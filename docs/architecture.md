@@ -226,6 +226,7 @@ The table above is the plain frame: the text is committed if an input has focus.
 * **Timeout layering**: probing uses a short timeout (2s, to quickly detect a missing interface); `CreateSession`/`BindShortcuts` use a long timeout (10 minutes). The authorization dialog stays up waiting for the user and the `Response` is always emitted when a button is clicked, so the long timeout only guards against a backend that neither shows a dialog nor replies; field testing showed 60s expires and locks out first-run users who don't handle the dialog promptly — approving afterwards then has no effect for the current session.
 * **GNOME 48.0 false-failure workaround**: xdg-desktop-portal-gnome 48.0 (the version shipped by Debian 13) fails to assign `response` on the success path of `shell_grab_accelerators_done()` (uninitialized stack value; fixed upstream in commit `27511907`, not backported to Debian 13), so a silently-authorized bind that actually succeeded still returns `Response` code=2. `bindShortcuts` catches `PortalRequestFailedException` and decides via `shortcutsActuallyBound()`: results carrying a non-empty shortcuts array covering every requested id = the bind actually succeeded, treat as success (real failure paths return an empty vardict, so no misclassification).
 * **Lifecycle**: no restore token (not provided by the spec); each launch re-registers with a stable shortcut id + app_id and the backend remembers the user's binding (GNOME stores it in dconf under `/org/gnome/settings-daemon/global-shortcuts/`: the `applications` key is an index, per-app subpaths hold the shortcuts themselves; when a request matches what is stored, it is silently approved with no dialog); the D-Bus connection must stay alive throughout (connection drop = session destroyed = shortcut lost); a single run never re-binds repeatedly (avoids GNOME dialog spam), but a user-initiated cancel in the authorization dialog (`Response` code=1) does not lock and allows a later retry. `dispose` is wired into `TrayService.onBeforeExit` to close the session and connection.
+* **Recovery**: if the portal restarts or the session is closed, it registers again after 1, 5 and 30 seconds. Once the retries run out or the user cancels, it degrades to the system shortcut.
 
 **3rd generation — system shortcut (fallback, hard requirement)**:
 
@@ -233,11 +234,13 @@ The table above is the plain frame: the text is committed if an input has focus.
 * **Command**: `nextalk-toggle` (lightweight trigger, installed as `/usr/bin/nextalk-toggle` by deb/rpm; equivalent to `nextalk --toggle` underneath, with `--show`/`--hide` also available)
 * **Trigger condition**: when the Portal backend is unsupported (interface missing, version too low, CreateSession/BindShortcuts failure or timeout), `PortalHotkeyService` silently degrades to this path, writes the reason to `DiagnosticLogger`, and Settings shows the current hotkey mode (Portal / system) as a read-only item.
 
-**Support matrix**: KDE Plasma 5.27+, GNOME 48+, and Hyprland support Portal auto-registration; wlroots/Sway and the default sessions of Ubuntu 22.04 (GNOME 42)/24.04 (GNOME 46) do not, and fall back to the system shortcut.
+**Support matrix**: KDE Plasma 5.27+ and GNOME 48+ support Portal auto-registration. Hyprland has the interface but ignores the suggested key, so it needs manual binding. wlroots/Sway and the default sessions of Ubuntu 22.04 (GNOME 42)/24.04 (GNOME 46) do not, and fall back to the system shortcut.
 
 **Single Instance Management**:
 * App checks for an existing instance on startup
 * If running, forwards the command via Unix Socket (`$XDG_RUNTIME_DIR/nextalk.sock`)
+* `nextalk.sock.lock` is held while checking for and creating the socket, so only one of several simultaneous launches becomes the main instance
+* Launching again without arguments makes the running instance open Settings
 * The single-instance socket is for internal app communication, independent from the Fcitx5 plugin socket
 
 #### 4.1.3 Three-Tier Text Injection and Clipboard Fallback
@@ -257,7 +260,7 @@ The v0.9.0 extension adds two methods. `GetFocusToken() → (s)` returns an inte
 | 2b. Panel unavailable or returns ERR | Try `Main.inputMethod.commit()`; reject X11/XWayland or missing window focus, and reject null `currentFocus` (fall back to `_currentFocus` if the getter is undefined) |
 | 3. Extension unavailable, D-Bus failure/timeout, or both internal paths fail | Copy to clipboard; extension returns ERR when both paths fail |
 
-The Panel path tracks `focus-in` / `focus-out`, ignores the fake `InputContext_1`, and returns ERR if focus is unknown or no real context is focused. The inputMethod safety net only reaches Wayland-native text-input clients. If both focus properties are undefined, current code still attempts `im.commit()`; this is not a delivery guarantee. `CommitTextViaPanel` remains a Panel-only diagnostic method. `GrabCancelKey` / `CancelRequested` capture Esc to cancel input from the key press that starts recording until the commit begins, without waiting for the window to appear or focusing the voice window.
+The Panel path tracks `focus-in` / `focus-out`, ignores the fake `InputContext_1`, and returns ERR if focus is unknown or no real context is focused. The inputMethod safety net only reaches Wayland-native text-input clients. If both focus properties are undefined, current code still attempts `im.commit()`; this is not a delivery guarantee. `CommitTextViaPanel` remains a Panel-only diagnostic method. `GrabCancelKey` / `CancelRequested` capture Esc to cancel input from the key press that starts recording until the commit begins. If the app exits unexpectedly, the extension releases Esc as soon as it leaves the bus. This works without waiting for the window to appear or focusing the voice window.
 
 Clipboard behavior remains:
 
@@ -341,16 +344,14 @@ The system uses a **layered audio capture strategy** with `AudioCapture` as the 
 
 #### 4.2.3 Data Flow and Concurrency Model
 
-The streaming path preserves the zero-copy design:
+Capture does not copy; audio is copied once on its way to recognition:
 
 1. **Memory Allocation**: Dart allocates an off-heap buffer (`Pointer<Float>`) using `calloc`.
 2. **Capture**: The pointer is passed to `pa_simple_read` (or `Pa_ReadStream` on fallback); audio data is written directly to this memory.
-3. **Inference**: The **same pointer** is passed to Sherpa's `AcceptWaveform`; no data copy crosses the Dart/C boundary.
-4. **Result**: Only the recognized text string is copied to Dart managed memory for UI display.
+3. **Inference**: Each chunk (100 ms, 6.4 KB) is copied and sent to the background recognition isolate, which passes it to Sherpa's `AcceptWaveform`. The copy is required because the next read overwrites the buffer.
+4. **Result**: The background isolate sends the text back to the UI thread, which shows it on arrival without waiting for the next chunk.
 
-The offline path (SenseVoice) necessarily buffers speech segments during VAD segmentation; it is outside the zero-copy scope.
-
-**Concurrency Model (v2.1 conclusion backfill)**: The pipeline and inference run in the **main Isolate** as an async loop. Native calls that open, read or enumerate recording devices may block for a long time and run in the background through `Isolate.run`; only the buffer address is passed, so there is still no copy. A capture object has one call at a time, and its stream and buffer are neither freed nor reused until that call returns. Practice confirmed per-chunk processing time is far below the chunk interval and UI animations show no perceptible frame drops — the original "migrate to `Isolate.spawn` on frame drops" contingency was never triggered and the current state is the final decision.
+**Concurrency Model**: The pipeline runs on the UI thread as an async loop. Native calls that open, read or enumerate recording devices may block for a long time and run in the background through `Isolate.run`, which receives only the buffer address. A capture object has one call at a time, and its stream and buffer are neither freed nor reused until that call returns. Since v0.9.2, `BackgroundAsrEngine` loads and runs local engines in a long-lived background isolate that handles messages in order. Each utterance is numbered. Cancelling writes the number to shared memory, so the isolate skips audio that is still queued; a segment already being decoded finishes and is dropped. Switching engines loads the new engine first and replaces the old one once idle; if loading fails, the old engine stays. The punctuation model still runs on the UI thread. The preview punctuates only the last 120 or so characters and waits 300 ms after each run.
 
 ### 4.3 FFI Interface Definition
 
@@ -383,12 +384,12 @@ To reduce installation package size, model files use a **"Download-on-Demand"** 
 | :--- | :--- | :--- |
 | Zipformer (int8 and standard weights in one archive) | Streaming recognition | ✅ Archive has an official checksum, verified on download |
 | Qwen3-ASR 0.6B | Offline recognition | ✅ Archive verified after download |
-| SenseVoice | Offline recognition | ⚠️ No checksum in the code; skipped |
+| SenseVoice (int8) | Offline recognition | ✅ Verified after download; packages from a custom URL are not |
 | silero_vad.onnx | Endpoint detection (single file, shared by Qwen3-ASR and SenseVoice) | ✅ Verified after download |
 | CT-Transformer punctuation model | Adds punctuation to Zipformer text | ✅ Archive verified after download |
 | Polish models (Qwen3.5 GGUF) | Polish and translate | ✅ Verified after download |
 
-The checksums are in the code and also apply to custom download URLs; files placed in the directory by hand are not verified. For downloading and configuring Qwen3-ASR see the [Qwen3-ASR guide](qwen3-asr.md). DeepSeek needs key configuration, with no local model files.
+The checksums are in the code and also apply to custom download URLs, except for SenseVoice; files placed in the directory by hand are not verified. For downloading and configuring Qwen3-ASR see the [Qwen3-ASR guide](qwen3-asr.md). DeepSeek needs key configuration, with no local model files.
 
 The punctuation model is not on the download page. When Zipformer is in use and installed, it is downloaded in the background: at startup, after switching to Zipformer, when the download page finishes or detects the model, and when auto punctuation is turned on; if Zipformer was placed in the directory by hand, the download starts after the next recording. After a network error, the end of a recording triggers a retry at intervals of 1, 2, 4 … 60 minutes. After permission, disk, checksum, extraction or loading errors, recordings do not retry for the rest of this run; the other triggers still do. A damaged model file is deleted and downloaded again once. If the download fails there is just no punctuation; recognition and text submission are unaffected. The model is loaded on the UI thread, so loading waits until nothing is being recorded or committed.
 
@@ -397,7 +398,7 @@ The punctuation model is not on the download page. When Zipformer is in use and 
 3. **Startup Flow**: App starts → check integrity of required models → if missing, open Models for the user to download or configure an engine; otherwise initialize it. Users who never saved an engine (no config file, no `engine`, or an invalid value) keep the engine they used before the default changed: Qwen3-ASR if installed, otherwise SenseVoice, then Zipformer; the window does not open. Only an installation without any local model counts as new and defaults to Zipformer. Installing other models later does not switch engines. The generated config file records the engine in use; after a new installation where only another model was installed and no engine was selected, the next start changes the engine in the config file to the one in use. An existing config file without an engine is left unchanged. DeepSeek checks key configuration without downloading a model. Downloads show progress and processing stages and support cancellation.
 4. **Model Source**: GitHub Releases (`k2-fsa/sherpa-onnx`).
 5. **Custom URL**: Per-engine (zipformer/sensevoice/qwen3_asr) custom download URLs supported via config file (fixed 2026-07-09: the SenseVoice field previously had no effect).
-6. **Known Limitation**: Models without a checksum (SenseVoice) get only existence/structure checks; supply-chain integrity relies on trusting the download source (see §6).
+6. **Known Limitation**: SenseVoice packages from a custom URL get only existence/structure checks; supply-chain integrity relies on trusting the download source (see §6).
 
 ### 4.5 Settings Service
 
@@ -450,7 +451,7 @@ audio:
 
 **Unified Settings Window and Tray**:
 
-The tray provides Models, Settings, Reconnect Fcitx5, About and Exit; left-click opens Settings. `SettingsWindow` combines model selection, configuration and downloads. `ModelSelectionView` only selects ready engines; saving DeepSeek configuration does not switch engines.
+The tray provides Models, Settings, Reconnect Fcitx5, About and Exit; launching Nextalk again also opens Settings. `SettingsWindow` combines model selection, configuration and downloads. `ModelSelectionView` only selects ready engines; saving DeepSeek configuration does not switch engines.
 
 Settings uses a normal opaque focusable window; the voice window stays transparent and does not take focus. `FlutterWindowBackend` and the Linux runner's `nextalk/window` channel switch modes. The recording hotkey shows a notice while Settings is open. After closing it, users select their target input and trigger recording again; closing does not start recording or guarantee focus restoration. If text from a failed commit was still unhandled when Settings opened, its card comes back after closing. Language, audio input, hotkey information and advanced configuration are in Settings.
 
@@ -470,9 +471,8 @@ Polish and translate run a local Qwen3.5 GGUF model in a bundled `llama-server` 
 
 ### 5.1 Version Management (v2.1 New)
 
-* **Source of truth**: root `version.yaml` (`app_version` currently 0.4.0, `addon_version` currently 0.3.1; app and plugin versions managed independently).
-* `scripts/docker-build.sh` reads `version.yaml` and injects via `--dart-define=APP_VERSION`; the `version` field in `pubspec.yaml` is not authoritative for releases.
-* **Known Gap**: `scripts/build-pkg.sh` does not pass `--dart-define` when rebuilding directly, so the resulting binary self-reports version "dev" — release builds should go through docker-build.sh, or build-pkg.sh needs fixing.
+* **Source of truth**: root `version.yaml` (`app_version` and `addon_version`, managed independently).
+* `scripts/docker-build.sh` and `scripts/build-pkg.sh` read `version.yaml` and inject it via `--dart-define=APP_VERSION`; the `version` field in `pubspec.yaml` is not authoritative for releases.
 
 ### 5.2 Library Linking Strategy
 
@@ -522,7 +522,7 @@ bundle/
 * **/tmp Fallback Risk (documented in v2.1)**: When `XDG_RUNTIME_DIR` is unset, the plugin falls back to `/tmp/nextalk-fcitx5.sock` — a predictable path in a world-writable directory, exposed to squatting/symlink attacks (`chmod 600` cannot prevent path squatting). Mitigation: normal desktop sessions always set `XDG_RUNTIME_DIR`; the fallback exists only for abnormal environments. Refusing to start could replace the fallback in the future.
 * **Message Limit**: 1MB per-message cap prevents memory amplification via malformed length prefixes.
 * **Network Permissions**: The Flutter client needs network access only for model downloads.
-* **Download Verification**: Every model except SenseVoice must pass SHA256 verification after download; SenseVoice has no checksum and skips it (known limitation, see §4.4).
+* **Download Verification**: Every model must pass SHA256 verification after download; only SenseVoice with a custom URL skips it (see §4.4).
 * **Audio Failure**: If the capture stream cannot open (e.g., device exclusive/missing), the UI shows a visual state indication, and the device can be re-selected in the settings window. For failures during recording see §4.2.1.
 * **Logs**: `~/.local/share/nextalk/logs/diagnostic.log` gets one line before each startup stage, so if startup hangs, the last line shows where. Only the main instance writes it; processes that forward commands such as `--toggle` do not. The app and the Fcitx5 plugin log only text lengths, never recognized, polished or translated text. Plugin changes take effect only after Fcitx5 restarts: installing the DEB, RPM or Arch package restarts it automatically; if that fails, or the plugin is installed by hand, it must be restarted manually.
 * **Init Wizard (Story 3-7)**: First run guides model download, Fcitx5 plugin detection, and hotkey setup; fatal errors raise a dialog with recovery guidance, and failed submissions preserve recognized text for copy/retry.

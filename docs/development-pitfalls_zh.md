@@ -312,10 +312,14 @@ T3_AFTER_MOVE_SETTLED=(0,0)   T3_AFTER_MOVE_SETTLED=(700,900)
 
 ```cpp
 // voice_capsule/linux/runner/main.cc
-setenv("GDK_BACKEND", "x11,wayland", 0);
+const char* backend = getenv("GDK_BACKEND");
+if (backend == nullptr || strcmp(backend, "x11,wayland") == 0) {
+  unsetenv("GDK_BACKEND");
+  gdk_set_allowed_backends("x11,wayland");
+}
 ```
 
-三条前提缺一不可：
+四条前提缺一不可：
 
 - **必须是回退链，不能只写 `x11`**。只写 `x11` 时，一旦拿不到 X server，GTK 直接
   报 `cannot open display` 并以退出码 1 结束 —— 那等于把"位置不对"升级成"完全
@@ -332,8 +336,10 @@ setenv("GDK_BACKEND", "x11,wayland", 0);
 
   回退链把可用性判断交给 GDK，覆盖更全，也省掉自研探测代码。
 
-- **用户显式设置不覆盖**：`overwrite=0`（shell 侧对应 `${GDK_BACKEND:-x11,wayland}`），
+- **用户显式设置的其他值不覆盖**（shell 侧对应 `${GDK_BACKEND:-x11,wayland}`），
   保留逃逸阀。
+- **不留在环境变量里**（v0.9.2 起）：`GDK_BACKEND` 会传给 `xdg-open` 打开的浏览器，让它也改走
+  XWayland。因此用 `gdk_set_allowed_backends` 设置，并去掉启动入口带来的同一个值。
 - **所有入口一致**：`.desktop`、`nextalk-toggle.sh` 冷启动回退、直接执行二进制
   三条路径都要覆盖，否则总有一条会绕过。
 

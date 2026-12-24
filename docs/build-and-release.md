@@ -42,7 +42,10 @@ flowchart TD
         I[tag v* triggers release.yml] --> J[Pull builder image<br/>ghcr.io]
         J --> K[Build in container<br/>Flutter + plugin]
         K --> L[build-pkg.sh<br/>--skip-build]
-        L --> M[Upload artifacts<br/>+ create GitHub Release]
+        L --> M[Upload artifacts<br/>install tests per distro]
+        I --> N[Desktop compatibility tests]
+        M --> O[Create GitHub Release<br/>only if everything passes]
+        N --> O
     end
 
     H -.triggers.-> I
@@ -191,6 +194,9 @@ Edit these templates — not the script — when changing dependencies, the desc
 To produce a distributable, cross-distro-compatible package locally:
 
 ```bash
+# 0. Before the first build, download llama-server (used by polishing and translation)
+./scripts/fetch-llama.sh
+
 # 1. Docker build (guarantees compatibility)
 ./scripts/docker-build.sh --clean
 
@@ -259,6 +265,8 @@ sequenceDiagram
 3. **Push main**
 4. **Tag and push** — this step is the signal that triggers CI
 
+> The script only runs on `main`, and refuses if local `main` is behind the remote. Run `git pull` first.
+
 > ⚠️ The script checks whether the working tree is clean before releasing. It prompts for confirmation on uncommitted changes — don't blindly hit enter on a dirty tree.
 
 ### A Typical Release
@@ -277,16 +285,19 @@ git checkout main && git pull
 
 ## 5. CI/CD (GitHub Actions)
 
-Two workflows, each with a distinct job:
+Three workflows, each with a distinct job:
 
 | Workflow | Trigger | Responsibility |
 |----------|---------|----------------|
 | `docker.yml` | `docker/**` changes pushed to main | build the builder image and push to `ghcr.io` |
-| `release.yml` | push a `v*` tag (or manual) | build, package, and publish a Release using the builder image |
+| `release.yml` | push a `v*` tag (or manual) | build and package using the builder image, then publish a Release once all tests pass |
+| `compatibility.yml` | PRs, pushes to main, weekly schedule, and called by `release.yml` | Flutter tests (development and release SDK versions), static analysis, script tests and desktop compatibility tests |
 
 ### The builder image (docker.yml)
 
 Release builds depend on a **pre-built build-environment image** `ghcr.io/<owner>/nextalk-builder:u22` (Ubuntu 22.04 + Flutter + Fcitx5 dev libraries). It only rebuilds and pushes when the `docker/` directory changes, so at release time CI just pulls the ready-made image, saving the time of reinstalling the toolchain each run.
+
+`release.yml` pulls the image by a pinned digest and does not follow the `u22` tag. After the image is rebuilt, update `BUILDER_IMAGE` in `release.yml` to the new digest, otherwise releases keep using the old image. Actions are pinned to commits too.
 
 ```mermaid
 flowchart LR
@@ -298,31 +309,36 @@ flowchart LR
 
 ### The release pipeline (release.yml)
 
-After a `v*` tag is pushed, `release.yml` runs in sequence:
+After a `v*` tag is pushed, `release.yml` checks that the tag matches `version.yaml`, then runs the compatibility tests alongside the build below:
 
 ```mermaid
 flowchart TD
-    T[push tag v*] --> L1[log in to ghcr.io]
-    L1 --> L2[pull builder image<br/>build locally if missing]
+    T[push tag v*] --> V[check tag against version.yaml]
+    V --> L1[log in to ghcr.io]
+    V --> C[compatibility.yml<br/>full test run]
+    L1 --> L2[pull builder image by digest<br/>fail if missing]
     L2 --> L3[in container: sync-version<br/>+ flutter build + cmake/make plugin]
     L3 --> L4[install packaging deps<br/>dpkg-dev rpm imagemagick]
     L4 --> L5[Extract version<br/>pubspec version + → -]
     L5 --> L6["build-pkg.sh --deb/--rpm/--arch --skip-build"]
     L6 --> L7[upload artifacts<br/>deb / rpm / pkg.tar.zst, 30-day retention]
-    L7 --> L8["create GitHub Release<br/>generate_release_notes: true"]
+    L7 --> I["install tests<br/>Debian 12/13, Ubuntu 24.04, Fedora 43, Arch"]
+    I --> L8["create GitHub Release<br/>generate_release_notes: true"]
+    C --> L8
 ```
 
 Key points:
 
+- **Released only when tests pass**: if the compatibility tests, the build or any install test fails, no Release is created. Install tests install, start and remove the package in a clean container, see `scripts/test/test-package-install.sh`.
 - **`--skip-build`**: the container has already built the artifacts, so the packaging step reuses them instead of recompiling.
 - **Version injection**: CI runs the `sync-version` logic itself inside the container (syncing `version.yaml` to pubspec), keeping CI and local versions consistent.
 - **Pre-release detection**: when a tag contains `-alpha` / `-beta` / `-rc` it's automatically marked as a prerelease. So to ship a preview, just tag `v0.3.0-rc1`.
 - **Release notes**: `generate_release_notes: true` auto-generates change notes from the commits/PRs between two tags.
-- **Manual dispatch**: `release.yml` supports `workflow_dispatch`, so it can run without a tag (the `create_release` input controls whether a Release is published).
+- **Manual dispatch**: `release.yml` supports `workflow_dispatch`, so it can run without a tag to build and test only. To publish a Release, run it on a `v*` tag with `create_release` checked.
 
 ### Permission Requirements
 
-- `release.yml` needs `contents: write` (create Release) + `packages: read` (pull image).
+- In `release.yml`, only the release job has `contents: write` (create Release); the build job uses `packages: read` (pull image).
 - `docker.yml` needs `packages: write` (push image).
 - Both use the built-in `GITHUB_TOKEN`; no extra secret configuration required.
 
@@ -339,7 +355,7 @@ Before shipping a version, confirm each item:
 - [ ] Run `./scripts/release.sh <patch|minor|major> "notes"`
 - [ ] Watch `release.yml` pass in [GitHub Actions](https://github.com/gonewx/nextalk/actions)
 - [ ] Check the DEB/RPM/Arch artifacts and auto-generated release notes on the Release page
-- [ ] Verify installation on a clean target distro: `sudo dpkg -i` / `sudo rpm -i` / `sudo pacman -U`
+- [ ] Verify installation on a clean target distro: `sudo apt install ./package` / `sudo dnf install ./package` / `sudo pacman -U package`
 
 ---
 
