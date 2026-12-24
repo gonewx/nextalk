@@ -21,7 +21,7 @@
 //
 // GrabCancelKey(b)→(b)：录音期间临时抢占 Esc 加速键，按下时发出
 // CancelRequested 信号，Nextalk 据此取消本次语音输入。胶囊窗口不接受
-// 焦点，应用自身收不到 Esc，只能由 compositor 侧代为捕获。
+// 焦点，应用自身收不到 Esc，只能由 compositor 侧代为捕获。调用方离开总线时自动归还。
 // CommitTextViaPanel 保留为诊断方法，验证记录见
 // docs/research/ibus-support-2026.md §8.1。
 
@@ -100,7 +100,29 @@ export default class NextalkInjectExtension extends Extension {
         }
     }
 
-    GrabCancelKey(grab) {
+    GrabCancelKeyAsync([grab], invocation) {
+        const grabbed = this._grabCancelKey(grab);
+        if (grab && grabbed)
+            this._watchCaller(invocation.get_sender());
+        invocation.return_value(new GLib.Variant('(b)', [grabbed]));
+    }
+
+    // 应用意外退出时没有机会归还，它一离开总线就替它归还
+    _watchCaller(sender) {
+        this._unwatchCaller();
+        this._callerWatchId = Gio.DBus.session.watch_name(
+            sender, Gio.BusNameWatcherFlags.NONE, null,
+            () => this._releaseCancelKey());
+    }
+
+    _unwatchCaller() {
+        if (this._callerWatchId) {
+            Gio.DBus.session.unwatch_name(this._callerWatchId);
+            this._callerWatchId = 0;
+        }
+    }
+
+    _grabCancelKey(grab) {
         try {
             if (!grab) {
                 this._releaseCancelKey();
@@ -126,7 +148,7 @@ export default class NextalkInjectExtension extends Extension {
                     });
             }
 
-            // 安全阀：客户端崩溃未归还时自动释放，Esc 不会被永久抢占
+            // 安全阀：应用还在但一直没有归还时自动释放，Esc 不会被永久抢占
             this._escTimeoutId = GLib.timeout_add_seconds(
                 GLib.PRIORITY_DEFAULT, 600, () => {
                     this._escTimeoutId = 0;
@@ -141,6 +163,7 @@ export default class NextalkInjectExtension extends Extension {
     }
 
     _releaseCancelKey() {
+        this._unwatchCaller();
         if (this._escTimeoutId) {
             GLib.source_remove(this._escTimeoutId);
             this._escTimeoutId = 0;

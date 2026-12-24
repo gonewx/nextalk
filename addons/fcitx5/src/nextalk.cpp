@@ -10,6 +10,7 @@
 
 #include "nextalk.h"
 #include <fcitx-utils/log.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/focusgroup.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <fstream>
 #include <fcntl.h>
+#include <poll.h>
 #include <vector>
 
 // Maximum message size (1MB)
@@ -258,6 +260,11 @@ void NextalkAddon::handleClient(int clientFd) {
             NEXTALK_WARN() << "Invalid extended request";
             break;
         }
+        // 非法 UTF-8 会让 Fcitx5 抛异常退出
+        if (!utf8::validate(text)) {
+            NEXTALK_WARN() << "Invalid UTF-8";
+            break;
+        }
         NEXTALK_DEBUG() << "Received input request";
 
         // 主线程回复时监听线程可能已经关闭并复用了 clientFd。
@@ -269,6 +276,12 @@ void NextalkAddon::handleClient(int clientFd) {
             delete p;
         });
         dispatcher_.schedule([this, opcode, text, reply]() {
+            // 应用等不到回复就断开并另行处理这段文字，卡住恢复后再提交会重复输入
+            struct pollfd peer = {*reply, 0, 0};
+            if (poll(&peer, 1, 0) > 0 && (peer.revents & (POLLHUP | POLLERR))) {
+                NEXTALK_WARN() << "Client already disconnected, request dropped";
+                return;
+            }
             const uint8_t ack =
                 opcode == OP_REMEMBER
                     ? (rememberTarget() ? REPLY_REMEMBERED : REPLY_NOTHING_TO_REMEMBER)

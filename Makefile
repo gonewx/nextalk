@@ -107,7 +107,7 @@ dev:
 # 运行构建产物
 run-release: build-flutter
 	@echo "🚀 运行 Release 版本..."
-	./voice_capsule/build/linux/x64/release/bundle/nextalk
+	./voice_capsule/build/linux/x64/release/bundle/voice_capsule
 
 # ============================================================
 # 清理目标

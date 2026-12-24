@@ -17,6 +17,43 @@ case "$CMD" in
 esac
 SOCK="${XDG_RUNTIME_DIR:-/tmp}/nextalk.sock"
 
+# 按住说话时 show 可能要冷启动应用，松开时它还收不到 hide，会一直录音。
+# 冷启动的 show 记下应用的进程号，hide 和 cancel 据此等到录音开始再结束它。
+# 内容为“进程号 按键编号”，再次按下会换编号，前一次松开就不再等，不会误停新的录音。
+# 没有用户运行时目录时不用：/tmp 中的文件别的用户也能放。
+STARTING="${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/nextalk-starting}"
+
+# 应用录音时在这个文件里写自己的进程号。
+recording_pid() {
+  local pid=""
+  read -r pid 2>/dev/null <"${XDG_RUNTIME_DIR:-/tmp}/nextalk-recording"
+  echo "$pid"
+}
+
+# 返回 1：应用没有启动起来，或又按下了说话键，这次松开不用再处理。
+wait_for_start() {
+  local press="$1" pid="${1%% *}" i now
+  for ((i = 0; i < 600; i++)); do
+    now="$(cat "$STARTING" 2>/dev/null)"
+    [ "$now" = "$press" ] && kill -0 "$pid" 2>/dev/null || return 1
+    [ "$(recording_pid)" = "$pid" ] && break
+    sleep 0.1
+  done
+  rm -f "$STARTING"
+}
+
+if [ -n "$STARTING" ] && [ -f "$STARTING" ]; then
+  PRESS="$(cat "$STARTING" 2>/dev/null)"
+  PRESS_PID="${PRESS%% *}"
+  if ! [[ "$PRESS_PID" =~ ^[0-9]+$ ]] || ! kill -0 "$PRESS_PID" 2>/dev/null; then
+    rm -f "$STARTING"
+  elif [ "$CMD" = show ]; then
+    echo "$PRESS_PID $$" >"$STARTING"
+  elif [ "$CMD" = hide ] || [ "$CMD" = cancel ]; then
+    wait_for_start "$PRESS" || exit 0
+  fi
+fi
+
 if [ -S "$SOCK" ]; then
   # 发送命令并**等应用层回 ACK**，而不是只看 write 有没有成功。
   #
@@ -27,7 +64,8 @@ if [ -S "$SOCK" ]; then
   # (2026-08-18 实测: 18 次按键全部堆在 accept 队列, ss 显示 Recv-Q=18)。
   #
   # 退出码约定: 0=已送达或实例确认健在  1=无可用实例, 由本脚本冷启动
-  python3 - "$SOCK" "$CMD" <<'PYEOF'
+  # -I：不加载当前目录和用户目录里的同名模块。
+  python3 -I - "$SOCK" "$CMD" <<'PYEOF'
 import os, signal, socket, struct, sys, time
 
 ACK = 0x06            # 与 single_instance.dart 的 SingleInstance.ackByte 对齐
@@ -197,6 +235,10 @@ fi
 # 无运行实例：启动完整应用（--hide / --cancel 时无事可做）
 if [ "$CMD" = "hide" ] || [ "$CMD" = "cancel" ]; then
   exit 0
+fi
+# 之后都用 exec 启动应用，进程号不变。
+if [ "$CMD" = show ] && [ -n "$STARTING" ]; then
+  echo "$$ $$" 2>/dev/null >"$STARTING"
 fi
 # 启动应用，注入 GDK 后端回退链 x11,wayland。
 #

@@ -9,12 +9,16 @@ is_chinese() {
     [[ "${LANG:-}" == zh_* ]] || [[ "${LC_ALL:-}" == zh_* ]] || [[ "${LC_MESSAGES:-}" == zh_* ]]
 }
 
+create_links() {
+    # Create /usr/bin/nextalk symlink
+    ln -sf /opt/nextalk/nextalk /usr/bin/nextalk
+    # Lightweight hotkey trigger (fast path for system keyboard shortcuts)
+    ln -sf /opt/nextalk/nextalk-toggle /usr/bin/nextalk-toggle
+}
+
 case "$1" in
     configure)
-        # Create /usr/bin/nextalk symlink
-        ln -sf /opt/nextalk/nextalk /usr/bin/nextalk
-        # Lightweight hotkey trigger (fast path for system keyboard shortcuts)
-        ln -sf /opt/nextalk/nextalk-toggle /usr/bin/nextalk-toggle
+        create_links
 
         echo ""
         echo "═══════════════════════════════════════════════════════════"
@@ -67,6 +71,8 @@ case "$1" in
         ;;
 
     abort-upgrade|abort-remove|abort-deconfigure)
+        # 升级或卸载没有完成，本版本继续使用：prerm 已经删掉了命令
+        create_links
         ;;
 
     *)

@@ -323,6 +323,18 @@ done
 kill "$one" "$old"
 echo "通过 同一用户有多个进程"
 
+# KWin 启动的 Fcitx5 从它那里拿到输入权限，另起的拿不到：不停止，只提示重新登录。
+native WAYLAND_SOCKET=9 sleep 600
+for action in '' --removed; do
+    echo "$old" >"$root/pids"
+    dispatch $action >"$root/output" 2>&1
+    process_running "$old"
+    [[ ! -s "$root/calls" && ! -e "$marker" && $(wc -l <"$root/output") == 1 ]]
+    grep -q "$user.*重新登录.*log in again" "$root/output"
+done
+kill "$old"
+echo "通过 KWin 启动的 Fcitx5"
+
 # 上次留下的旧进程很快就会退出：等它退出，照常重启留下的那个。两种先后顺序都要正确。
 for action in '' --removed; do
     if [[ -n "$action" ]]; then touch "$root/no-plugin"; fi
@@ -760,7 +772,7 @@ STUB
 chmod +x "$root/terminal/runuser"
 cat >"$root/terminal.sh" <<'INNER'
 set -eu
-: </dev/tty
+[[ -n "${NEXTALK_RUN_LIMIT:-}" ]] || : </dev/tty
 source packaging/restart-fcitx5.sh
 # 目录归属已单独验证，这里需要一个有用户总线的目录，两种启动方式才都会走到。
 runtime_owned() { return 0; }
@@ -789,6 +801,18 @@ chmod +x "$root/terminal/setsid"
 if in_terminal; then exit 1; fi
 [[ ! -s "$root/calls" ]]
 echo "通过 root 终端隔离"
+
+# 用户的程序可以一直不返回，也能暂停自己的进程：不能让管理员的安装一直等下去。
+printf '#!/bin/bash\necho called >>"%s"\ntrap "" TERM\nkill -STOP $$\nsleep 600\n' "$root/calls" >"$root/switch-hang"
+rm "$root/terminal/setsid"
+cp "$root/switch-hang" "$root/terminal/runuser"
+chmod +x "$root/terminal/runuser"
+: >"$root/calls"
+code=0
+started=$SECONDS
+NEXTALK_RUN_LIMIT=1 PATH="$root/terminal:$PATH" timeout -k 1 40 bash "$root/terminal.sh" "$root" </dev/null >"$root/output" 2>&1 || code=$?
+[[ $code == 1 && $((SECONDS - started)) -lt 30 && $(sort -u "$root/calls") == called ]]
+echo "通过 root 用户的程序不返回"
 SH
 sandbox=(bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc
     --tmpfs /run --bind "$root" "$root")
@@ -852,7 +876,7 @@ echo "通过 RPM 目录归属"
 
 # 实际执行各包的卸载脚本。先把系统路径换成临时目录，确认没有遗漏再运行。
 mkdir "$root/opt"
-for file in prerm postrm arch rpm-preun rpm-postun; do
+for file in postinst prerm postrm arch rpm-preun rpm-postun; do
     sed -i "s#/usr/bin/nextalk#$root/usr-bin#g; s#/run/nextalk#$root/run-nextalk#g; s#/opt/nextalk#$root/opt#g" "$scripts/$file"
     if grep -v '^ *#' "$scripts/$file" | grep -E '(^|[^A-Za-z0-9_.-])/(usr|opt|run|etc|var)/' >&2; then exit 1; fi
 done
@@ -899,3 +923,11 @@ for kind in deb rpm arch; do
     [[ $(wc -l <"$root/script-calls") == 1 ]]
     echo "通过 $kind 卸载脚本"
 done
+# DEB 升级或卸载中途失败时，包管理器用旧包的 postinst 恢复：prerm 删掉的命令要重新建立。
+for action in abort-upgrade abort-remove abort-deconfigure; do
+    rm -f "$root/usr-bin" "$root/usr-bin-toggle"
+    : >"$root/script-calls"
+    command env -i PATH="$root/bin:/usr/bin:/bin" /bin/bash "$scripts/postinst" $action 9
+    [[ -L "$root/usr-bin" && -L "$root/usr-bin-toggle" && ! -s "$root/script-calls" ]]
+done
+echo "通过 deb 升级失败后恢复命令"

@@ -6,6 +6,7 @@
 """
 
 import os
+import signal
 import struct
 import subprocess as sp
 import sys
@@ -230,6 +231,9 @@ def inside(addon):
             ("没有文本", frame(2)),
             ("文本超过 1 MB", struct.pack("<IB", 0x80000000 | (LIMIT + 2), 2) + "非法".encode()),
             ("旧格式超过 1 MB", struct.pack("<I", LIMIT + 1) + "非法".encode()),
+            # 应用不会发出非法 UTF-8，但它会让 Fcitx5 或目标程序崩溃。
+            ("无效的 UTF-8", frame(2, "非法".encode() + b"\xff\xfe")),
+            ("旧格式、截断的 UTF-8", struct.pack("<I", 8) + "非法".encode() + b"\xe4\xbd"),
         ]:
             with box.connect() as client:
                 expect(f"{step}：断开", [ask(client, data)], [None], "非法")
@@ -243,6 +247,18 @@ def inside(addon):
             expect("旧格式、没有焦点", [ask(client, plain("无处可去"))], [NO_FOCUS], "无处可去")
         with box.connect() as client:
             expect("文本正好 1 MB", [ask(client, frame(2, b"x" * LIMIT))], [NO_FOCUS])
+
+        # Fcitx5 卡住，应用等到超时并断开：恢复后不能再补交，否则重试会输入两次。
+        focus("a")
+        fcitx = next(p for p in box.procs if p.args[0] == "fcitx5")
+        for step, message in [("扩展帧", checked("迟到")), ("旧格式", plain("迟到"))]:
+            fcitx.send_signal(signal.SIGSTOP)
+            with box.connect() as client:
+                client.sendall(message)
+                time.sleep(0.3)
+            fcitx.send_signal(signal.SIGCONT)
+            with box.connect() as client:
+                expect(f"{step}：断开后不补交", [ask(client, REMEMBER)], [REMEMBERED], "迟到")
 
         # 放在最后：A 退出后不再打开。
         def quit_a():

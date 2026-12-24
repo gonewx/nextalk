@@ -28,9 +28,13 @@ native_only=0
 # 旧插件可能还要等客户端 recv 超时，以 0.1 秒为单位。
 EXIT_WAIT=${NEXTALK_EXIT_WAIT:-400}
 
+# 以用户身份运行一条命令的上限，以秒为单位。
+RUN_LIMIT=${NEXTALK_RUN_LIMIT:-30}
+
 # 以目标用户身份执行。root 不直接操作用户目录中的文件，以免被符号链接引到别处。
 # 会话变量由用户控制，目标为 root 时一律拒绝，不把它们用于 root 身份的命令。
 # setsid 使命令脱离安装者的终端，用户的程序无法向 root 的终端注入输入。
+# 用户能让自己的服务和进程一直不响应，因此由 root 限时，不能让安装一直等下去。
 run_as() {
     local uid=$1 user=$2
     shift 2
@@ -41,9 +45,9 @@ run_as() {
         return
     fi
     if command -v runuser >/dev/null; then
-        setsid -w runuser -u "$user" -- "$@"
+        timeout -k 5 "$RUN_LIMIT" setsid -w runuser -u "$user" -- "$@"
     else
-        setsid -w sudo -u "$user" -- "$@"
+        timeout -k 5 "$RUN_LIMIT" setsid -w sudo -u "$user" -- "$@"
     fi
 }
 
@@ -291,10 +295,21 @@ drop_pending() {
     run_as "$1" "$2" rm -f -- "$3" </dev/null >/dev/null 2>&1 || true
 }
 
+# Fcitx5 是否由 KWin 作为“虚拟键盘”启动。KWin 只给自己启动的进程输入权限，连接从
+# WAYLAND_SOCKET 传入，停掉后另起的拿不到，整个输入法都会失效。
+# 调用前已核对过进程属主；这个变量由用户控制，但只会让脚本不去停止它。
+started_by_kwin() {
+    grep -zq '^WAYLAND_SOCKET=' "/proc/$1/environ" 2>/dev/null
+}
+
 # 返回 1 无法确认就绪，2 已说明原因，3 停掉后没能重新启动。
 restart_session() {
     local pid=$1 uid=$2 user=$3 native_only=1 runtime i code=0
     [[ -r /proc/$pid/environ ]] || return 1
+    if started_by_kwin "$pid"; then
+        echo "Nextalk: 没有重启 Fcitx5 ($user)，它由 KDE 的“虚拟键盘”启动，重启会让输入法失效。请重新登录，使插件变化生效 / Did not restart Fcitx5, it was started by the KDE virtual keyboard setting and would stop working, log in again to apply the plugin change" >&2
+        return 2
+    fi
     local -a session=()
     read_session < "/proc/$pid/environ" || return 1
     runtime=$(session_runtime "$uid" "${session[@]}")

@@ -170,7 +170,7 @@ check_rpm_dependencies() {
 }
 
 # Arch 包优先用本机 makepkg (Arch 主机)，否则在 archlinux:base-devel 容器中运行
-ARCH_BUILDER_IMAGE="${ARCH_BUILDER_IMAGE:-archlinux:base-devel}"
+ARCH_BUILDER_IMAGE="${ARCH_BUILDER_IMAGE:-archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36}"
 ARCH_MAKEPKG_MODE=""
 
 check_arch_dependencies() {
@@ -626,14 +626,14 @@ show_summary() {
 
     if [[ -f "$OUTPUT_DIR/nextalk_${PACKAGE_VERSION}_amd64.deb" ]]; then
         echo -e "DEB: ${CYAN}nextalk_${PACKAGE_VERSION}_amd64.deb${NC}"
-        echo "  Install: sudo dpkg -i dist/nextalk_${PACKAGE_VERSION}_amd64.deb"
+        echo "  Install: sudo apt install ./dist/nextalk_${PACKAGE_VERSION}_amd64.deb"
     fi
 
     local rpm_file
     rpm_file=$(find "$OUTPUT_DIR" -name "nextalk-*.rpm" -type f 2>/dev/null | head -1)
     if [[ -n "$rpm_file" ]]; then
         echo -e "RPM: ${CYAN}$(basename "$rpm_file")${NC}"
-        echo "  Install: sudo rpm -i $rpm_file"
+        echo "  Install: sudo dnf install $rpm_file"
     fi
 
     local arch_file
@@ -722,7 +722,7 @@ main() {
         rm -rf "$staging"
         mkdir -p "$OUTPUT_DIR"
         assemble_common "$staging" /usr/lib portable
-        tar -czf "$archive" -C "$staging/opt" nextalk
+        tar --owner=0 --group=0 --numeric-owner -czf "$archive" -C "$staging/opt" nextalk
         success "已生成免插件包 $archive"
         return
     fi

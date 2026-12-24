@@ -241,6 +241,114 @@ for pair in polish:toggle-polish translate:toggle-translate toggle-polish:toggle
   fi
 done
 
+echo "== 冷启动时松开说话键 =="
+# 假应用：出现 go 文件后开始录音，之后才处理 socket 命令，和真实应用一样启动途中丢弃命令。
+cp "$WORK/bin/nextalk" "$WORK/nextalk.simple"
+cat > "$WORK/app.py" <<'EOF'
+import os, socket, sys, threading, time
+work = sys.argv[1]
+s = socket.socket(socket.AF_UNIX)
+s.bind(work + "/nextalk.sock")
+s.listen()
+ready = False
+def serve():
+    while True:
+        c, _ = s.accept()
+        data = c.recv(100)[4:].decode()
+        if ready:
+            open(work + "/commands", "a").write(data + "\n")
+            if data == "hide":
+                open(work + "/nextalk-recording", "w").close()
+        c.sendall(b"\x06")
+        c.close()
+threading.Thread(target=serve, daemon=True).start()
+while not os.path.exists(work + "/go"):
+    time.sleep(0.05)
+ready = True
+open(work + "/nextalk-recording", "w").write(f"{os.getpid()}\n")
+time.sleep(30)
+EOF
+printf '#!/usr/bin/env bash\nexec python3 "%s/app.py" "%s"\n' "$WORK" "$WORK" > "$WORK/bin/nextalk"
+cold_start() {
+  rm -f "$WORK/nextalk.sock" "$WORK/nextalk-recording" "$WORK/nextalk-starting" "$WORK/commands" "$WORK/go"
+  bash "$TOGGLE" show >/dev/null 2>&1 &
+  APP=$!
+  until_true test -s "$WORK/nextalk-starting"
+}
+until_true() {
+  for _ in $(seq 1 200); do "$@" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+finish() { kill $APP 2>/dev/null; wait $APP 2>/dev/null; }
+
+for moment in 套接字还没建立 套接字已建立; do
+  cold_start
+  [ "$moment" = 套接字还没建立 ] || until_true test -S "$WORK/nextalk.sock"
+  timeout 60 bash "$TOGGLE" hide &
+  HIDE=$!
+  sleep 1
+  touch "$WORK/go"
+  wait $HIDE
+  if [ "$(cat "$WORK/commands" 2>/dev/null)" = hide ] && [ ! -s "$WORK/nextalk-recording" ]; then
+    ok "$moment 时松开，录音开始后马上结束"
+  else
+    ng "$moment 时松开，一直在录音"
+  fi
+  finish
+done
+
+cold_start
+until_true test -S "$WORK/nextalk.sock"
+timeout 60 bash "$TOGGLE" hide &
+FIRST=$!
+sleep 1
+bash "$TOGGLE" show
+touch "$WORK/go"
+wait $FIRST
+until_true test -s "$WORK/nextalk-recording"
+if [ ! -e "$WORK/commands" ] && [ -s "$WORK/nextalk-recording" ]; then
+  ok "启动途中又按下，前一次松开不停止新的录音"
+else
+  ng "启动途中又按下，录音被前一次松开停止"
+fi
+timeout 60 bash "$TOGGLE" hide
+if [ ! -s "$WORK/nextalk-recording" ] && [ ! -e "$WORK/nextalk-starting" ]; then
+  ok "再次松开后结束录音"
+else
+  ng "再次松开后仍在录音"
+fi
+finish
+
+cold_start
+kill $APP; wait $APP 2>/dev/null
+START=$(date +%s%N)
+timeout 40 bash "$TOGGLE" hide
+RC=$?
+if [ "$RC" -eq 0 ] && [ $(( ($(date +%s%N) - START) / 1000000 )) -lt 30000 ]; then
+  ok "应用没有启动起来时不再等"
+else
+  ng "应用没有启动起来时仍在等"
+fi
+cp "$WORK/nextalk.simple" "$WORK/bin/nextalk"
+
+echo "== 不加载当前目录里的模块 =="
+cat > "$WORK/listen_only.py" <<'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.listen()
+time.sleep(20)
+EOF
+rm -f "$WORK/nextalk.sock"
+mkdir "$WORK/planted"
+echo "open('$WORK/ran', 'w')" > "$WORK/planted/socket.py"
+python3 "$WORK/listen_only.py" "$WORK/nextalk.sock" &
+HOLDER=$!
+for _ in $(seq 1 30); do [ -S "$WORK/nextalk.sock" ] && break; sleep 0.1; done
+(cd "$WORK/planted" && timeout 15 bash "$TOGGLE" toggle)
+if [ -e "$WORK/ran" ]; then ng "执行了当前目录里的 socket.py"; else ok "没有执行当前目录里的 socket.py"; fi
+kill $HOLDER 2>/dev/null; wait $HOLDER 2>/dev/null
+
 echo
 echo "结果: $PASS 通过, $FAIL 失败"
 [ "$FAIL" -eq 0 ]

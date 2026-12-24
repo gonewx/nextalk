@@ -13,6 +13,8 @@ AutoReqProv:    no
 Suggests:       fcitx5 >= 5.0
 Suggests:       wtype
 Suggests:       wl-clipboard
+# 都没装时优先选 PipeWire 的 libjack
+Suggests:       pipewire-jack-audio-connection-kit-libs
 Requires:       libwayland-client
 Requires:       libxkbcommon
 Requires:       libXtst
@@ -20,8 +22,16 @@ Requires:       at-spi2-core
 Requires:       gtk3 >= 3.24
 Requires:       glibc >= 2.34
 Requires:       libgomp
-Requires:       openssl-libs
+# llama-server 需要 OpenSSL 3；系统换成 OpenSSL 4 后由兼容包提供
+Requires:       libssl.so.3()(64bit)
+Requires:       libcrypto.so.3()(64bit)
 Requires:       libayatana-appindicator-gtk3
+Requires:       pulseaudio-libs
+Requires:       alsa-lib
+Requires:       libjack.so.0()(64bit)
+# Flutter 渲染时才加载
+Requires:       libEGL.so.1()(64bit)
+Requires:       python3
 Requires:       tar
 Requires:       bzip2
 Recommends:     pulseaudio

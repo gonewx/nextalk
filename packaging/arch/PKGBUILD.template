@@ -8,7 +8,7 @@ arch=('x86_64')
 url="https://github.com/gonewx/nextalk"
 license=('MIT')
 depends=('wayland' 'libxkbcommon' 'libxtst' 'at-spi2-core' 'gtk3' 'glibc' 'libayatana-appindicator' 'libayatana-indicator' 'ayatana-ido'
-         'libpulse' 'libjack.so=0-64' 'python' 'tar' 'bzip2' 'openssl' 'gcc-libs')
+         'libpulse' 'alsa-lib' 'libjack.so=0-64' 'python' 'tar' 'bzip2' 'libssl.so=3-64' 'libcrypto.so=3-64' 'gcc-libs')
 optdepends=('fcitx5: native input' 'wtype: virtual keyboard on wlroots' 'wl-clipboard: Wayland clipboard on KDE and Sway'
             'pipewire-pulse: PulseAudio-compatible audio server (or pulseaudio)'
             'pipewire-jack: preferred libjack.so provider on PipeWire desktops'
