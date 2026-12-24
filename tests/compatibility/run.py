@@ -96,7 +96,13 @@ def clip(text, mime="UTF8_STRING"):
 
 def restored(probe):
     """按键发出约 2 秒后才在后台恢复。"""
-    wait(probe, 6, "剪贴板未恢复")
+
+    def done():
+        # 换回原内容的瞬间剪贴板为空，wl-paste 会报错退出
+        with contextlib.suppress(sp.CalledProcessError):
+            return probe()
+
+    wait(done, 6, "剪贴板未恢复")
 
 
 def read_clip(mime="UTF8_STRING"):
@@ -629,6 +635,9 @@ class Session:
             json.dumps(
                 {
                     "workbench.startupEditor": "none",
+                    # 不按 Ctrl+S：粘贴还没处理完时会存下空文件
+                    "files.autoSave": "afterDelay",
+                    "files.autoSaveDelay": 200,
                     "update.mode": "none",
                     "telemetry.telemetryLevel": "off",
                     "editor.accessibilitySupport": "off",
@@ -652,7 +661,6 @@ class Session:
             run("xdotool", "key", "ctrl+1")
             clip("原有内容")
             self.inject(TEXT)
-            run("xdotool", "key", "ctrl+s")
             self.verify(lambda: contents(path), TEXT)
 
     def apps(self):
