@@ -56,8 +56,9 @@ NextalkAddon::NextalkAddon(Instance *instance) : instance_(instance) {
     // 附加 dispatcher 到主事件循环
     dispatcher_.attach(&instance_->eventLoop());
 
-    // 启动文本接收 Socket
-    startSocketListener();
+    // 主循环开始后才接管 Socket：Fcitx5 已经在运行时，重复启动的这一个
+    // 会在进入主循环之前退出，不能删掉正在使用的 Socket
+    dispatcher_.schedule([this]() { startSocketListener(); });
 
     // 录音期间的 Esc 取消：PreInputMethod 阶段早于输入法引擎，
     // 保证即使处于拼音组词中也由我们先处理
