@@ -359,12 +359,14 @@ models/$_modelName/
 └── tokens.txt
 ''';
 
-  /// 删除现有模型目录 (用于"重新下载"操作)
-  Future<void> deleteModel() async {
-    final dir = Directory(modelPath);
-    if (dir.existsSync()) {
-      await dir.delete(recursive: true);
-    }
+  final _redownload = <EngineType>{};
+  bool _redownloadVad = false;
+
+  /// 模型文件齐全却加载不了：下次下载时不再当作已就绪。
+  /// 不先删除，新的装好时才替换，下载失败时旧文件还在
+  void requestRedownload(EngineType engineType, {bool vadOnly = false}) {
+    if (!vadOnly) _redownload.add(engineType);
+    if (vadOnly) _redownloadVad = true;
   }
 
   /// 下载模型 (支持代理、重试、进度回调、断点续传)
@@ -1113,7 +1115,7 @@ models/vad/
 
     // 1. 检查现有模型
     final status = checkModelStatusForEngine(engineType);
-    if (status == ModelStatus.ready) {
+    if (status == ModelStatus.ready && !_redownload.contains(engineType)) {
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
@@ -1166,6 +1168,7 @@ models/vad/
       if (!isModelReadyForEngine(engineType)) {
         return ModelError.extractionFailed;
       }
+      _redownload.remove(engineType);
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready),
           downloaded: 0, total: 0);
       return ModelError.none;
@@ -1199,7 +1202,7 @@ models/vad/
   }) async {
     // 1. 检查现有模型
     final status = checkVadModelStatus();
-    if (status == ModelStatus.ready) {
+    if (status == ModelStatus.ready && !_redownloadVad) {
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;
     }
@@ -1212,6 +1215,7 @@ models/vad/
         maxRetries: 3,
         cancelToken: cancelToken,
       );
+      _redownloadVad = false;
 
       onProgress?.call(1.0, const ModelProgress(ModelStep.ready), downloaded: 0, total: 0);
       return ModelError.none;

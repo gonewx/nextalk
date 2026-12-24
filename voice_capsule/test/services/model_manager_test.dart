@@ -57,12 +57,8 @@ void main() {
         expect(path, contains('sherpa-onnx'));
       });
 
-      // 注意: deleteModel 和 openModelDirectory 测试需要文件系统访问
+      // 注意: openModelDirectory 测试需要文件系统访问
       // 这里只验证方法存在且可调用
-      test('deleteModel is callable', () {
-        expect(() => manager.deleteModel, returnsNormally);
-      });
-
       test('openModelDirectory is callable', () {
         expect(() => manager.openModelDirectory, returnsNormally);
       });

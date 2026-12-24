@@ -135,6 +135,16 @@ class FakePortAudio implements PortAudioNative {
       native.call('close', stream, () => native.free(stream));
 }
 
+class _NamedPortAudio extends FakePortAudio {
+  _NamedPortAudio(super.native, this.names);
+  final List<String?> names;
+  @override
+  Future<PortAudioOpened> open(String? deviceName, {required bool warmup}) {
+    names.add(deviceName);
+    return super.open(deviceName, warmup: warmup);
+  }
+}
+
 /// 每个样本的值是它的序号乘以 [step]，小到不会被预热门控当成直流漂移
 const step = 1 / (1 << 24);
 
@@ -411,6 +421,119 @@ void main() {
         expect(native.problems, isEmpty);
         expect(native.openStreams, isEmpty, reason: '所有流最后都要关闭');
       }
+    });
+
+    group('录音设备', () {
+      late String chosen;
+      late List<String> missing;
+      setUp(() {
+        pulse.openFailures = 0;
+        chosen = 'default';
+        missing = [];
+        listed = [
+          mic('alsa_input.usb', 'USB 麦克风'),
+          mic('alsa_input.bt', '蓝牙耳机'),
+        ];
+        capture = AudioCapture(
+            createPulse: () => PulseAudioCapture(native: device),
+            portAudio: FakePortAudio(port),
+            configuredDevice: () => chosen,
+            onDeviceFallback: missing.add);
+      });
+
+      Future<String?> recordedFrom() async {
+        expect(await capture.start(), AudioCaptureError.none);
+        await capture.stop();
+        return device.opened.last;
+      }
+
+      test('在设置里换了麦克风，下次录音就用新的', () async {
+        await capture.warmup(deviceName: chosen);
+        expect(await recordedFrom(), isNull);
+        chosen = '蓝牙耳机';
+        expect(await recordedFrom(), 'alsa_input.bt');
+        chosen = 'USB 麦克风';
+        expect(await recordedFrom(), 'alsa_input.usb');
+        chosen = 'default';
+        expect(await recordedFrom(), isNull);
+        expect(missing, isEmpty);
+      });
+
+      test('换了麦克风却暂时读不到列表：不用原来的，读到后换上', () async {
+        chosen = 'USB 麦克风';
+        await capture.warmup(deviceName: chosen);
+        final all = listed;
+        listed = null;
+        chosen = '蓝牙耳机';
+        expect(await recordedFrom(), isNull);
+        expect(missing, isEmpty, reason: '说不准设备在不在');
+        listed = all;
+        expect(await recordedFrom(), 'alsa_input.bt');
+      });
+
+      test('没有换麦克风时不重新枚举', () async {
+        chosen = '蓝牙耳机';
+        await capture.warmup(deviceName: chosen);
+        var asked = 0;
+        service.enumeratePulse = () async {
+          asked++;
+          return listed;
+        };
+        await recordedFrom();
+        await recordedFrom();
+        expect(asked, 0);
+      });
+
+      test('启动时找不到选定的麦克风：用默认的，提示一次；接上后换回', () async {
+        chosen = '蓝牙耳机';
+        final all = listed!;
+        listed = [all.first];
+        await capture.warmup(deviceName: chosen);
+        expect(missing, ['蓝牙耳机']);
+        expect(await recordedFrom(), isNull);
+        expect(await recordedFrom(), isNull);
+        expect(missing, ['蓝牙耳机']);
+        listed = all;
+        expect(await recordedFrom(), 'alsa_input.bt');
+        listed = [all.first];
+        pulse.openFailures = 1;
+        expect(await recordedFrom(), isNull);
+        expect(missing, ['蓝牙耳机', '蓝牙耳机']);
+      });
+
+      test('拔掉选定的麦克风后打不开：改用默认的继续录音', () async {
+        chosen = '蓝牙耳机';
+        await capture.warmup(deviceName: chosen);
+        listed = [listed!.first];
+        pulse.openFailures = 1;
+        expect(await recordedFrom(), isNull);
+        expect(missing, ['蓝牙耳机']);
+      });
+
+      test('麦克风还在却打不开：照常报错，不悄悄换别的', () async {
+        chosen = '蓝牙耳机';
+        await capture.warmup(deviceName: chosen);
+        pulse.openFailures = 1;
+        expect(await capture.start(), AudioCaptureError.streamStartFailed);
+        expect(missing, isEmpty);
+      });
+
+      test('使用 PortAudio 时换麦克风：用新的名称重新打开', () async {
+        final names = <String?>[];
+        capture = AudioCapture(
+            createPulse: () => null,
+            portAudio: _NamedPortAudio(port, names),
+            configuredDevice: () => chosen);
+        await capture.warmup(deviceName: chosen);
+        expect(await capture.start(), AudioCaptureError.none);
+        await capture.stop();
+        chosen = 'pulse';
+        expect(await capture.start(), AudioCaptureError.none);
+        await capture.stop();
+        expect(await capture.start(), AudioCaptureError.none);
+        await capture.stop();
+        expect(names, ['default', 'pulse']);
+      });
     });
 
     Future<void> record(FakeNative used) async {

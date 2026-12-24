@@ -510,6 +510,45 @@ void _logStage(String stage) {
 /// 只有主实例写启动阶段；由 my_application.cc 在启动引擎之前判断
 bool _logsStartup = Platform.environment['NEXTALK_NO_STARTUP_LOG'] == null;
 
+/// 已经显示界面，之后的错误不再中断程序
+bool _appShown = false;
+
+/// 执行启动步骤。显示界面之前出错时提示并退出：留下的进程没有窗口，
+/// 却占着 socket，快捷键会一直没有反应
+@visibleForTesting
+Future<void> guardStartup(
+  Future<void> Function() body, {
+  Future<void> Function()? notify,
+  Future<void> Function()? release,
+  void Function(int code) quit = exit,
+  Duration limit = const Duration(seconds: 3),
+}) async {
+  try {
+    await body();
+  } catch (e, stack) {
+    if (_appShown) rethrow;
+    DiagnosticLogger.instance.exception('Startup', e, stack);
+    stderr.writeln('Nextalk 启动失败，请查看诊断日志。');
+    for (final step in [
+      // 先让出 socket，用户可以马上再启动
+      release ??
+          () async {
+            if (SingleInstance.instance.isRunning) {
+              await SingleInstance.instance.dispose();
+            }
+          },
+      notify ??
+          () => _notifyDesktop('启动失败，请运行 nextalk doctor 查看原因',
+              'Nextalk failed to start. Run nextalk doctor for details'),
+    ]) {
+      try {
+        await step().timeout(limit);
+      } catch (_) {/* 退出更重要 */}
+    }
+    quit(1);
+  }
+}
+
 Future<void> main(List<String> args) async {
   _sinceStart.start();
   _logStage('Dart 入口');
@@ -520,7 +559,7 @@ Future<void> main(List<String> args) async {
   }
 
   // Story 3-7: 使用 runZonedGuarded 捕获未处理异常 (AC17)
-  runZonedGuarded(() async {
+  runZonedGuarded(() => guardStartup(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
     _logStage('单实例检测');
@@ -551,6 +590,8 @@ Future<void> main(List<String> args) async {
       );
       FlutterError.presentError(details);
     };
+
+    await SettingsService.instance.loadPreferences();
 
     _logStage('窗口');
     // 1. 初始化窗口管理服务 (配置透明、无边框等，但不显示)
@@ -605,7 +646,13 @@ Future<void> main(List<String> args) async {
     }
 
     // 6. 创建服务实例 (即使模型未就绪也创建，便于后续初始化)
-    _audioCapture = AudioCapture();
+    _audioCapture = AudioCapture(
+        configuredDevice: () => SettingsService.instance.audioInputDevice,
+        onDeviceFallback: (device) {
+          DiagnosticLogger.instance.warn('main', '⚠️ 配置的设备不存在，已回退到默认设备');
+          unawaited(_notifyDesktop('没有找到录音设备“$device”，已使用默认设备',
+              'Audio device "$device" not found, using the default device'));
+        });
 
     // 6.1 Story 3-9: 预热音频设备，使用配置的设备名称 (AC2, AC3)
     _logStage('音频设备');
@@ -615,26 +662,6 @@ Future<void> main(List<String> args) async {
     String? audioErrorDetail;
     if (warmupError == AudioCaptureError.none) {
       DiagnosticLogger.instance.info('main', '✅ 音频设备预热完成');
-      // Story 3-9 AC18: 检测设备回退
-      if (_audioCapture!.lastDeviceFallback) {
-        DiagnosticLogger.instance.warn('main', '⚠️ 配置的设备不存在，已回退到默认设备');
-        // 发送桌面通知
-        final lang = LanguageService.instance;
-        try {
-          await Process.run('notify-send', [
-            '-a',
-            'Nextalk',
-            '-i',
-            'dialog-warning',
-            'Nextalk',
-            lang.isZh
-                ? '配置的音频设备"$configuredDevice"不存在，已使用默认设备'
-                : 'Configured audio device "$configuredDevice" not found, using default device',
-          ]);
-        } catch (e) {
-          DiagnosticLogger.instance.warn('main', '发送通知失败: ${e.runtimeType}');
-        }
-      }
     } else {
       DiagnosticLogger.instance.warn('main', '⚠️ 音频设备预热失败: $warmupError');
       audioErrorDetail = _audioCapture!.lastErrorDetail;
@@ -875,6 +902,7 @@ Future<void> main(List<String> args) async {
       audioDeviceName: configuredDevice,
       audioErrorDetail: audioErrorDetail,
     ));
+    _appShown = true;
 
     DiagnosticLogger.instance.info('main', '应用初始化完成');
 
@@ -885,7 +913,7 @@ Future<void> main(List<String> args) async {
     // 03bf162 / 38e9e9c 两次修复过的老问题, 不能在这里重新引入)。
     _runPendingStartupCommand();
     unawaited(UpdateService.instance.start());
-  }, (error, stackTrace) {
+  }), (error, stackTrace) {
     // Story 3-7: 捕获未处理异常 (AC17, AC18)
     DiagnosticLogger.instance.exception('Unhandled', error, stackTrace);
 

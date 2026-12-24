@@ -16,6 +16,7 @@ import '../../ffi/sherpa_offline_bindings.dart';
 import '../../ffi/sherpa_vad_bindings.dart';
 import 'asr_engine.dart';
 import 'short_utterance.dart';
+import 'worker_threads.dart';
 
 /// SenseVoice 离线 ASR 引擎
 ///
@@ -287,7 +288,8 @@ class SenseVoiceEngine implements ASREngine {
 
       // 通用配置
       vadConfig.ref.sampleRate = config.sampleRate;
-      vadConfig.ref.numThreads = config.numThreads;
+      // 每 32ms 就算一次，多线程只会让 onnxruntime 一直空转
+      vadConfig.ref.numThreads = 1;
       vadConfig.ref.provider = config.provider.toNativeUtf8();
       vadConfig.ref.debug = enableDebugLog ? 1 : 0;
 
@@ -300,7 +302,8 @@ class SenseVoiceEngine implements ASREngine {
       vadConfig.ref.tenVad.windowSize = 0;
 
       // 创建 VAD (bufferSizeInSeconds = 30.0)
-      _vad = SherpaOnnxVadBindings.createVoiceActivityDetector(vadConfig, 30.0);
+      _vad = nameWorkerThreads(() =>
+          SherpaOnnxVadBindings.createVoiceActivityDetector(vadConfig, 30.0));
 
       // 释放配置字符串
       calloc.free(vadConfig.ref.sileroVad.model);
@@ -498,7 +501,8 @@ class SenseVoiceEngine implements ASREngine {
 
       // 创建识别器
       _recognizer =
-          SherpaOnnxOfflineBindings.createOfflineRecognizer(recognizerConfig);
+          nameWorkerThreads(() => SherpaOnnxOfflineBindings
+              .createOfflineRecognizer(recognizerConfig));
       if (enableDebugLog) {
         // ignore: avoid_print
         print('[SenseVoiceEngine] createOfflineRecognizer 调用完成');

@@ -49,6 +49,65 @@ enum Delivery {
   protectedClipboard
 }
 
+/// 粘贴时借用剪贴板，用完换回原来的内容
+///
+/// 有剪贴板管理器时，看到有人读取不等于目标窗口已经读完；Chromium 还会在粘贴途中
+/// 剪贴板变化时放弃粘贴。所以按键发出之后，过 [hold] 再在后台恢复。
+class ClipboardLoan {
+  ClipboardLoan(this._clipboard,
+      {this.hold = const Duration(seconds: 2),
+      this.minHold = const Duration(seconds: 1)});
+  final Future<bool> Function(String action, [String? text]) _clipboard;
+  final Duration hold;
+
+  /// 下一次在等时，最少也要留这么久给目标窗口读取
+  final Duration minHold;
+
+  Future<void>? _returning;
+  Completer<void>? _hurry;
+  final _held = Stopwatch();
+
+  /// 上一次还没恢复时先等它，否则会把上次的文字当成用户的内容保存下来
+  Future<bool> begin(String text) async {
+    while (_returning != null) {
+      final hurry = _hurry!;
+      final early = Timer(minHold - _held.elapsed, () {
+        if (!hurry.isCompleted) hurry.complete();
+      });
+      await _returning;
+      early.cancel();
+    }
+    return _clipboard('Begin', text);
+  }
+
+  /// 马上恢复；返回 false 表示用户已经复制了别的内容，没有动它
+  Future<bool> end() => _clipboard('End');
+
+  void endLater() {
+    final hurry = _hurry = Completer<void>();
+    _held
+      ..reset()
+      ..start();
+    final timer = Timer(hold, () {
+      if (!hurry.isCompleted) hurry.complete();
+    });
+    _returning = hurry.future.then((_) async {
+      timer.cancel();
+      try {
+        await end();
+      } catch (_) {/* 窗口通道不可用，不能影响下一次 */}
+      _returning = null;
+    });
+  }
+
+  /// 正在退出：不再等，马上恢复
+  Future<void> finish() async {
+    final hurry = _hurry;
+    if (hurry != null && !hurry.isCompleted) hurry.complete();
+    await _returning;
+  }
+}
+
 class DesktopInput {
   static String get helper =>
       '${File(Platform.resolvedExecutable).parent.path}/lib/nextalk-input';
@@ -128,6 +187,11 @@ class DesktopInput {
   static const _channel = MethodChannel('nextalk/window');
   final _waylandClipboard = WaylandClipboard();
   bool _usingWaylandClipboard = false;
+  late final _loan = ClipboardLoan(clipboard);
+
+  /// 退出之前恢复还借着的剪贴板
+  Future<void> finish() => _loan.finish();
+
   Future<bool> clipboard(String action, [String? text]) async {
     if (action == 'Begin') {
       _usingWaylandClipboard = wayland &&
@@ -217,11 +281,12 @@ class DesktopInput {
     }
     if (cancelled()) return Delivery.cancelled;
     trace?.mark('clipboard', 'start');
-    if (!await clipboard('Begin', text)) {
+    if (!await _loan.begin(text)) {
       trace?.mark('clipboard', 'blocked');
       return Delivery.protectedClipboard;
     }
     trace?.mark('clipboard', 'ok');
+    var sent = false;
     try {
       final current = await focus();
       if (current != target) {
@@ -234,12 +299,14 @@ class DesktopInput {
       }
       if (cancelled()) return Delivery.cancelled;
       trace?.mark('send', 'start');
+      sent = true;
       if (wayland && portal.authorized) {
         await portal.paste(isTerminal);
       } else if (swayPaste) {
         final result = await Process.run(helper,
             [isTerminal ? 'wayland-terminal' : 'wayland-paste', target]);
         if (result.exitCode == 2) {
+          sent = false;
           trace?.mark('send', 'rejected');
           return Delivery.manual;
         }
@@ -273,7 +340,6 @@ class DesktopInput {
         await Future<void>.delayed(const Duration(milliseconds: 40));
         if (await clipboard('Read')) {
           trace?.mark('read', 'ok');
-          await Future<void>.delayed(const Duration(milliseconds: 120));
           return Delivery.submitted;
         }
       }
@@ -283,9 +349,13 @@ class DesktopInput {
       trace?.mark(trace.stage, 'failed', level: 'ERROR');
       rethrow;
     } finally {
-      trace?.mark('restore', 'start');
-      final restored = await clipboard('End');
-      trace?.mark('restore', restored ? 'ok' : 'changed');
+      if (sent) {
+        _loan.endLater();
+      } else {
+        trace?.mark('restore', 'start');
+        final restored = await _loan.end();
+        trace?.mark('restore', restored ? 'ok' : 'changed');
+      }
     }
   }
 }

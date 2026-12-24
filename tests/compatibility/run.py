@@ -94,6 +94,11 @@ def clip(text, mime="UTF8_STRING"):
     )
 
 
+def restored(probe):
+    """按键发出约 2 秒后才在后台恢复。"""
+    wait(probe, 6, "剪贴板未恢复")
+
+
 def read_clip(mime="UTF8_STRING"):
     return run("xclip", "-selection", "clipboard", "-t", mime, "-out")
 
@@ -362,10 +367,10 @@ class Session:
                 self.inject(text, mode)
             self.verify(actual, text * repeat)
             self.stage = "restore"
-            self.row["clipboard_restored"] = (
-                read_clip() == "原有内容" if self.suite != "fcitx5" else None
-            )
-            check(self.row["clipboard_restored"] is not False, "剪贴板未恢复")
+            self.row["clipboard_restored"] = None
+            if self.suite != "fcitx5":
+                restored(lambda: read_clip() == "原有内容")
+                self.row["clipboard_restored"] = True
 
     def repeat_native(self, actual):
         for _ in range(self.args.repeat):
@@ -601,19 +606,18 @@ class Session:
             self.verify(lambda: state["value"], TEXT)
             self.stage = "restore"
             if native and self.args.portal:
-                check(
-                    sp.run(
+                restored(
+                    lambda: sp.run(
                         ["wl-paste", "--list-types"],
                         capture_output=True,
                         timeout=3,
                         check=False,
                     ).stderr.strip()
-                    == b"Nothing is copied",
-                    "空剪贴板未恢复",
+                    == b"Nothing is copied"
                 )
                 self.row["clipboard_restored"] = True
             if not native:
-                check(read_clip() == "原有内容", "浏览器粘贴后剪贴板未恢复")
+                restored(lambda: read_clip() == "原有内容")
 
     def electron(self):
         available("code")
@@ -965,9 +969,9 @@ class Session:
                             self.verify(actual, text)
                             if self.args.portal:
                                 self.stage = "restore"
-                                check(
-                                    run("wl-paste", "--no-newline") == "原有内容",
-                                    "剪贴板未恢复",
+                                restored(
+                                    lambda: run("wl-paste", "--no-newline")
+                                    == "原有内容"
                                 )
                                 self.row["clipboard_restored"] = True
                                 self.wayland_clipboard_checks(actual, text)
@@ -1016,9 +1020,8 @@ class Session:
                     self.verify(actual, text)
                     if sway_paste:
                         self.stage = "restore"
-                        check(
-                            run("wl-paste", "--no-newline") == "original",
-                            "剪贴板未恢复",
+                        restored(
+                            lambda: run("wl-paste", "--no-newline") == "original"
                         )
                         self.row["clipboard_restored"] = True
                         self.wayland_clipboard_checks(actual, text)

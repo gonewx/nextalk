@@ -15,6 +15,16 @@ const _files = ['encoder-1.onnx', 'decoder-1.onnx', 'joiner-1.onnx', 'tokens.txt
 /// 下载好的包就是 [archive]
 class _Models extends ModelManager {
   File? archive;
+  int vadDownloads = 0;
+
+  @override
+  Future<String> downloadVadModel(
+      {ProgressCallback? onProgress,
+      int maxRetries = 3,
+      CancelToken? cancelToken}) async {
+    vadDownloads++;
+    return vadModelFilePath;
+  }
 
   @override
   Future<String> downloadModelForEngine(EngineType engineType,
@@ -308,6 +318,46 @@ void main() {
       expect(await result, ModelError.none);
       expectClean();
     });
+  });
+
+  test('要求重新下载：文件齐全也重新装，装好之后不再重复', () async {
+    install();
+    models.archive = await packModel();
+    expect(await models.ensureModelReadyForEngine(_z), ModelError.none);
+    expectOldModel();
+
+    models.requestRedownload(_z);
+    expect(models.isModelReadyForEngine(_z), isTrue, reason: '换入前旧文件还在');
+    expect(
+        await models.ensureModelReadyForEngine(_z,
+            sha256Override: '${sha256.convert(models.archive!.readAsBytesSync())}'),
+        ModelError.none);
+    expect(File('$target/tokens.txt').readAsStringSync(), '新');
+
+    install();
+    expect(await models.ensureModelReadyForEngine(_z), ModelError.none);
+    expectOldModel();
+  });
+
+  test('重新下载失败：旧模型还在，下次仍然重新下载', () async {
+    install();
+    models
+      ..archive = await packModel()
+      ..requestRedownload(_z);
+    expect(await models.ensureModelReadyForEngine(_z, sha256Override: '0'),
+        ModelError.checksumMismatch);
+    expectOldModel();
+    expect(await models.ensureModelReadyForEngine(_z, sha256Override: '0'),
+        ModelError.checksumMismatch);
+  });
+
+  test('只要求重新下载 VAD 时不动识别模型', () async {
+    write(models.vadModelFilePath, '坏');
+    models.requestRedownload(EngineType.sensevoice, vadOnly: true);
+    expect(await models.ensureVadModelReady(), ModelError.none);
+    expect(models.vadDownloads, 1);
+    expect(await models.ensureVadModelReady(), ModelError.none);
+    expect(models.vadDownloads, 1);
   });
 
   test('标点模型也先解压到临时目录，中途失败不会留下一半的文件', () async {

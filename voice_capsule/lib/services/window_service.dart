@@ -119,13 +119,13 @@ class WindowService with WindowListener {
   // 窗口控制
   // ============================================
 
-  /// 显示窗口
-  Future<void> show() async {
+  /// 显示窗口；[placed] 为 false 时窗口一出现就返回，不等定位
+  Future<void> show({bool placed = true}) async {
     if (!_isInitialized || _backend == null) {
       throw StateError('WindowService not initialized');
     }
 
-    await _backend!.show();
+    await _backend!.show(placed: placed);
   }
 
   /// 配置窗口允许输入，胶囊恢复为不抢焦点。

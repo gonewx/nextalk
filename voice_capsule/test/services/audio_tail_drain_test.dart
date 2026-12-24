@@ -48,6 +48,25 @@ class BackloggedCapture extends MockAudioCapture {
   }
 }
 
+/// 每 100ms 才有一块新的声音，读取一直等到它录完
+class LiveCapture extends MockAudioCapture {
+  final _clock = Stopwatch();
+  int _blocks = 0;
+
+  /// 已经录下、还没有读走的声音
+  Duration get lag =>
+      _clock.elapsed - Duration(milliseconds: _blocks * 100);
+
+  @override
+  Future<int> readAsync(Pointer<Float> buffer, int samples) async {
+    _clock.start();
+    _blocks++;
+    final wait = Duration(milliseconds: _blocks * 100) - _clock.elapsed;
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
+    return samples;
+  }
+}
+
 class TailEngine extends MockASREngine {
   bool receivedTail = false;
   bool failFinalize = false;
@@ -79,6 +98,32 @@ void main() {
       expect(capture.reads, 7);
     });
   }
+  test('没有积压时只补读一块，停止不用多等 300ms', () async {
+    final capture = BackloggedCapture()..reportedFrames = 0;
+    final pipeline = AudioInferencePipeline(
+        audioCapture: capture,
+        asrEngine: TailEngine(),
+        modelManager: MockModelManager());
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    capture.remaining = 16000;
+    await pipeline.stop();
+    expect(capture.reads, 1);
+  });
+
+  test('读取和真实麦克风一样等声音时，出字不会越来越落后', () async {
+    final capture = LiveCapture();
+    final pipeline = AudioInferencePipeline(
+        audioCapture: capture,
+        asrEngine: TailEngine(),
+        modelManager: MockModelManager());
+    addTearDown(pipeline.dispose);
+    await pipeline.start();
+    await Future<void>.delayed(const Duration(seconds: 4));
+    expect(capture.lag, lessThan(const Duration(milliseconds: 250)));
+    await pipeline.cancel();
+  });
+
   test('非整块积压完整读取，最后一块不越过停止快照', () async {
     final capture = BackloggedCapture()..reportedFrames = 11201;
     final pipeline = AudioInferencePipeline(
@@ -110,7 +155,7 @@ void main() {
     expect(capture.overlapped, false);
   });
 
-  test('无法查询积压时仍保留最小尾音读取', () async {
+  test('无法查询积压时仍保留 300ms 尾音读取', () async {
     final capture = BackloggedCapture()..reportedFrames = null;
     final pipeline = AudioInferencePipeline(
         audioCapture: capture,

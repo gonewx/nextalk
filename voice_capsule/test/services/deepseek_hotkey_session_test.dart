@@ -144,6 +144,8 @@ void main() {
   test('cancelled backend lookup cannot commit into the next session',
       () async {
     await controller.show();
+    // 按住的时间太短会当成误碰
+    await Future<void>.delayed(const Duration(milliseconds: 60));
     fcitx.available = Completer<bool>();
     final submitting = controller.hide();
     await fcitx.checking.future;

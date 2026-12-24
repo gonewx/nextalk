@@ -62,6 +62,26 @@ void main() {
       expect(service.findDeviceByName('USB Mic'), 0);
     });
 
+    test('名称的一部分对上多个设备时不猜', () {
+      AudioInputDevice mic(int i, String name, String description) =>
+          AudioInputDevice(
+              index: i,
+              paDeviceIndex: -1,
+              name: name,
+              description: description,
+              status: DeviceAvailability.available);
+      final devices = [
+        mic(0, 'alsa_input.usb-a', 'USB Mic'),
+        mic(1, 'alsa_input.usb-b', 'USB Mic Pro'),
+      ];
+      expect(service.getDevicePulseName('USB', cachedDevices: devices), isNull);
+      expect(service.findDeviceByName('USB', cachedDevices: devices), -1);
+      expect(service.getDevicePulseName('Pro', cachedDevices: devices),
+          'alsa_input.usb-b');
+      expect(service.getDevicePulseName('USB Mic', cachedDevices: devices),
+          'alsa_input.usb-a');
+    });
+
     test('真实枚举：返回列表，按名称的一部分能找到第一个设备', () {
       final devices = service.listInputDevices(forceRefresh: true);
       if (devices.isNotEmpty && devices.first.name.length > 3) {

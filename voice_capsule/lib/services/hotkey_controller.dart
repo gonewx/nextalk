@@ -99,6 +99,10 @@ class HotkeyController {
   /// 当前录音由按住说话开始，松开就是停止；否则用切换键停止
   bool _heldToTalk = false;
 
+  /// 还在走时表示说话键刚按下，这时松开是误碰：说不出话，不当成一次录音
+  Timer? _tapTimer;
+  static const _tapLimit = Duration(milliseconds: 50);
+
   /// 中断后正在上传的会话，以及期间按下的切换键 (只记第一次)
   int? _uploading;
   SubmitMode? _stopMode;
@@ -329,6 +333,7 @@ class HotkeyController {
     }
 
     if (_state == HotkeyState.recording) {
+      if (_tapTimer?.isActive ?? false) return cancel();
       await _stopAndSubmit();
     } else if (_state == HotkeyState.submitting) {
       // 正在提交中，等待完成后隐藏
@@ -653,6 +658,8 @@ class HotkeyController {
     final session = ++_submissionId;
     _captureTarget();
     _heldToTalk = heldToTalk;
+    _tapTimer?.cancel();
+    _tapTimer = heldToTalk ? Timer(_tapLimit, () {}) : null;
     _textIncomplete = false;
     _cloudLimitTimer?.cancel();
     _state = HotkeyState.recording;
@@ -668,8 +675,8 @@ class HotkeyController {
     bool abandoned() =>
         session != _submissionId || _state != HotkeyState.recording;
 
-    // 2. 显示窗口 (AC1: 瞬间出现)
-    final shown = WindowService.instance.show();
+    // 2. 显示窗口 (AC1: 瞬间出现)。出现之后就打开麦克风，不等定位：开头的话不能丢
+    final shown = WindowService.instance.show(placed: false);
 
     // 录音期间允许 Esc 取消 (由 Fcitx5 插件 / GNOME 扩展代为捕获)。
     // 映射和启动都可能很慢，不等它们；显示请求已经发出，也不推迟圆点。
@@ -1345,6 +1352,9 @@ class HotkeyController {
     }
   }
 
+  /// 最近一次加载失败的是 VAD 模型，不是识别模型
+  bool get vadFailed => _pipeline?.lastASRError == ASRError.vadInitFailed;
+
   /// Story 3-7: 获取详细的 ASR 错误信息 (AC9)
   /// Story 3-8: 移除硬编码消息，使用 CapsuleStateData.displayMessage 的国际化翻译
   /// Story 2-7: 重构为使用 ASRError (ASR 引擎抽象层统一错误类型)
@@ -1417,12 +1427,14 @@ class HotkeyController {
   /// 释放资源
   Future<void> dispose() async {
     _cloudLimitTimer?.cancel();
+    _tapTimer?.cancel();
     _noticeTimer?.cancel();
     _submissionId++;
     await _endpointSubscription?.cancel();
     await _resultSubscription?.cancel();
     await _gnomeClient?.dispose();
     _gnomeClient = null;
+    await _injection.desktop.finish();
     HotkeyService.instance.onHotkeyPressed = null;
     CancelKeyService.instance.disarm();
     _isInitialized = false;

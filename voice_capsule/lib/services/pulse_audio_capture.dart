@@ -199,6 +199,10 @@ class PulseAudioCapture {
   /// 每次开始、停止和释放都加一；打开期间变了，说明打开的流已经没有人要
   int _generation = 0;
 
+  /// 之后的录音使用的设备，null 表示系统默认
+  String? get deviceName => _deviceName;
+  set deviceName(String? name) => _deviceName = name;
+
   /// 检查 libpulse-simple 是否可用
   static bool isAvailable() {
     try {

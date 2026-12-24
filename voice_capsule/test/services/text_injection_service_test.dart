@@ -93,6 +93,78 @@ class _Unreachable extends FcitxClient {
 }
 
 void main() {
+  group('借用剪贴板', () {
+    late List<String> calls;
+    late ClipboardLoan loan;
+    setUp(() {
+      calls = [];
+      loan = ClipboardLoan((action, [text]) async {
+        calls.add(action);
+        return true;
+      }, hold: const Duration(milliseconds: 200));
+    });
+
+    test('粘贴之后过一会儿才恢复，不让调用方等', () async {
+      expect(await loan.begin('文字'), isTrue);
+      loan.endLater();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(calls, ['Begin']);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(calls, ['Begin', 'End']);
+    });
+
+    test('还没恢复又要粘贴：先等恢复完成再借', () async {
+      await loan.begin('一');
+      loan.endLater();
+      expect(await loan.begin('二'), isTrue);
+      expect(calls, ['Begin', 'End', 'Begin']);
+    });
+
+    test('下一句在等时提前恢复，但仍留够目标窗口读取的时间', () async {
+      loan = ClipboardLoan((action, [text]) async {
+        calls.add(action);
+        return true;
+      },
+          hold: const Duration(seconds: 5),
+          minHold: const Duration(milliseconds: 200));
+      await loan.begin('一');
+      loan.endLater();
+      final watch = Stopwatch()..start();
+      final next = loan.begin('二');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(calls, ['Begin']);
+      expect(await next, isTrue);
+      expect(watch.elapsedMilliseconds, inInclusiveRange(190, 2000));
+      expect(calls, ['Begin', 'End', 'Begin']);
+
+      // 已经过了最短时间，不用再等
+      loan.endLater();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      watch.reset();
+      expect(await loan.begin('三'), isTrue);
+      expect(watch.elapsedMilliseconds, lessThan(150));
+    });
+
+    test('退出时马上恢复，只恢复一次', () async {
+      await loan.begin('一');
+      loan.endLater();
+      await loan.finish();
+      expect(calls, ['Begin', 'End']);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(calls, ['Begin', 'End']);
+    });
+
+    test('恢复失败不影响下一次', () async {
+      loan = ClipboardLoan((action, [text]) async {
+        if (action == 'End') throw StateError('x');
+        return true;
+      }, hold: Duration.zero);
+      await loan.begin('一');
+      loan.endLater();
+      expect(await loan.begin('二'), isTrue);
+    });
+  });
+
   test('仅自动模式且 GNOME 明确未提交、已有键盘授权并保持焦点时尝试自动粘贴', () async {
     final desktop = _Desktop();
     final backend = _Extension();

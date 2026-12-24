@@ -248,7 +248,8 @@ class FlutterWindowBackend with WindowListener {
     _isVisible = false;
   }
 
-  Future<void> show() async {
+  /// [placed] 为 false 时窗口一出现就返回，定位在后台完成
+  Future<void> show({bool placed = true}) async {
     if (!_isInitialized) return;
     _shouldShow = true;
     if (configurationMode) {
@@ -273,12 +274,13 @@ class FlutterWindowBackend with WindowListener {
 
     final pending = _mapping;
     if (pending != null) return pending;
-    final mapping = _mapping = _mapCapsule();
+    final mapped = Completer<void>();
+    final mapping = _mapping = _mapCapsule(mapped);
     _geometryChain = mapping.then((_) {}, onError: (Object _) {});
-    await mapping;
+    await (placed ? mapping : Future.any([mapped.future, mapping]));
   }
 
-  Future<void> _mapCapsule() {
+  Future<void> _mapCapsule(Completer<void> mapped) {
     // 整个"map 窗口 → 恢复位置"期间都算程序化几何变更：
     // 实测窗口会先以 pre-map 伪坐标 (58,0) 出现并触发 configure-event，
     // 那不是用户位置，绝不能落盘
@@ -305,6 +307,7 @@ class FlutterWindowBackend with WindowListener {
           _mapping = null;
         }
         _isVisible = true;
+        mapped.complete();
         if (!_shouldShow) {
           // 映射期间已要求隐藏。不等它：被取消的录音不能卡在这里
           unawaited(hide().catchError((Object _) {}));

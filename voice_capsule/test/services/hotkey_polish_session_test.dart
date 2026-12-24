@@ -209,6 +209,28 @@ void main() {
     expect(controller.lastOriginalText, '第二次');
   });
 
+  test('窗口一出现就打开麦克风，不等定位完成', () async {
+    await setUpController();
+    final toggling = controller.toggle();
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(pipeline.starts, 1);
+    await toggling;
+  });
+
+  test('说话键碰一下就松开：放弃，不上屏；按住再松开才上屏', () async {
+    await setUpController();
+    await controller.show();
+    await controller.hide();
+    expect(pipeline.cancels, 1);
+    expect(fcitx.sent, isEmpty);
+    expect(controller.state, HotkeyState.idle);
+
+    await controller.show();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    await controller.hide();
+    expect(fcitx.sent, ['原文']);
+  });
+
   test('polish stop commits polished text', () async {
     await setUpController();
     await controller.toggle();

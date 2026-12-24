@@ -1772,7 +1772,8 @@ void main() {
           finishStage();
           await run(tester, 500);
           expect(fcitx.sent, [original]);
-          expect(pipeline.starts, 1);
+          // 最后一次按下可能赶上提交刚结束：麦克风马上打开，松开后放弃
+          expect(pipeline.starts, 1 + pipeline.cancels);
           expect(pipeline.running, isFalse);
           expectHidden();
         });

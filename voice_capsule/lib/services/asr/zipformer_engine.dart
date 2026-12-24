@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 
 import '../../ffi/sherpa_ffi.dart';
 import 'asr_engine.dart';
+import 'worker_threads.dart';
 
 /// Zipformer 流式 ASR 引擎
 ///
@@ -214,7 +215,8 @@ class ZipformerEngine implements ASREngine {
       c.ref.hr.ruleFsts = ''.toNativeUtf8();
 
       // 5. 创建识别器
-      _recognizer = SherpaOnnxBindings.createOnlineRecognizer(c);
+      _recognizer = nameWorkerThreads(
+          () => SherpaOnnxBindings.createOnlineRecognizer(c));
 
       // 释放配置中分配的字符串内存
       _freeConfigStrings(c);

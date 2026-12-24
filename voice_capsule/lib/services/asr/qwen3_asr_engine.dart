@@ -6,6 +6,7 @@ import '../../ffi/sherpa_ffi.dart';
 import '../../ffi/sherpa_offline_bindings.dart';
 import '../../ffi/sherpa_vad_bindings.dart';
 import 'asr_engine.dart';
+import 'worker_threads.dart';
 
 /// Silero VAD 分段后交给 Qwen3-ASR 识别，在发话结束时清空累积结果。
 class Qwen3AsrEngine implements ASREngine {
@@ -71,10 +72,12 @@ class Qwen3AsrEngine implements ASREngine {
         vad.ref.sileroVad.maxSpeechDuration = config.maxSpeechDuration;
         vad.ref.sileroVad.windowSize = 512;
         vad.ref.sampleRate = config.sampleRate;
-        vad.ref.numThreads = config.numThreads;
+        // 每 32ms 就算一次，多线程只会让 onnxruntime 一直空转
+        vad.ref.numThreads = 1;
         vad.ref.provider = 'cpu'.toNativeUtf8(allocator: arena);
         vad.ref.debug = enableDebugLog ? 1 : 0;
-        _vad = SherpaOnnxVadBindings.createVoiceActivityDetector(vad, 30);
+        _vad = nameWorkerThreads(
+            () => SherpaOnnxVadBindings.createVoiceActivityDetector(vad, 30));
       });
       if (_vad == nullptr) return _lastError = ASRError.vadInitFailed;
       using((arena) {
@@ -102,7 +105,8 @@ class Qwen3AsrEngine implements ASREngine {
         qwen.seed = 42;
         qwen.hotwords = config.hotwords.toNativeUtf8(allocator: arena);
         c.ref.decodingMethod = 'greedy_search'.toNativeUtf8(allocator: arena);
-        _recognizer = SherpaOnnxOfflineBindings.createOfflineRecognizer(c);
+        _recognizer = nameWorkerThreads(
+            () => SherpaOnnxOfflineBindings.createOfflineRecognizer(c));
       });
       if (_recognizer == nullptr) {
         dispose();

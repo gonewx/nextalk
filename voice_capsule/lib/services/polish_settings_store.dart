@@ -118,6 +118,13 @@ class PolishSettingsStore {
         model: model,
         translateTo: translateTo,
         autoPunctuation: autoPunctuation);
+    await replaceFile(file, updated);
+  }
+
+  /// 换掉整个文件；中途失败时原来的内容不变
+  static Future<void> replaceFile(File file, String updated) async {
+    // 配置文件可能是指向别处的链接，换掉它指向的文件
+    if (await file.exists()) file = File(await file.resolveSymbolicLinks());
     // 先在私有临时目录创建文件，再原子替换。
     final dir = await file.parent.createTemp('.polish-');
     try {

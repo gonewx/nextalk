@@ -1336,6 +1336,23 @@ void main() {
       expect(bounds, bottom & dotSize);
     });
 
+    test('不等定位的显示：窗口一出现就返回，定位照常完成', () async {
+      await createBackend(saved(bottom));
+      final placing = Completer<void>();
+      var mapped = false;
+      intercept = (call) async {
+        if (mapped && call.method == 'setBounds') await placing.future;
+        if (call.method == 'show') mapped = true;
+      };
+      final clock = Stopwatch()..start();
+      await backend.show(placed: false);
+      expect(clock.elapsedMilliseconds, lessThan(45));
+      expect(backend.isVisible, isTrue);
+      placing.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(bounds, bottom & dotSize);
+    });
+
     test('隐藏超时后又取消显示，窗口保持隐藏', () async {
       await showDot(bottom);
       final gate = Completer<void>();

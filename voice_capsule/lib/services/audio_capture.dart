@@ -307,6 +307,8 @@ class AudioCapture {
     PortAudioNative portAudio = const PortAudioNative(),
     this.warmupLimit = const Duration(seconds: 10),
     this.pulseRetryLimit = const Duration(milliseconds: 300),
+    this.configuredDevice,
+    this.onDeviceFallback,
   })  : _createPulse = createPulse ?? _defaultPulse,
         _portAudio = portAudio;
 
@@ -322,6 +324,12 @@ class AudioCapture {
   /// 开始录音时最多为重试 libpulse 等多久；到时先用 PortAudio
   final Duration pulseRetryLimit;
 
+  /// 设置里选的设备，每次开始录音时读取
+  final String Function()? configuredDevice;
+
+  /// 找不到选定的设备、改用默认的；接上之前只通知一次
+  final void Function(String device)? onDeviceFallback;
+
   final _calls = NativeCallQueue();
 
   /// PortAudio 流的地址，0 表示没有打开
@@ -334,9 +342,11 @@ class AudioCapture {
   bool _isWarmedUp = false; // 是否已预热
   Future<AudioCaptureError>? _warming;
   String? _deviceName;
+
+  /// 选定的设备不在，正在用默认的；每次开始录音时再找一次
+  bool _usingFallback = false;
   AudioCaptureError _lastReadError = AudioCaptureError.none; // M2 修复: 记录最近的读取错误
   String? _lastErrorDetail; // 详细错误信息 (用于诊断)
-  bool _lastDeviceFallback = false; // Story 3-9: 记录最近一次设备回退状态
 
   /// 每次开始、停止和释放都加一，用来发现启动期间已经不需要了
   int _generation = 0;
@@ -386,11 +396,13 @@ class AudioCapture {
     final pulse = _createPulse();
     if (pulse != null) {
       // 将配置名称（可能是 description）转换为 libpulse name
-      final pulseName = deviceName != null && deviceName != 'default'
-          ? AudioDeviceService.instance.getDevicePulseName(deviceName,
-              cachedDevices:
-                  await AudioDeviceService.instance.loadInputDevices())
+      final devices = AudioDeviceService.instance;
+      final named = _isNamed(deviceName);
+      final pulseName = named
+          ? devices.getDevicePulseName(deviceName!,
+              cachedDevices: await devices.loadInputDevices())
           : null;
+      final missing = named && pulseName == null;
       if (pulseName != null) {
         // ignore: avoid_print
         print('[AudioCapture] 📋 解析为 libpulse name: $pulseName');
@@ -406,6 +418,7 @@ class AudioCapture {
       if (pulseResult == PulseAudioError.none) {
         _pulseCapture = pulse;
         _isWarmedUp = true;
+        if (missing) _useFallback(notify: devices.isListingComplete);
         // ignore: avoid_print
         print('[AudioCapture] ✅ 使用 libpulse-simple 预热成功');
         return AudioCaptureError.none;
@@ -428,6 +441,39 @@ class AudioCapture {
       print('[AudioCapture] ✅ 使用 PortAudio 预热成功');
     }
     return error;
+  }
+
+  static bool _isNamed(String? name) =>
+      name != null && name.isNotEmpty && name != 'default';
+
+  void _useFallback({required bool notify}) {
+    if (_usingFallback) return;
+    // 列表没有读到时说不准设备在不在，之后再找
+    _usingFallback = true;
+    if (notify) onDeviceFallback?.call(_deviceName!);
+  }
+
+  /// 重新查找选定的设备，返回要用的设备是否变了；没有录音时才能用
+  Future<bool> _resolvePulseDevice(PulseAudioCapture pulse,
+      {bool switched = false}) async {
+    String? found;
+    if (_isNamed(_deviceName)) {
+      final listed = await AudioDeviceService.instance.loadPulseDevices();
+      found = AudioDeviceService.instance
+          .getDevicePulseName(_deviceName!, cachedDevices: listed ?? const []);
+      if (found == null) {
+        // 读不到列表时继续用原来的，除非用户已经换了设备
+        if (listed == null && !_usingFallback && !switched) return false;
+        _useFallback(notify: listed != null);
+      } else {
+        _usingFallback = false;
+      }
+    } else {
+      _usingFallback = false;
+    }
+    final changed = pulse.deviceName != found;
+    pulse.deviceName = found;
+    return changed;
   }
 
   /// 再试一次 libpulse，最多等 [pulseRetryLimit]。上一次还没返回时不等也不再试，
@@ -482,7 +528,7 @@ class AudioCapture {
       return await _calls.run(() async {
         final opened = await portAudioCalls
             .enqueue(() => _portAudio.open(deviceName, warmup: warmup));
-        _lastDeviceFallback = opened.fallback; // 记录回退状态 (AC18)
+        if (opened.fallback) _useFallback(notify: true);
         if (opened.detail != null) _lastErrorDetail = opened.detail;
         if (opened.stream == 0) return opened.error;
         if (disposals != _disposals) {
@@ -639,8 +685,26 @@ class AudioCapture {
     }
 
     final pulse = _pulseCapture;
+    final chosen = configuredDevice?.call();
+    final switched = chosen != null && chosen != (_deviceName ?? 'default');
+    if (switched) {
+      _deviceName = chosen;
+      _usingFallback = false;
+    }
     if (pulse != null) {
-      final result = await pulse.start();
+      if (switched || _usingFallback) {
+        await _resolvePulseDevice(pulse, switched: switched);
+        if (abandoned()) return AudioCaptureError.streamStartFailed;
+      }
+      var result = await pulse.start();
+      // 选定的麦克风可能刚被拔掉，改用默认的再试一次
+      if (result != PulseAudioError.none &&
+          !abandoned() &&
+          pulse.deviceName != null &&
+          await _resolvePulseDevice(pulse) &&
+          !abandoned()) {
+        result = await pulse.start();
+      }
       if (result != PulseAudioError.none || abandoned()) {
         return AudioCaptureError.streamStartFailed;
       }
@@ -650,6 +714,14 @@ class AudioCapture {
 
     await _calls.idle();
     if (abandoned()) return AudioCaptureError.streamStartFailed;
+    if (switched && _stream != 0) {
+      final stream = _stream;
+      final buffer = _buffer;
+      _stream = 0;
+      _buffer = null;
+      await _closePortAudio(stream, buffer);
+      if (abandoned()) return AudioCaptureError.streamStartFailed;
+    }
     // 之前打开的流在音频服务重启后已经失效，重新打开再试一次
     final reused = _stream != 0;
     final error = await _startPortAudio(deviceName, abandoned);
@@ -812,8 +884,4 @@ class AudioCapture {
   /// 详细错误信息 (用于诊断)
   /// 当 warmup() 或 start() 返回错误时，检查此属性获取详细信息
   String? get lastErrorDetail => _lastErrorDetail;
-
-  /// Story 3-9 AC18: 最近一次设备解析是否回退到了默认设备
-  /// 当配置的设备不存在时返回 true
-  bool get lastDeviceFallback => _lastDeviceFallback;
 }

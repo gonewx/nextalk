@@ -294,6 +294,19 @@ class AudioDeviceService {
     _cacheTime = null;
   }
 
+  /// 名称只对上一部分的设备；对上多个时不猜，免得录到别的麦克风
+  AudioInputDevice? _similarDevice(
+      String name, List<AudioInputDevice> devices) {
+    final similar = devices
+        .where((device) =>
+            device.name.contains(name) ||
+            name.contains(device.name) ||
+            device.description.contains(name) ||
+            name.contains(device.description))
+        .toList();
+    return similar.length == 1 ? similar.single : null;
+  }
+
   /// 按名称查找设备 (AC3)
   /// 返回显示索引 (index)，不是 PortAudio 设备索引
   int findDeviceByName(String name, {List<AudioInputDevice>? cachedDevices}) {
@@ -307,14 +320,8 @@ class AudioDeviceService {
     }
 
     // 2. 子串匹配
-    for (final device in devices) {
-      if (device.name.contains(name) ||
-          name.contains(device.name) ||
-          device.description.contains(name) ||
-          name.contains(device.description)) {
-        return device.index;
-      }
-    }
+    final similar = _similarDevice(name, devices);
+    if (similar != null) return similar.index;
 
     return -1;
   }
@@ -336,14 +343,8 @@ class AudioDeviceService {
     }
 
     // 2. 子串匹配
-    for (final device in devices) {
-      if (device.description.contains(configName) ||
-          configName.contains(device.description) ||
-          device.name.contains(configName) ||
-          configName.contains(device.name)) {
-        return device.name;
-      }
-    }
+    final similar = _similarDevice(configName, devices);
+    if (similar != null) return similar.name;
 
     return null; // 未找到，将使用默认设备
   }

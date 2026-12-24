@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../ffi/sherpa_punctuation_bindings.dart';
 import '../utils/diagnostic_logger.dart';
 import 'model_manager.dart';
+import 'asr/worker_threads.dart';
 
 /// 文本标点器
 abstract class Punctuator {
@@ -32,7 +33,8 @@ class SherpaPunctuator implements Punctuator {
         config.ref.model.numThreads = numThreads;
         config.ref.model.debug = 0;
         config.ref.model.provider = provider;
-        final handle = bindings.createOfflinePunctuation(config);
+        final handle = nameWorkerThreads(
+            () => bindings.createOfflinePunctuation(config));
         if (handle == nullptr) return null;
         return SherpaPunctuator._(bindings, handle);
       } finally {

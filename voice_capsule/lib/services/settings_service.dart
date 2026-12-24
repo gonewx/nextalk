@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -133,7 +134,7 @@ class SettingsService {
       {required bool Function(EngineType type) isInstalled}) async {
     if (_isInitialized) return;
 
-    _prefs = await SharedPreferences.getInstance();
+    _prefs = await loadPreferences();
 
     // 加载 YAML 配置
     await _loadYamlConfig();
@@ -156,9 +157,52 @@ class SettingsService {
 
     // 确保配置目录和文件存在
     final engine = savedEngineType ?? _newInstallEngine ?? installed.first;
-    if (_ensureConfigFile(engine)) await _loadYamlConfig();
+    try {
+      if (_ensureConfigFile(engine)) await _loadYamlConfig();
+    } on FileSystemException catch (e) {
+      // 没有配置文件也能用默认值运行
+      debugPrint('SettingsService: 创建默认配置文件失败: ${e.osError?.message}');
+    }
 
     _isInitialized = true;
+  }
+
+  /// 偏好文件可能的位置，与 shared_preferences 在 Linux 上的规则相同
+  @visibleForTesting
+  List<String> preferencesFiles = [
+    for (final name in const ['nextalk', 'com.gonewx.nextalk'])
+      '${_dataHome()}/$name/shared_preferences.json'
+  ];
+
+  static String _dataHome() {
+    final home = Platform.environment['XDG_DATA_HOME'] ?? '';
+    return home.isNotEmpty
+        ? home
+        : '${Platform.environment['HOME']}/.local/share';
+  }
+
+  /// 读取偏好；文件损坏时改名为 .corrupt 再重新开始，不能让它挡住启动。
+  /// 窗口服务也会读取偏好，启动时要先调用这里
+  Future<SharedPreferences> loadPreferences() async {
+    try {
+      return await SharedPreferences.getInstance();
+    } catch (e) {
+      debugPrint('SettingsService: 读取偏好失败: ${e.runtimeType}');
+      var renamed = false;
+      for (final path in preferencesFiles) {
+        final file = File(path);
+        if (!file.existsSync()) continue;
+        try {
+          if (jsonDecode(file.readAsStringSync()) is Map) continue;
+        } on FileSystemException {
+          continue;
+        } on FormatException {/* 损坏 */}
+        file.renameSync('$path.corrupt');
+        renamed = true;
+      }
+      if (!renamed) rethrow;
+      return SharedPreferences.getInstance();
+    }
   }
 
   /// 没有保存引擎时的顺序，与默认改为 Zipformer 之前相同
@@ -285,6 +329,22 @@ class SettingsService {
     await _loadYamlConfig();
   }
 
+  /// 配置里 [path] 处的值；中间某一层写成了别的类型时为 null
+  Object? _yamlValue(List<String> path) {
+    Object? node = _yamlConfig;
+    for (final key in path) {
+      if (node is! Map) return null;
+      node = node[key];
+    }
+    return node;
+  }
+
+  /// 不是字符串时按没有写处理，不能让写错的值中断启动
+  String? _yamlString(String section, String key, [String? subKey]) {
+    final value = _yamlValue([section, key, if (subKey != null) subKey]);
+    return value is String ? value : null;
+  }
+
   // ===== 模型类型 =====
 
   /// 获取当前模型类型
@@ -294,7 +354,7 @@ class SettingsService {
     final typeStr = _prefs!.getString(SettingsConstants.keyModelType);
     if (typeStr == null) {
       // 尝试从 YAML 读取
-      final yamlType = _yamlConfig?['model']?['type'] as String?;
+      final yamlType = _yamlString('model', 'type');
       if (yamlType == 'standard') return ModelType.standard;
       return SettingsConstants.defaultModelType;
     }
@@ -529,7 +589,7 @@ class SettingsService {
 
   /// 获取 SenseVoice use_itn 配置
   bool get senseVoiceUseItn {
-    final value = _yamlConfig?['model']?['sensevoice']?['use_itn'];
+    final value = _yamlValue(['model', 'sensevoice', 'use_itn']);
     if (value is bool) return value;
     return SettingsConstants.defaultSenseVoiceUseItn;
   }
@@ -599,7 +659,7 @@ class SettingsService {
 
   /// 获取 SenseVoice language 配置
   String get senseVoiceLanguage {
-    final value = _yamlConfig?['model']?['sensevoice']?['language'] as String?;
+    final value = _yamlString('model', 'sensevoice', 'language');
     if (value != null && value.isNotEmpty) return value;
     return SettingsConstants.defaultSenseVoiceLanguage;
   }
@@ -608,14 +668,14 @@ class SettingsService {
 
   /// 获取 Zipformer 自定义模型下载 URL (从 YAML 读取)
   String? get zipformerCustomUrl {
-    final url = _yamlConfig?['model']?['zipformer']?['custom_url'] as String?;
+    final url = _yamlString('model', 'zipformer', 'custom_url');
     if (url == null || url.isEmpty) return null;
     return url;
   }
 
   /// 获取 SenseVoice 自定义模型下载 URL (从 YAML 读取)
   String? get senseVoiceCustomUrl {
-    final url = _yamlConfig?['model']?['sensevoice']?['custom_url'] as String?;
+    final url = _yamlString('model', 'sensevoice', 'custom_url');
     if (url == null || url.isEmpty) return null;
     return url;
   }
@@ -633,7 +693,7 @@ class SettingsService {
   /// 使用 [zipformerCustomUrl] 或 [senseVoiceCustomUrl] 替代
   @Deprecated('Use zipformerCustomUrl or senseVoiceCustomUrl instead')
   String? get legacyCustomModelUrl {
-    final url = _yamlConfig?['model']?['custom_url'] as String?;
+    final url = _yamlString('model', 'custom_url');
     if (url == null || url.isEmpty) return null;
     return url;
   }
@@ -663,7 +723,7 @@ class SettingsService {
   /// 返回 "default" 或设备名称
   String get audioInputDevice {
     // 优先从 YAML 读取
-    final yamlDevice = _yamlConfig?['audio']?['input_device'] as String?;
+    final yamlDevice = _yamlString('audio', 'input_device');
     if (yamlDevice != null && yamlDevice.isNotEmpty) {
       return yamlDevice;
     }
@@ -684,47 +744,19 @@ class SettingsService {
       if (!settingsFile.existsSync()) return;
 
       final content = settingsFile.readAsStringSync();
-
-      // 检查是否存在 audio.input_device 配置
-      final hasAudioSection =
-          RegExp(r'^audio:', multiLine: true).hasMatch(content);
-      final hasInputDevice =
-          RegExp(r'^\s*input_device:', multiLine: true).hasMatch(content);
-
-      String updatedContent;
-      if (hasInputDevice) {
-        // 更新现有的 input_device 值
-        updatedContent = content.replaceFirstMapped(
-          RegExp(r'^(\s*input_device:\s*).+$', multiLine: true),
-          (match) => '${match.group(1)}$deviceName',
-        );
-      } else if (hasAudioSection) {
-        // audio 段存在但没有 input_device，添加到 audio 段
-        updatedContent = content.replaceFirstMapped(
-          RegExp(r'^(audio:)(.*)$', multiLine: true),
-          (match) =>
-              '${match.group(1)}${match.group(2)}\n  input_device: $deviceName',
-        );
-      } else {
-        // 没有 audio 段，追加到文件末尾
-        updatedContent = '''$content
-# 音频设置 (Story 3-9)
-audio:
-  input_device: $deviceName
-''';
+      final updated = PolishSettingsStore.setKey(
+          content, 'audio', 'input_device', deviceName);
+      // 设备名可能含有冒号、引号等，写入之前确认读得回来
+      if (loadYaml(updated)['audio']['input_device'] != deviceName) {
+        throw const FormatException('Invalid updated settings');
       }
-
-      if (content != updatedContent) {
-        settingsFile.writeAsStringSync(updatedContent);
-        // 更新内存缓存
-        _yamlConfig ??= {};
-        _yamlConfig!['audio'] ??= <String, dynamic>{};
-        (_yamlConfig!['audio'] as Map<String, dynamic>)['input_device'] =
-            deviceName;
+      if (content != updated) {
+        await PolishSettingsStore.replaceFile(settingsFile, updated);
         debugPrint('SettingsService: YAML 音频设备配置已更新');
       }
+      await _loadYamlConfig();
     } catch (e) {
-      debugPrint('SettingsService: 更新 YAML 音频设备配置失败: $e');
+      debugPrint('SettingsService: 更新 YAML 音频设备配置失败: ${e.runtimeType}');
     }
   }
 }

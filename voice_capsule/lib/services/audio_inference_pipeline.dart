@@ -438,7 +438,8 @@ class AudioInferencePipeline {
       return ZipformerConfig(
         modelDir: modelManager.getModelPathForEngine(EngineType.zipformer),
         useInt8Model: useInt8,
-        numThreads: 2,
+        // 多线程时 onnxruntime 在两块之间空转，占满两个多核，每次解码只快约 15ms
+        numThreads: 1,
         sampleRate: 16000,
         enableEndpoint: true, // Story 2-6: VAD 端点检测
         rule1MinTrailingSilence: 2.4,
@@ -796,7 +797,7 @@ class AudioInferencePipeline {
   }
 
   /// 固定停止时的待读量，避免持续录音让“排空”永远追不上末尾。
-  /// 至少保留原来的 300ms 收尾余量；更长积压按设备快照读取。
+  /// 至少再读一块；查不到待读量时读 300ms。
   /// 麦克风到时没有返回就不再读：那次读取还占着缓冲区。
   Future<void> _readTailAudio(_Recording recording) async {
     Future<bool> returned(Future<void> call) async {
@@ -808,8 +809,12 @@ class AudioInferencePipeline {
     final querying = _callDevice(_audioCapture.pendingFrames, limits.read);
     if (!await returned(querying)) return;
     final pending = await querying;
-    final minimum = AudioConfig.framesPerBuffer * 3;
-    var remaining = pending != null && pending > minimum ? pending : minimum;
+    const block = AudioConfig.framesPerBuffer;
+    var remaining = pending == null
+        ? block * 3
+        : pending > block
+            ? pending
+            : block;
     var drained = 0;
     while (remaining > 0 && !recording.isAbandoned) {
       final requested = remaining < AudioConfig.framesPerBuffer
@@ -1009,7 +1014,9 @@ class AudioInferencePipeline {
 
   Future<void> _captureLoop(_Recording recording) async {
     final stopwatch = Stopwatch();
-    const targetDurationMs = 100;
+    // 读取本身会等到新的声音。这里只防止读取立刻返回时空转；
+    // 不能接近一块的长度，否则每块多等一点，录得越久越落后
+    const targetDurationMs = 50;
     bool stopping() =>
         recording.stopRequested ||
         recording.isAbandoned ||

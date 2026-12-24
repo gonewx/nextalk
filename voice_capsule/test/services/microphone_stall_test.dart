@@ -290,7 +290,8 @@ void main() {
         // 两个循环同时跑时读取次数会翻倍
         final reads = capture.reads;
         await wait(520);
-        expect(capture.reads - reads, lessThanOrEqualTo(6));
+        // 假的读取不等声音，由循环限速为每 50ms 一次
+        expect(capture.reads - reads, lessThanOrEqualTo(11));
         expect(await soon(pipeline.stop()), isNotEmpty);
       });
 
@@ -687,8 +688,8 @@ void main() {
       Timer(const Duration(milliseconds: 1), () {});
       sleep(limits.read + const Duration(milliseconds: 200));
       if (text != null) {
-        // 正在读的一块和至少 300ms 尾音
-        expect((await text).length, greaterThanOrEqualTo(heard + 4));
+        // 正在读的一块和至少一块尾音
+        expect((await text).length, greaterThanOrEqualTo(heard + 2));
       } else {
         while (engine.total < heard + 2 && events.isEmpty) {
           await real(20);

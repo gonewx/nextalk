@@ -398,6 +398,16 @@ class _NextalkAppState extends State<NextalkApp> {
     }
   }
 
+  /// 打开下载页。文件齐全却加载不了时，也要真的重新下载
+  void _redownloadModel() {
+    TrayService.instance.updateStatus(TrayStatus.normal);
+    // 出错的是正在用的引擎，没有保存过引擎时与配置的可能不同
+    final engine = SettingsService.instance.actualEngineType;
+    widget.modelManager.requestRedownload(engine,
+        vadOnly: HotkeyController.instance.vadFailed);
+    _showInitWizard(targetEngine: engine);
+  }
+
   void _showInitWizard({EngineType? targetEngine}) {
     _openSettings(engine: targetEngine);
   }
@@ -626,35 +636,7 @@ class _NextalkAppState extends State<NextalkApp> {
         return [
           ErrorAction(
             label: l10n?.actionRedownload ?? '重新下载',
-            onPressed: () {
-              // 直接显示初始化向导，不需要先隐藏窗口
-              // 恢复托盘状态
-              TrayService.instance.updateStatus(TrayStatus.normal);
-              // 出错的是正在用的引擎，没有保存过引擎时与配置的可能不同
-              final currentEngine = SettingsService.instance.actualEngineType;
-              _showInitWizard(targetEngine: currentEngine);
-            },
-            isPrimary: true,
-          ),
-          ErrorAction(
-            label: l10n?.actionClose ?? '关闭',
-            onPressed: () => HotkeyController.instance.dismissError(),
-          ),
-        ];
-
-      // 模型损坏 (AC8: 删除并重新下载)
-      case CapsuleErrorType.modelCorrupted:
-        return [
-          ErrorAction(
-            label: l10n?.actionDeleteAndRedownload ?? '删除并重新下载',
-            onPressed: () async {
-              await widget.modelManager.deleteModel();
-              // 直接显示初始化向导
-              TrayService.instance.updateStatus(TrayStatus.normal);
-              // 使用当前配置的引擎类型
-              final currentEngine = SettingsService.instance.engineType;
-              _showInitWizard(targetEngine: currentEngine);
-            },
+            onPressed: _redownloadModel,
             isPrimary: true,
           ),
           ErrorAction(
@@ -664,16 +646,12 @@ class _NextalkAppState extends State<NextalkApp> {
         ];
 
       // 模型加载失败 (AC9: 显示具体原因)
+      case CapsuleErrorType.modelCorrupted:
       case CapsuleErrorType.modelLoadFailed:
         return [
           ErrorAction(
             label: l10n?.actionRedownload ?? '重新下载',
-            onPressed: () {
-              TrayService.instance.updateStatus(TrayStatus.normal);
-              // 出错的是正在用的引擎，没有保存过引擎时与配置的可能不同
-              final currentEngine = SettingsService.instance.actualEngineType;
-              _showInitWizard(targetEngine: currentEngine);
-            },
+            onPressed: _redownloadModel,
             isPrimary: true,
           ),
           ErrorAction(

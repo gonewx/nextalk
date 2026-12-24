@@ -37,7 +37,8 @@ void main() {
         modelManager: modelManager,
       ) as ZipformerConfig;
 
-      expect(config.numThreads, 2);
+      // 多线程时 onnxruntime 在两块之间空转，录音期间占满两个多核
+      expect(config.numThreads, 1);
       expect(config.sampleRate, 16000);
       expect(config.enableEndpoint, true);
       expect(config.rule1MinTrailingSilence, 2.4);
