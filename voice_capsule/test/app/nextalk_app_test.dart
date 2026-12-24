@@ -133,6 +133,27 @@ void main() {
       expect(find.text('音频设备初始化失败'), findsOneWidget);
     });
 
+    testWidgets('麦克风错误可以关闭', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(NextalkApp(
+        stateController: stateController,
+        modelManager: testModelManager,
+      ));
+      for (final type in [
+        CapsuleErrorType.audioNoDevice,
+        CapsuleErrorType.audioDeviceBusy,
+        CapsuleErrorType.audioInitFailed,
+      ]) {
+        stateController.add(CapsuleStateData.error(type));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('刷新检测'), findsOneWidget);
+        expect(find.text('关闭'), findsOneWidget);
+      }
+    });
+
     testWidgets('状态流转: idle -> listening -> processing -> idle',
         (tester) async {
       await tester.pumpWidget(NextalkApp(

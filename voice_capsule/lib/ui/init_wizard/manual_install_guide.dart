@@ -101,30 +101,7 @@ class ManualInstallGuide extends StatelessWidget {
             context: context,
             number: '1',
             title: l10n?.wizardStep1Download ?? '下载模型文件:',
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _truncateUrl(modelUrl),
-                    style: TextStyle(
-                      color: CapsuleColors.textHint,
-                      fontSize: 12,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                TextButton.icon(
-                  onPressed: () => onCopyLink(modelUrl),
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: Text(l10n?.wizardCopyLink ?? '复制链接'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: CapsuleColors.accentRed,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                ),
-              ],
-            ),
+            child: _buildLink(l10n, modelUrl),
           ),
           const SizedBox(height: 16),
 
@@ -134,30 +111,7 @@ class ManualInstallGuide extends StatelessWidget {
               context: context,
               number: '1b',
               title: l10n?.wizardStepVadDownload ?? '下载 VAD 模型 (语音活动检测):',
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _truncateUrl(vadUrl!),
-                      style: TextStyle(
-                        color: CapsuleColors.textHint,
-                        fontSize: 12,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton.icon(
-                    onPressed: () => onCopyLink(vadUrl!),
-                    icon: const Icon(Icons.copy, size: 16),
-                    label: Text(l10n?.wizardCopyLink ?? '复制链接'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: CapsuleColors.accentRed,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                  ),
-                ],
-              ),
+              child: _buildLink(l10n, vadUrl!),
             ),
             const SizedBox(height: 16),
           ],
@@ -255,43 +209,79 @@ class ManualInstallGuide extends StatelessWidget {
           const SizedBox(height: 24),
 
           // 按钮区域
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              // 检测模型按钮
-              ElevatedButton(
-                onPressed: onVerifyModel,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: CapsuleColors.accentRed,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 12,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 8,
+              children: [
+                // 检测模型按钮
+                ElevatedButton(
+                  onPressed: onVerifyModel,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: CapsuleColors.accentRed,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+                  child: Text(l10n?.wizardVerify ?? '检测模型'),
                 ),
-                child: Text(l10n?.wizardVerify ?? '检测模型'),
-              ),
 
-              // 返回自动下载
-              TextButton(
-                onPressed: onSwitchToAuto,
-                child: Text(
-                  l10n?.wizardBackToAuto ?? '返回自动下载',
-                  style: TextStyle(
-                    color: CapsuleColors.textHint,
-                    fontSize: 14,
+                // 返回自动下载
+                TextButton(
+                  onPressed: onSwitchToAuto,
+                  child: Text(
+                    l10n?.wizardBackToAuto ?? '返回自动下载',
+                    style: TextStyle(
+                      color: CapsuleColors.textHint,
+                      fontSize: 14,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+
+  Widget _buildLink(AppLocalizations? l10n, String url) => LayoutBuilder(
+        builder: (context, constraints) => Row(
+          children: [
+            Expanded(
+              child: Text(
+                _truncateUrl(url),
+                style: TextStyle(
+                  color: CapsuleColors.textHint,
+                  fontSize: 12,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
+            // 大字体时按钮文字换行，不挤出窗口
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth * .7),
+              child: TextButton.icon(
+                onPressed: () => onCopyLink(url),
+                icon: const Icon(Icons.copy, size: 16),
+                label: Text(l10n?.wizardCopyLink ?? '复制链接'),
+                style: TextButton.styleFrom(
+                  foregroundColor: CapsuleColors.accentRed,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
 
   Widget _buildStep({
     required BuildContext context,

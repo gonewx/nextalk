@@ -145,12 +145,7 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
   static const _flipCurve = Cubic(.2, 1.25, .35, 1);
 
   // preserve：系统减少动画时仍保留淡入
-  late final AnimationController _open = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 340),
-    animationBehavior: AnimationBehavior.preserve,
-    value: hasCardContent(widget.data) ? 1 : 0,
-  );
+  late final AnimationController _open;
   late final Animation<double> _opacity =
       CurvedAnimation(parent: _open, curve: const Interval(0, 140 / 340));
 
@@ -159,6 +154,18 @@ class _PanelState extends State<_Panel> with SingleTickerProviderStateMixin {
 
   /// 等本帧结束后报告的范围
   Rect? _region;
+
+  // 一直没有显示内容时，留到 dispose 里才创建会出错
+  @override
+  void initState() {
+    super.initState();
+    _open = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 340),
+      animationBehavior: AnimationBehavior.preserve,
+      value: hasCardContent(widget.data) ? 1 : 0,
+    );
+  }
 
   void _onLayout(Rect region) {
     if (widget.onRegionChanged == null) return;

@@ -38,6 +38,45 @@ SUITES = (
     "sway-paste",
 )
 
+# 从文本框复制两行文字，参数 2 为 1 时带粗体
+COPY_SOURCE = r"""
+import sys
+kind, styled = sys.argv[1], sys.argv[2] == "1"
+text = "普通文字 <b>&\n第二行"
+if kind == "gtk3":
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+    win = Gtk.Window(title="nt-source")
+    view = Gtk.TextView()
+    buf = view.get_buffer()
+    buf.set_text(text)
+    if styled:
+        buf.apply_tag(buf.create_tag("b", weight=700), buf.get_start_iter(), buf.get_iter_at_offset(3))
+    win.add(view)
+    win.show_all()
+    def copy():
+        buf.select_range(*buf.get_bounds())
+        buf.copy_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD))
+        print("copied", flush=True)
+    GLib.timeout_add(300, copy)
+    Gtk.main()
+else:
+    from importlib import import_module
+    W = import_module(f"PyQt{kind[-1]}.QtWidgets")
+    C = import_module(f"PyQt{kind[-1]}.QtCore")
+    app = W.QApplication(["nt-source"])
+    edit = W.QTextEdit("<p>普通<b>粗体</b></p>") if styled else W.QPlainTextEdit(text)
+    edit.show()
+    def copy():
+        edit.selectAll()
+        edit.copy()
+        print("copied", flush=True)
+    C.QTimer.singleShot(300, copy)
+    app.exec()
+"""
+
 
 def capture():
     screenshot = os.environ.get("NT_FAILURE_FRAME")
@@ -412,6 +451,27 @@ class Session:
             self.verify(actual, "")
             check(read_clip("text/html") == "<b>富文本</b>", "富文本损坏")
 
+    def plain_widget(self, kind):
+        """纯文本框附带的内部格式不算富文本，带样式的仍然保护。"""
+        for styled in (False, True):
+            with child(PY, "-c", COPY_SOURCE, kind, str(int(styled)), stdout=sp.PIPE) as source:
+                if not source.stdout.readline():
+                    raise Skip(f"缺少 {kind} Python 绑定")
+                ok = self.command(op="clipboard", action="Begin", text="临时")["ok"]
+                self.command(op="clipboard", action="End")
+                check(ok != styled, "没有保护富文本" if styled else "纯文本被当成富文本")
+
+    def modifier_held(self):
+        with self.editor() as actual:
+            clip("原有内容")
+            run("xdotool", "keydown", "Super_L")
+            try:
+                self.inject(TEXT, expected="manual")
+            finally:
+                run("xdotool", "keyup", "Super_L")
+            self.verify(actual, "")
+            check(read_clip() == "原有内容", "剪贴板未恢复")
+
     def unicode(self):
         before = run("xmodmap", "-pke")
         self.roundtrip("gtk3", "中文哈哈哈😀Ωabc", "unicode")
@@ -452,6 +512,9 @@ class Session:
         self.case("cancelled", self.cancelled)
         self.case("clipboard-takeover", self.clipboard)
         self.case("rich-clipboard", self.protected)
+        for kind in ("gtk3", "qt5", "qt6"):
+            self.case(f"plain-{kind}", lambda kind=kind: self.plain_widget(kind))
+        self.case("modifier-held", self.modifier_held)
 
     def terminal(self):
         server = "/usr/libexec/gnome-terminal-server"
@@ -790,7 +853,7 @@ class Session:
                 "--wayland-display=nt-wl",
             ]
 
-        def test(focus_token=False, repeat=False):
+        def test(focus_token=False, repeat=False, esc=False):
             cmd = compositor()
             available(cmd[0])
             os.environ.pop("NO_AT_BRIDGE", None)
@@ -1009,6 +1072,9 @@ class Session:
                     if repeat:
                         self.repeat_native(actual)
                         return
+                    if esc:
+                        self.esc_release()
+                        return
                     text = self.args.text or TEXT
                     if sway_paste:
                         run(
@@ -1047,6 +1113,7 @@ class Session:
         if desktop == "gnome" and not self.args.portal and not self.args.text:
             self.case("focus-token", lambda: test(focus_token=True))
             self.case("repeat", lambda: test(repeat=True))
+            self.case("esc-release", lambda: test(esc=True))
 
     def focus_token(self, first):
         """GNOME 扩展自行核对窗口：不变才提交，换了窗口就明确拒绝。"""
@@ -1107,6 +1174,73 @@ class Session:
         time.sleep(0.5)
         self.inject(TEXT, "native", captured=True)
         self.verify(first, TEXT * 3)
+
+    def esc_release(self):
+        """抢占 Esc 的程序意外退出后，扩展马上归还，不等 10 分钟的上限。"""
+        code = """
+import sys, time
+import gi
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+proxy = Gio.DBusProxy.new_sync(bus, 0, None, "org.gnome.Shell",
+    "/com/gonewx/nextalk/Inject", "com.gonewx.nextalk.Inject", None)
+for grab in sys.argv[1].split(","):
+    print(proxy.call_sync("GrabCancelKey", GLib.Variant("(b)", (grab == "1",)), 0, 5000, None)[0], flush=True)
+time.sleep(60)
+"""
+
+        def grab(calls):
+            """返回还连着总线的调用方。"""
+            caller = self.stack.enter_context(
+                child(PY, "-c", code, calls, stdout=sp.PIPE)
+            )
+            for _ in calls.split(","):
+                check(caller.stdout.readline().strip() == b"True", "没有抢占或归还 Esc")
+            return caller
+
+        def quit_caller(caller):
+            caller.kill()
+            caller.wait()
+            time.sleep(0.5)
+
+        with open("signals", "wb") as log, child(
+            "gdbus",
+            "monitor",
+            "--session",
+            "--dest",
+            "org.gnome.Shell",
+            "--object-path",
+            "/com/gonewx/nextalk/Inject",
+            stdout=log,
+        ):
+            time.sleep(0.5)
+
+            def presses():
+                """按一次 Esc，返回扩展截获的次数。"""
+                before = contents("signals").count("CancelRequested")
+                run("xdotool", "key", "Escape")
+                time.sleep(0.6)
+                return contents("signals").count("CancelRequested") - before
+
+            check(presses() == 0, "没有录音时 Esc 被截获")
+            first = grab("1")
+            check(presses() == 1, "录音时没有截获 Esc")
+            quit_caller(first)
+            check(presses() == 0, "调用方退出后 Esc 仍被占用")
+
+            # 重复抢占和换了调用方时，以最后一个调用方为准。
+            old = grab("1,1")
+            new = grab("1")
+            quit_caller(old)
+            check(presses() == 1, "旧调用方退出时误归还了新的抢占")
+            quit_caller(new)
+            check(presses() == 0, "新调用方退出后 Esc 仍被占用")
+
+            # 正常归还之后退出，不影响下一次。
+            quit_caller(grab("1,0"))
+            again = grab("1")
+            check(presses() == 1, "再次录音时没有截获 Esc")
+            quit_caller(again)
 
     def wayland_clipboard_checks(self, actual, text):
         self.stage = "clipboard"

@@ -7,6 +7,7 @@ import '../constants/settings_constants.dart';
 import '../constants/window_constants.dart';
 import '../l10n/app_localizations.dart';
 import '../services/audio_capture.dart';
+import '../services/audio_device_service.dart';
 import '../services/hotkey_controller.dart';
 import '../services/language_service.dart';
 import '../services/model_manager.dart';
@@ -97,6 +98,12 @@ class _NextalkAppState extends State<NextalkApp> {
   bool _windowTransition = false;
   EngineType? _initialEngine;
   int _settingsGeneration = 0;
+
+  /// 设置里显示的麦克风错误，开始是启动时的检测结果
+  late AudioCaptureError? _audioError = switch (widget.audioDeviceError) {
+    AudioCaptureError.none => null,
+    final error => error,
+  };
   Timer? _updateNoticeTimer;
   String? _notifiedVersion;
   String? _trayUpdateVersion;
@@ -163,9 +170,10 @@ class _NextalkAppState extends State<NextalkApp> {
     // 没有选过引擎的用户，已装的模型能用就不打扰
     final engine = settings.savedEngineType ?? settings.actualEngineType;
     if (!widget.modelManager.isEngineReady(engine) ||
-        (widget.audioDeviceError != null &&
-            widget.audioDeviceError != AudioCaptureError.none)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _openSettings());
+        _audioError != null) {
+      // 刚刚检测过，照样显示原因
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _openSettings(recheck: false));
     }
   }
 
@@ -195,6 +203,8 @@ class _NextalkAppState extends State<NextalkApp> {
     setState(() {
       _data = data;
       if (!hasCardContent(data)) _dotData = data;
+      // 录上音了，之前的错误不再成立
+      if (data.state == CapsuleState.listening) _audioError = null;
     });
     _updateAutoHide();
     _requestCard();
@@ -319,8 +329,20 @@ class _NextalkAppState extends State<NextalkApp> {
     }
   }
 
-  Future<void> _openSettings({EngineType? engine, bool general = false}) async {
+  /// 重新检测麦克风。音频服务没有反应或列表不可靠时，保留原来的错误
+  Future<void> _recheckMicrophone() async {
+    if (_audioError == null) return;
+    final audio = AudioDeviceService.instance;
+    final devices = await audio.loadInputDevices(forceRefresh: true);
+    if (!mounted || !audio.isListingComplete) return;
+    setState(() =>
+        _audioError = devices.isEmpty ? AudioCaptureError.noInputDevice : null);
+  }
+
+  Future<void> _openSettings(
+      {EngineType? engine, bool general = false, bool recheck = true}) async {
     if (!mounted || _windowTransition) return;
+    if (recheck) unawaited(_recheckMicrophone());
     if (_settingsOpen) {
       if (!_settingsBusy) {
         setState(() {
@@ -457,7 +479,7 @@ class _NextalkAppState extends State<NextalkApp> {
             // Story 3-7: 根据初始化状态路由 UI
             body: _settingsOpen
                 ? SettingsWindow(
-                    key: ValueKey(_settingsGeneration),
+                    openRequest: _settingsGeneration,
                     modelManager: widget.modelManager,
                     initialEngine: _initialEngine,
                     initialGeneral: _initialGeneral,
@@ -466,11 +488,10 @@ class _NextalkAppState extends State<NextalkApp> {
                     recordingHintRevision: _recordingHintRevision,
                     onDismissRecordingHint: () =>
                         setState(() => _recordingHint = false),
-                    notice: widget.audioDeviceError != null &&
-                            widget.audioDeviceError != AudioCaptureError.none
-                        ? _getAudioErrorReason(
-                            widget.audioDeviceError!, LanguageService.instance)
-                        : null,
+                    notice: _audioError == null
+                        ? null
+                        : _getAudioErrorReason(
+                            _audioError!, LanguageService.instance),
                     onClose: _closeSettings)
                 : _buildCapsuleUI(),
           ),
@@ -585,6 +606,10 @@ class _NextalkAppState extends State<NextalkApp> {
             label: l10n?.actionRefresh ?? '刷新检测',
             onPressed: () => HotkeyController.instance.retryRecording(),
             isPrimary: true,
+          ),
+          ErrorAction(
+            label: l10n?.actionClose ?? '关闭',
+            onPressed: () => HotkeyController.instance.dismissError(),
           ),
         ];
 

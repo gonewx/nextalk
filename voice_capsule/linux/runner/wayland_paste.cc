@@ -115,7 +115,16 @@ namespace {
 using Source = zwlr_data_control_source_v1;
 using Device = zwlr_data_control_device_v1;
 using Offer = zwlr_data_control_offer_v1;
+// 告诉 Klipper 等剪贴板管理器不要把临时内容记进历史
+constexpr char kPrivate[] = "x-kde-passwordManagerHint";
 void provide(void *user, Source *, const char *mime, int32_t fd) {
+  if (!strcmp(mime, kPrivate)) {
+    if (write(fd, "secret", 6) < 0) {
+      // 对方已经关闭，不影响正文
+    }
+    close(fd);
+    return;
+  }
   const auto &text = *static_cast<const std::string *>(user);
   size_t sent = 0;
   if (!strcmp(mime, "text/plain;charset=utf-8") ||
@@ -166,7 +175,8 @@ int offerClipboard() {
       provide, [](void *, Source *) { _exit(0); }};
   zwlr_data_control_device_v1_add_listener(device, &events, nullptr);
   zwlr_data_control_source_v1_add_listener(source, &callbacks, &text);
-  for (auto type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"})
+  for (auto type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING",
+                    kPrivate})
     zwlr_data_control_source_v1_offer(source, type);
   zwlr_data_control_device_v1_set_selection(device, source);
   if (wl_display_roundtrip(display) < 0)

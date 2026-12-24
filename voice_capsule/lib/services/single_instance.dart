@@ -55,10 +55,43 @@ class SingleInstance {
     return '/tmp/nextalk.sock';
   }
 
+  /// 等另一个进程启动或退出完的上限，测试可以改短
+  @visibleForTesting
+  static Duration lockTimeout = const Duration(seconds: 3);
+
+  /// 拿着锁执行 [action]：判断残留、删除和绑定必须连在一起，否则同时启动的
+  /// 两个进程会删掉对方刚建好的 socket。锁随进程退出自动放开；
+  /// 一直拿不到时照样执行，不能因此启动不了。锁文件不删除，删了就锁不住。
+  Future<T> _locked<T>(Future<T> Function() action) async {
+    RandomAccessFile? file;
+    try {
+      file = await File('$socketPath.lock').open(mode: FileMode.append);
+      final waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await file.lock(FileLock.exclusive);
+          break;
+        } on FileSystemException {
+          if (waited.elapsed >= lockTimeout) break;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+    } catch (_) {/* 目录不可写时，绑定 socket 会报出真正的错误 */}
+    try {
+      return await action();
+    } finally {
+      try {
+        await file?.close();
+      } catch (_) {}
+    }
+  }
+
   /// 尝试成为主实例
   ///
   /// 返回 true 表示成功成为主实例，false 表示已有实例运行
-  Future<bool> tryBecomeMainInstance() async {
+  Future<bool> tryBecomeMainInstance() => _locked(_tryBecomeMainInstance);
+
+  Future<bool> _tryBecomeMainInstance() async {
     try {
       // 尝试删除旧的 socket 文件
       final socketFile = File(socketPath);
@@ -234,18 +267,23 @@ class SingleInstance {
       await _release(client);
     }
 
-    // 关闭服务器
-    await _serverSocket?.close();
+    // 不是主实例时，socket 属于别的进程
+    final server = _serverSocket;
     _serverSocket = null;
     _isRunning = false;
+    if (server == null) return;
+    await _locked(() async {
+      // 关闭服务器
+      await server.close();
 
-    // 删除 socket 文件
-    try {
-      final socketFile = File(socketPath);
-      if (await socketFile.exists()) {
-        await socketFile.delete();
-      }
-    } catch (_) {}
+      // 删除 socket 文件
+      try {
+        final socketFile = File(socketPath);
+        if (await socketFile.exists()) {
+          await socketFile.delete();
+        }
+      } catch (_) {}
+    });
 
     // ignore: avoid_print
     print('[SingleInstance] 已停止');

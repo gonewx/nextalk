@@ -217,7 +217,12 @@ void main() {
       'kitty',
       'Alacritty',
       'org.wezfurlong.wezterm',
-      'Ptyxis'
+      'Ptyxis',
+      'qterminal',
+      'Guake',
+      'org.kde.yakuake',
+      'Tilda',
+      'tabby'
     ]) {
       expect(DesktopInput.terminal('1:$name'), isTrue, reason: name);
       expect(DesktopInput.manualOnly('1:$name', '第一行\n第二行'), isTrue);

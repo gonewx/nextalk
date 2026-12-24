@@ -100,7 +100,7 @@ void main() {
       final lang = LanguageService.instance;
       // 使用内置翻译
       final result = lang.trWithParams(
-        'tray_engine_switch_success',
+        'tray_engine_switch_fallback',
         {'engine': 'TestEngine'},
       );
       expect(result, contains('TestEngine'));
@@ -119,15 +119,15 @@ void main() {
 
     test('trWithParams 参数为空时返回原字符串', () {
       final lang = LanguageService.instance;
-      final original = lang.tr('tray_engine_switching');
-      final result = lang.trWithParams('tray_engine_switching', {});
+      final original = lang.tr('tray_about');
+      final result = lang.trWithParams('tray_about', {});
       expect(result, original);
     });
 
     test('trWithParams 不存在的参数不影响结果', () {
       final lang = LanguageService.instance;
       final result = lang.trWithParams(
-        'tray_engine_switch_success',
+        'tray_engine_switch_fallback',
         {'nonexistent': 'value'},
       );
       // 不存在的占位符不会被替换，原 {engine} 保留
@@ -141,13 +141,9 @@ void main() {
       // 切换到中文
       lang.localeNotifier.value = const Locale('zh');
 
-      expect(lang.tr('tray_asr_engine'), 'ASR 引擎');
       expect(lang.tr('tray_engine_zipformer'), contains('Zipformer'));
       expect(lang.tr('tray_engine_sensevoice'), contains('SenseVoice'));
-      expect(lang.tr('tray_engine_switching'), '切换中...');
-      expect(lang.tr('tray_engine_switch_success'), contains('{engine}'));
       expect(lang.tr('tray_engine_switch_fallback'), contains('{engine}'));
-      expect(lang.tr('tray_model_settings'), '模型设置');
       expect(lang.tr('tray_about'), '关于 Nextalk');
       expect(lang.trWithParams('tray_about_version', {'version': '0.3.0'}), '版本: v0.3.0');
     });
@@ -157,13 +153,9 @@ void main() {
       // 切换到英文
       lang.localeNotifier.value = const Locale('en');
 
-      expect(lang.tr('tray_asr_engine'), 'ASR Engine');
       expect(lang.tr('tray_engine_zipformer'), contains('Zipformer'));
       expect(lang.tr('tray_engine_sensevoice'), contains('SenseVoice'));
-      expect(lang.tr('tray_engine_switching'), 'Switching...');
-      expect(lang.tr('tray_engine_switch_success'), contains('{engine}'));
       expect(lang.tr('tray_engine_switch_fallback'), contains('{engine}'));
-      expect(lang.tr('tray_model_settings'), 'Model Settings');
 
       // 恢复中文
       lang.localeNotifier.value = const Locale('zh');

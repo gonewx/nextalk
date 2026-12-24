@@ -11,12 +11,16 @@ class DeepSeekSettingsView extends StatefulWidget {
       required this.isZh,
       required this.onSave,
       required this.onCancel,
+      this.onDraftChanged,
       this.client});
   final String initialKey;
   final bool fromEnvironment;
   final bool isZh;
   final Future<void> Function(String) onSave;
   final VoidCallback onCancel;
+
+  /// 有没有还没保存的修改；离开时报告没有
+  final ValueChanged<bool>? onDraftChanged;
   final DeepSeekAsrClient? client;
   @override
   State<DeepSeekSettingsView> createState() => _DeepSeekSettingsViewState();
@@ -39,6 +43,7 @@ class _DeepSeekSettingsViewState extends State<DeepSeekSettingsView> {
       !_key.text.contains('\r');
 
   void _edited(String _) {
+    widget.onDraftChanged?.call(_key.text != widget.initialKey);
     _revision++;
     _test?.cancel();
     setState(() {
@@ -94,6 +99,7 @@ class _DeepSeekSettingsViewState extends State<DeepSeekSettingsView> {
 
   @override
   void dispose() {
+    widget.onDraftChanged?.call(false);
     _revision++;
     _test?.cancel();
     _key.dispose();

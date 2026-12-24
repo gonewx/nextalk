@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import '../constants/hotkey_constants.dart';
 import '../utils/diagnostic_logger.dart';
 import 'hotkey_controller.dart';
+import 'hotkey_service.dart';
 import 'polish/polish_service.dart';
 import 'window_service.dart';
 
@@ -129,13 +130,19 @@ abstract class GlobalShortcutsBackend {
   Future<String> createSession(String sessionToken);
 
   /// BindShortcuts（每个 session 仅允许一次）。
-  Future<void> bindShortcuts(
+  ///
+  /// 返回每个 id 实际绑定的按键说明，没有按键时为空字符串；
+  /// backend 没有返回绑定列表时为 null。
+  Future<Map<String, String>?> bindShortcuts(
     String sessionHandle,
     List<PortalShortcutBinding> shortcuts,
   );
 
   /// 所有快捷键激活事件流（service 侧按 session + id 过滤）。
   Stream<PortalShortcutActivation> get onActivated;
+
+  /// 快捷键失效：值为被关闭的 session，null 表示 portal 退出或重启，全部失效。
+  Stream<String?> get onSessionLost;
 
   /// 关闭指定 session。
   Future<void> closeSession(String sessionHandle);
@@ -184,6 +191,8 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
 
   StreamController<PortalShortcutActivation>? _activatedController;
   StreamSubscription<DBusSignal>? _activatedSubscription;
+  StreamController<String?>? _lostController;
+  List<StreamSubscription<void>> _lostSubscriptions = const [];
 
   /// 生成唯一 handle/session token（对齐 xdg_desktop_portal 的 `dart<rand>` 约定）
   String _generateToken() {
@@ -236,7 +245,7 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
   }
 
   @override
-  Future<void> bindShortcuts(
+  Future<Map<String, String>?> bindShortcuts(
     String sessionHandle,
     List<PortalShortcutBinding> shortcuts,
   ) async {
@@ -250,8 +259,9 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
       return DBusStruct([DBusString(s.id), DBusDict.stringVariant(vardict)]);
     }).toList();
 
+    Map<String, DBusValue> results;
     try {
-      await _sendRequest(() async {
+      results = await _sendRequest(() async {
         final result = await _portalObject.callMethod(
           HotkeyConstants.portalInterface,
           'BindShortcuts',
@@ -271,7 +281,25 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
       // ShortcutsChanged 已发出），却回 response=2。特征是 results 仍带
       // 非空 shortcuts——真失败路径 results 为空 vardict，可安全区分。
       if (!shortcutsActuallyBound(e.results, shortcuts)) rethrow;
+      results = e.results;
     }
+    return boundTriggers(results);
+  }
+
+  /// 从 BindShortcuts 的 results 取出每个 id 的按键说明
+  @visibleForTesting
+  static Map<String, String>? boundTriggers(Map<String, DBusValue> results) {
+    final bound = results['shortcuts'];
+    if (bound is! DBusArray) return null;
+    final triggers = <String, String>{};
+    for (final shortcut in bound.children.whereType<DBusStruct>()) {
+      if (shortcut.children case [final DBusString id, final DBusDict info]) {
+        final trigger = info.children[const DBusString('trigger_description')];
+        final text = trigger is DBusVariant ? trigger.value : trigger;
+        triggers[id.value] = text is DBusString ? text.value : '';
+      }
+    }
+    return triggers;
   }
 
   /// 判定 BindShortcuts 的"假失败"：results 携带的已绑定列表覆盖了全部
@@ -324,6 +352,27 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
     return controller.stream;
   }
 
+  /// portal 的总线名换了主人或没有主人；第一次出现不算
+  Stream<void> get _portalGone => _client.nameOwnerChanged.where((event) =>
+      event.name == 'org.freedesktop.portal.Desktop' && event.oldOwner != null);
+
+  @override
+  Stream<String?> get onSessionLost {
+    final existing = _lostController;
+    if (existing != null) return existing.stream;
+    final controller = _lostController = StreamController<String?>.broadcast();
+    _lostSubscriptions = [
+      DBusSignalStream(
+        _client,
+        sender: 'org.freedesktop.portal.Desktop',
+        interface: 'org.freedesktop.portal.Session',
+        name: 'Closed',
+      ).listen((signal) => controller.add(signal.path.value)),
+      _portalGone.listen((_) => controller.add(null)),
+    ];
+    return controller.stream;
+  }
+
   @override
   Future<void> closeSession(String sessionHandle) async {
     try {
@@ -349,6 +398,12 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
     _activatedSubscription = null;
     await _activatedController?.close();
     _activatedController = null;
+    for (final subscription in _lostSubscriptions) {
+      await subscription.cancel();
+    }
+    _lostSubscriptions = const [];
+    await _lostController?.close();
+    _lostController = null;
     await _client.close();
   }
 
@@ -387,11 +442,19 @@ class DBusGlobalShortcutsBackend implements GlobalShortcutsBackend {
       }
     });
 
+    // portal 退出后不会再有回复，不能等到超时
+    final gone = _portalGone.listen((_) {
+      if (requestPath != null && !completer.isCompleted) {
+        completer.completeError(StateError('portal 已退出'));
+      }
+    });
+
     try {
       requestPath = await send();
       return await completer.future.timeout(_interactiveTimeout);
     } finally {
       await subscription.cancel();
+      await gone.cancel();
     }
   }
 }
@@ -406,6 +469,12 @@ class PortalHotkeyService {
     List<PortalShortcutSpec>? shortcuts,
     Future<void> Function()? onActivated,
     int minVersion = 1,
+    this.retryDelays = const [
+      Duration(seconds: 1),
+      Duration(seconds: 5),
+      Duration(seconds: 30),
+    ],
+    this.stableAfter = const Duration(minutes: 10),
   })  : _backend = backend ?? DBusGlobalShortcutsBackend(),
         _shortcuts = shortcuts ?? _defaultShortcuts(onActivated),
         _minVersion = minVersion;
@@ -439,6 +508,29 @@ class PortalHotkeyService {
   final GlobalShortcutsBackend _backend;
   final List<PortalShortcutSpec> _shortcuts;
   final int _minVersion;
+
+  /// 快捷键失效后，每次重新注册之前等多久；用完就不再试，避免反复弹窗
+  final List<Duration> retryDelays;
+
+  /// 注册成功后正常工作这么久，次数重新计算
+  final Duration stableAfter;
+
+  int _retries = 0;
+  bool _recovering = false;
+  bool _disposed = false;
+  final _sinceRegistered = Stopwatch();
+  StreamSubscription<String?>? _lostSubscription;
+  Map<String, String>? _triggers;
+
+  /// 界面应该显示哪种方案。Hyprland 会接受注册，但忽略建议的按键，
+  /// 要用户自己在配置里绑定，按手动处理。
+  HotkeyMode get mode {
+    final triggers = _triggers;
+    final unbound = triggers != null &&
+        triggers.isNotEmpty &&
+        triggers.values.every((trigger) => trigger.isEmpty);
+    return _registered && !unbound ? HotkeyMode.portal : HotkeyMode.system;
+  }
 
   bool _registered = false;
   bool _registerAttempted = false; // 单次运行禁止重复重绑
@@ -487,7 +579,7 @@ class PortalHotkeyService {
     try {
       _sessionHandle =
           await _backend.createSession(HotkeyConstants.portalShortcutId);
-      await _backend.bindShortcuts(
+      _triggers = await _backend.bindShortcuts(
         _sessionHandle!,
         [
           for (final s in _shortcuts)
@@ -528,7 +620,7 @@ class PortalHotkeyService {
     _registerAttempted = true;
 
     // 3. 监听 Activated → 收敛到 HotkeyController（AC2）
-    _activatedSubscription = _backend.onActivated.listen((event) {
+    _activatedSubscription ??= _backend.onActivated.listen((event) {
       if (event.sessionHandle != _sessionHandle) return;
       final spec = _shortcuts.where((s) => s.id == event.shortcutId);
       if (spec.isEmpty) return;
@@ -544,11 +636,42 @@ class PortalHotkeyService {
       }));
     });
 
+    _lostSubscription ??= _backend.onSessionLost.listen((session) {
+      if (session == null || session == _sessionHandle) unawaited(_recover());
+    });
+
     _registered = true;
+    _sinceRegistered
+      ..reset()
+      ..start();
     _fallbackReason = null;
     DiagnosticLogger.instance
         .info('PortalHotkey', '✅ Portal 全局快捷键注册成功 (version=$version)');
     return PortalRegistrationResult.registered;
+  }
+
+  /// portal 重启或 session 被关闭：重新注册，直到成功、用户取消或次数用完
+  Future<void> _recover() async {
+    if (_recovering || _disposed || !_registered) return;
+    _recovering = true;
+    if (_sinceRegistered.elapsed >= stableAfter) _retries = 0;
+    _registered = false;
+    _sessionHandle = null;
+    DiagnosticLogger.instance.warn('PortalHotkey', '快捷键失效，准备重新注册');
+    try {
+      while (!_registered && _retries < retryDelays.length) {
+        await Future<void>.delayed(retryDelays[_retries++]);
+        if (_disposed) return;
+        _registerAttempted = false;
+        if (await register() == PortalRegistrationResult.cancelled) break;
+      }
+    } catch (e) {
+      DiagnosticLogger.instance
+          .warn('PortalHotkey', '重新注册异常: ${e.runtimeType}');
+    } finally {
+      _recovering = false;
+      if (!_disposed) HotkeyService.instance.hotkeyMode = mode;
+    }
   }
 
   PortalRegistrationResult _fallback(
@@ -563,6 +686,9 @@ class PortalHotkeyService {
 
   /// 释放：关闭 session（AC7）与底层连接。
   Future<void> dispose() async {
+    _disposed = true;
+    await _lostSubscription?.cancel();
+    _lostSubscription = null;
     await _activatedSubscription?.cancel();
     _activatedSubscription = null;
 

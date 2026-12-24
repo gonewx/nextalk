@@ -44,6 +44,9 @@ class SettingsConstants {
   /// 新安装、还没有选过引擎时使用的引擎；有这个键表示启动时曾经一个本地模型都没有
   static const String keyUnsavedEngine = '${keyPrefix}unsaved_engine';
 
+  /// 上次启动或选择引擎时配置文件里的引擎名 (没有写时为空)；与现在的不同说明用户改过文件
+  static const String keyYamlEngine = '${keyPrefix}yaml_engine';
+
   /// 音频输入设备名称键名 (Story 3-9)
   static const String keyAudioInputDevice = '${keyPrefix}audio_input_device';
 
@@ -237,15 +240,15 @@ model:
     # Custom model download URL (leave empty for default)
     custom_url: ""
 
-  # Qwen3-ASR 0.6B 配置（离线引擎，需要 VAD）
+  # Qwen3-ASR 0.6B configuration (offline engine, requires VAD)
   qwen3_asr:
-    # 推理线程数，必须大于 0
+    # Inference threads, must be greater than 0
     num_threads: 2
-    # 每段最多生成的 token 数（1 到 512）
+    # Maximum tokens generated per segment (1 to 512)
     max_new_tokens: 128
-    # 热词以英文逗号分隔，例如 "Nextalk,语音输入"
+    # Hotwords separated by commas, e.g. "Nextalk,GitHub"
     hotwords: ""
-    # 自定义模型下载地址（留空使用默认地址）
+    # Custom model download URL (leave empty for default)
     custom_url: ""
 
 # Hotkey Settings

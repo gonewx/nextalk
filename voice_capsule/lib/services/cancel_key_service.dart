@@ -116,8 +116,15 @@ class CancelKeyService {
     unawaited(_gnome?.setGrab(false));
   }
 
-  /// 清理上次异常退出残留的标记文件 (启动时调用)
-  void cleanupStale() => _deleteMarker();
+  /// 清理上次异常退出的残留 (启动时调用)：删除标记文件，
+  /// 归还 GNOME 扩展还抢着的 Esc，否则它最长 10 分钟后才自己放开
+  void cleanupStale() {
+    _deleteMarker();
+    if (gnomeEnabled) {
+      unawaited(
+          (_gnome ??= _GnomeCancelKeyGrab(_onGnomeCancel)).releaseStale());
+    }
+  }
 
   /// 释放资源
   Future<void> dispose() async {
@@ -174,6 +181,21 @@ class _GnomeCancelKeyGrab {
 
   Future<void> setGrab(bool grab) {
     return _chain = _chain.then((_) => _setGrab(grab)).catchError((_) {});
+  }
+
+  /// 归还以前的进程留下的抢占。不是 GNOME，或扩展还没加载时失败，不影响之后的抢占
+  Future<void> releaseStale() {
+    return _chain = _chain.then((_) async {
+      await _ensureObject()
+          .callMethod(
+            GnomeInjectConstants.interfaceName,
+            'GrabCancelKey',
+            [const DBusBoolean(false)],
+            replySignature: DBusSignature('b'),
+            noAutoStart: true,
+          )
+          .timeout(CancelKeyService.gnomeReplyTimeout);
+    }).catchError((_) {});
   }
 
   Future<void> _setGrab(bool grab) async {

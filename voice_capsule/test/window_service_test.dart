@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/constants/window_constants.dart';
 
 /// Story 3-1: WindowService 单元测试
@@ -24,40 +23,6 @@ void main() {
   });
 
   group('WindowPosition Persistence Logic', () {
-    setUp(() {
-      // 设置 SharedPreferences mock
-      SharedPreferences.setMockInitialValues({});
-    });
-
-    test('should save and restore position via SharedPreferences', () async {
-      final prefs = await SharedPreferences.getInstance();
-
-      // 模拟保存位置
-      const testX = 100.0;
-      const testY = 200.0;
-      await prefs.setDouble(WindowConstants.positionXKey, testX);
-      await prefs.setDouble(WindowConstants.positionYKey, testY);
-
-      // 验证恢复
-      final restoredX = prefs.getDouble(WindowConstants.positionXKey);
-      final restoredY = prefs.getDouble(WindowConstants.positionYKey);
-
-      expect(restoredX, testX);
-      expect(restoredY, testY);
-    });
-
-    test('should handle missing position gracefully', () async {
-      final prefs = await SharedPreferences.getInstance();
-
-      // 不保存任何位置
-      final x = prefs.getDouble(WindowConstants.positionXKey);
-      final y = prefs.getDouble(WindowConstants.positionYKey);
-
-      // 应返回 null
-      expect(x, isNull);
-      expect(y, isNull);
-    });
-
     test('should validate position bounds using WindowConstants', () async {
       // 使用 WindowConstants.isValidPosition 方法进行测试
       // 不传 workAreas 时退回兜底矩形粗判:

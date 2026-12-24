@@ -1,6 +1,7 @@
 // ignore_for_file: constant_identifier_names
 import 'dart:ffi';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 // ===== PulseAudio 常量 =====
 
@@ -134,6 +135,7 @@ typedef PaOperationGetStateDart = int Function(Pointer<PaOperation>);
 List<PulseSourceInfo> _globalSources = [];
 bool _globalDone = false;
 bool _globalSinkWarmupDone = false;
+bool _globalFailed = false;
 
 // ===== 回调函数（必须是顶层函数） =====
 void _stateCallback(Pointer<PaContext> ctx, Pointer<Void> userdata) {
@@ -143,7 +145,8 @@ void _stateCallback(Pointer<PaContext> ctx, Pointer<Void> userdata) {
 /// Sink 信息回调（用于预热 PipeWire 节点）
 void _sinkInfoCallback(
     Pointer<PaContext> ctx, Pointer<PaSinkInfo> info, int eol, Pointer<Void> userdata) {
-  if (eol > 0) {
+  // 负数是查询出错；预热失败也接着查输入设备
+  if (eol != 0) {
     _globalSinkWarmupDone = true;
     return;
   }
@@ -152,8 +155,10 @@ void _sinkInfoCallback(
 
 void _sourceInfoCallback(
     Pointer<PaContext> ctx, Pointer<PaSourceInfo> info, int eol, Pointer<Void> userdata) {
-  if (eol > 0) {
+  // 负数是查询出错，不会再有结果
+  if (eol != 0) {
     _globalDone = true;
+    _globalFailed = eol < 0;
     return;
   }
 
@@ -244,8 +249,12 @@ class LibPulseBindings {
             'pa_operation_get_state');
   }
 
+  /// 测试可以换成假的库
+  @visibleForTesting
+  static List<String> libraryNames = ['libpulse.so.0', 'libpulse.so'];
+
   static DynamicLibrary _openLibPulse() {
-    for (final name in ['libpulse.so.0', 'libpulse.so']) {
+    for (final name in libraryNames) {
       try {
         return DynamicLibrary.open(name);
       } catch (_) {}
@@ -297,6 +306,7 @@ class PulseDeviceEnumerator {
     _globalSources = [];
     _globalDone = false;
     _globalSinkWarmupDone = false;
+    _globalFailed = false;
 
     // 创建 mainloop
     final mainloop = pa.mainloopNew();
@@ -345,10 +355,12 @@ class PulseDeviceEnumerator {
                   pa.contextGetSinkInfoList(ctx, sinkCallbackPtr, nullptr);
               if (op.address != 0) {
                 pa.operationUnref(op);
+              } else {
+                _globalSinkWarmupDone = true;
               }
             }
             // 阶段 2: sink 预热完成后，查询 source 列表
-            else if (_globalSinkWarmupDone && !sourceRequestSent) {
+            if (_globalSinkWarmupDone && !sourceRequestSent) {
               sourceRequestSent = true;
               final sourceCallbackPtr =
                   Pointer.fromFunction<PaSourceInfoCbC>(_sourceInfoCallback);
@@ -356,6 +368,8 @@ class PulseDeviceEnumerator {
                   pa.contextGetSourceInfoList(ctx, sourceCallbackPtr, nullptr);
               if (op.address != 0) {
                 pa.operationUnref(op);
+              } else {
+                break;
               }
             }
           } else if (state == paContextFailed ||
@@ -373,6 +387,6 @@ class PulseDeviceEnumerator {
       pa.mainloopFree(mainloop);
     }
 
-    return _globalDone ? List.from(_globalSources) : null;
+    return _globalDone && !_globalFailed ? List.from(_globalSources) : null;
   }
 }

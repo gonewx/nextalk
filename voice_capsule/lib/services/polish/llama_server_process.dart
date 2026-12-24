@@ -173,6 +173,8 @@ class LlamaServerProcess {
       '-c', '4096',
       '--host', _socketPath,
       '--no-webui',
+      // 应用被强行结束后没有人来停它：过了空闲时间自己释放模型
+      '--sleep-idle-seconds', '${_idleExit.inSeconds + 60}',
       '--log-disable',
     ];
 

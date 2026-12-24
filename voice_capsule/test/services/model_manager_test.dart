@@ -1,5 +1,6 @@
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -12,10 +13,34 @@ import 'package:voice_capsule/services/model_manager.dart';
 class _LocalUrlModels extends ModelManager {
   _LocalUrlModels(this.url);
   final String url;
+  int installed = 0;
   @override
   String getDownloadUrlForEngine(EngineType engineType) => url;
   @override
+  int installedBytesForEngine(EngineType engineType) => installed;
+  @override
   String get vadDownloadUrl => url;
+}
+
+/// 能打开，但写什么都报磁盘已满
+class _FullDiskFile implements File {
+  _FullDiskFile(this.file);
+  final File file;
+  @override
+  String get path => file.path;
+  @override
+  Directory get parent => file.parent;
+  @override
+  bool existsSync() => file.existsSync();
+  @override
+  int lengthSync() => file.lengthSync();
+  @override
+  void deleteSync({bool recursive = false}) => file.deleteSync();
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
+      Zone.root.run(() => File('/dev/full').openSync(mode: mode));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -39,15 +64,6 @@ void main() {
 
       setUp(() {
         manager = ModelManager();
-      });
-
-      test('getExpectedStructure returns non-empty structure description', () {
-        final structure = manager.getExpectedStructure();
-        expect(structure, isNotEmpty);
-        expect(structure, contains('encoder'));
-        expect(structure, contains('decoder'));
-        expect(structure, contains('joiner'));
-        expect(structure, contains('tokens.txt'));
       });
 
       test('modelPath returns expected path format', () {
@@ -298,34 +314,6 @@ void main() {
         expect(structure, isNotEmpty);
         expect(structure, contains('vad'));
         expect(structure, contains('silero_vad.onnx'));
-      });
-    });
-
-    group('Multi-Engine Delete Tests', () {
-      late ModelManager manager;
-
-      setUp(() {
-        manager = ModelManager();
-      });
-
-      test('deleteModelForEngine is callable', () {
-        expect(() => manager.deleteModelForEngine, returnsNormally);
-      });
-
-      test('deleteVadModel is callable', () {
-        expect(() => manager.deleteVadModel, returnsNormally);
-      });
-    });
-
-    group('Multi-Engine Open Directory Tests', () {
-      late ModelManager manager;
-
-      setUp(() {
-        manager = ModelManager();
-      });
-
-      test('openModelDirectoryForEngine is callable', () {
-        expect(() => manager.openModelDirectoryForEngine, returnsNormally);
       });
     });
 
@@ -690,8 +678,160 @@ void main() {
             _LocalUrlModels('https://localhost:${https.port}/')
                 .downloadModelForEngine(EngineType.zipformer, maxRetries: 1),
             throwsA(isA<HandshakeException>()));
-        expect(tunnels, 1);
+        expect(tunnels, 2, reason: 'HEAD 和 GET 都经过代理');
         expect(requests, 0);
+      });
+
+      group('代理', () {
+        tearDown(() => ModelManager.environment = Platform.environment);
+        String proxy(String url, Map<String, String> env) {
+          ModelManager.environment = env;
+          return ModelManager.findProxy(Uri.parse(url));
+        }
+
+        const url = 'https://github.com/k2-fsa/x';
+        test('按网址的协议选，大小写都认', () {
+          const both = {'http_proxy': 'http://a:1', 'HTTPS_PROXY': 'http://b:2'};
+          expect(proxy(url, both), 'PROXY b:2');
+          expect(proxy('http://x.org/', both), 'PROXY a:1');
+          expect(proxy(url, {'ALL_PROXY': 'c:3'}), 'PROXY c:3');
+          expect(proxy(url, {'http_proxy': 'a:1'}), 'PROXY a:1');
+          expect(proxy(url, {'https_proxy': '', 'http_proxy': ''}), 'DIRECT');
+          expect(proxy(url, {}), 'DIRECT');
+        });
+        test('no_proxy 里的地址直连', () {
+          for (final (list, direct) in [
+            ('github.com', true),
+            ('.github.com', true),
+            ('localhost, GitHub.com:443', true),
+            ('github.com:80', false),
+            ('hub.com', false),
+            ('*', true),
+            ('*.github.com', true),
+            ('', false),
+          ]) {
+            for (final name in ['no_proxy', 'NO_PROXY']) {
+              expect(proxy(url, {'https_proxy': 'http://a:1', name: list}),
+                  direct ? 'DIRECT' : 'PROXY a:1',
+                  reason: list);
+            }
+          }
+          expect(
+              proxy('https://objects.github.com/x',
+                  {'https_proxy': 'a:1', 'no_proxy': 'github.com'}),
+              'DIRECT');
+          expect(proxy('http://127.0.0.1:90/', {'http_proxy': 'a:1', 'no_proxy': '127.0.0.1'}),
+              'DIRECT');
+        });
+        test('socks 代理不当作 HTTP 代理', () {
+          expect(proxy(url, {'all_proxy': 'socks5://s:1080'}), 'DIRECT');
+          expect(
+              proxy(url, {'all_proxy': 'socks5h://s:1080', 'http_proxy': 'http://a:1'}),
+              'PROXY a:1');
+        });
+        test('带上账号和密码；写错的地址不影响下载', () {
+          expect(proxy(url, {'https_proxy': 'http://me:p%40s%3As@a:1'}),
+              'PROXY me:p@s:s@a:1');
+          expect(proxy(url, {'https_proxy': 'http://me@a:1'}), 'PROXY a:1');
+          for (final bad in ['http://a:b:c', 'http://']) {
+            expect(proxy(url, {'https_proxy': bad}), 'DIRECT');
+          }
+          expect(proxy(url, {'https_proxy': 'http://u:%zz@a:1'}),
+              'PROXY u:%zz@a:1');
+        });
+        test('需要账号的代理能下载，HEAD 也经过它', () async {
+          final seen = <String>[];
+          final gate = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => gate.close(force: true));
+          gate.listen((req) async {
+            seen.add('${req.method} ${req.headers.value('proxy-authorization')}');
+            req.response.contentLength = 3;
+            if (req.method != 'HEAD') req.response.add([1, 2, 3]);
+            await req.response.close();
+          });
+          ModelManager.environment = {
+            'http_proxy': 'http://me:secret@127.0.0.1:${gate.port}'
+          };
+          await _LocalUrlModels('http://nextalk.invalid/m')
+              .downloadModelForEngine(EngineType.zipformer, maxRetries: 1);
+          final auth = 'Basic ${base64.encode(utf8.encode('me:secret'))}';
+          expect(seen, ['HEAD $auth', 'GET $auth']);
+        });
+      });
+
+      group('磁盘空间', () {
+        final original = ModelManager.diskSpace;
+        tearDown(() => ModelManager.diskSpace = original);
+        File temp() => File('${dir.path}/nextalk/temp_zipformer.tar.bz2');
+        final installed = ModelConfigs.zipformer.installedBytes;
+
+        test('放不下时不开始下载，留着已经下载的部分', () async {
+          var gets = 0;
+          final url = await listen(100, (req) async {
+            gets++;
+            req.response
+              ..statusCode = 206
+              ..contentLength = 60
+              ..add(List.filled(60, 1));
+            await req.response.close();
+          });
+          temp()
+            ..createSync(recursive: true)
+            ..writeAsBytesSync(List.filled(40, 1));
+          final models = _LocalUrlModels(url)..installed = installed;
+          // 同一个分区：剩下的 60 字节加上解压后的大小
+          ModelManager.diskSpace = (_) async => ('/', installed + 59);
+          expect(await models.ensureModelReadyForEngine(EngineType.zipformer),
+              ModelError.diskSpaceError);
+          expect(gets, 0);
+          expect(temp().lengthSync(), 40);
+          // 分区不同时分开算
+          ModelManager.diskSpace = (path) async =>
+              path.endsWith('/models') ? ('/m', installed) : ('/', 59);
+          expect(await models.ensureModelReadyForEngine(EngineType.zipformer),
+              ModelError.diskSpaceError);
+          ModelManager.diskSpace = (path) async =>
+              path.endsWith('/models') ? ('/m', installed) : ('/', 60);
+          await models.downloadModelForEngine(EngineType.zipformer);
+          expect(temp().lengthSync(), 100);
+          // 已经下载完，但放不下解压出来的文件：包留着
+          ModelManager.diskSpace = (_) async => ('/', installed - 1);
+          expect(await models.ensureModelReadyForEngine(EngineType.zipformer),
+              ModelError.diskSpaceError);
+          expect(temp().lengthSync(), 100);
+        });
+
+        test('查不到剩余空间时照常下载', () async {
+          final url = await serve([1, 2, 3]);
+          ModelManager.diskSpace = (_) async => null;
+          await _LocalUrlModels(url).downloadModelForEngine(EngineType.zipformer);
+          expect(temp().lengthSync(), 3);
+        });
+
+        test('能读出真实的剩余空间，目录还没有时看上一级', () async {
+          final space = await ModelManager.diskSpace('${dir.path}/a/b');
+          expect(space!.$1, startsWith('/'));
+          expect(space.$2, greaterThan(0));
+        });
+
+        test('下载中途磁盘写满：删掉没下完的文件，把空间还回去', () async {
+          final url = await listen(100, (req) async {
+            req.response
+              ..contentLength = 100
+              ..add(List.filled(100, 1));
+            await req.response.close();
+          });
+          final file = _FullDiskFile(temp()..createSync(recursive: true));
+          final models = _LocalUrlModels(url);
+          expect(
+              await IOOverrides.runZoned(
+                  () => models.ensureModelReadyForEngine(EngineType.zipformer),
+                  createFile: (path) => path == file.path
+                      ? file
+                      : Zone.root.run(() => File(path))),
+              ModelError.diskSpaceError);
+          expect(temp().existsSync(), isFalse);
+        });
       });
 
       test('取消立即生效，不等下一块数据', () async {

@@ -12,70 +12,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appName => 'Nextalk';
 
   @override
-  String get trayShowHide => '显示 / 隐藏';
-
-  @override
-  String get trayReconnect => '重新连接 Fcitx5';
-
-  @override
-  String get trayModelInt8 => 'int8 模型 (更快)';
-
-  @override
-  String get trayModelStandard => '标准模型 (更准)';
-
-  @override
-  String get traySettings => '设置';
-
-  @override
-  String get trayLanguage => '语言 / Language';
-
-  @override
-  String get trayExit => '退出';
-
-  @override
-  String get trayModelSwitchNotice => '模型已切换，重启应用后生效';
-
-  @override
-  String get trayAsrEngine => 'ASR 引擎';
-
-  @override
-  String get trayEngineZipformer => 'Zipformer (流式)';
-
-  @override
-  String get trayEngineSensevoice => 'SenseVoice (离线)';
-
-  @override
-  String get trayEngineQwen3Asr => 'Qwen3-ASR 0.6B (离线)';
-
-  @override
-  String get trayEngineSwitching => '切换中...';
-
-  @override
-  String trayEngineSwitchSuccess(Object engine) {
-    return '引擎已切换为 $engine';
-  }
-
-  @override
-  String trayEngineSwitchFallback(Object engine) {
-    return '切换失败，已回退到 $engine';
-  }
-
-  @override
-  String get trayModelSettings => '模型设置';
-
-  @override
-  String get trayEngineActual => '当前使用';
-
-  @override
-  String get wizardDownloading => '正在下载...';
-
-  @override
-  String get wizardExtracting => '正在解压...';
-
-  @override
-  String get wizardVerifying => '正在校验...';
-
-  @override
   String get wizardCompleted => '初始化完成！';
 
   @override
@@ -111,18 +47,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get wizardStartUsing => '开始使用';
-
-  @override
-  String get wizardTitle => '语音模型安装';
-
-  @override
-  String get wizardAutoDownloadDesc => '自动下载安装模型';
-
-  @override
-  String get wizardManualInstallDesc => '手动下载并安装模型';
-
-  @override
-  String get wizardAutoMode => '自动模式';
 
   @override
   String get wizardManualMode => '手动模式';
@@ -238,67 +162,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get wizardStepVadStructure => 'VAD 模型结构:';
 
   @override
-  String get errorMicNoDevice => '未检测到麦克风';
-
-  @override
-  String get errorMicBusy => '麦克风被其他应用占用';
-
-  @override
-  String get errorMicPermissionDenied => '麦克风权限不足';
-
-  @override
-  String get errorMicLost => '麦克风已断开';
-
-  @override
-  String get errorMicInitFailed => '音频设备初始化失败';
-
-  @override
-  String get errorModelNotFound => '未找到语音模型';
-
-  @override
-  String get errorModelIncomplete => '模型文件不完整';
-
-  @override
-  String get errorModelCorrupted => '模型文件损坏';
-
-  @override
-  String get errorModelLoadFailed => '模型加载失败';
-
-  @override
-  String get errorFcitxNotRunning => 'Fcitx5 未运行，请先启动输入法';
-
-  @override
-  String get errorFcitxConnectFailed => 'Fcitx5 连接失败';
-
-  @override
-  String get errorFcitxTimeout => 'Fcitx5 连接超时';
-
-  @override
-  String get errorFcitxSendFailed => '文本发送失败';
-
-  @override
-  String get errorFcitxMsgTooLarge => '消息过大';
-
-  @override
-  String get errorFcitxReconnectFailed => 'Fcitx5 重连失败，请检查服务状态';
-
-  @override
-  String get errorFcitxPermInsecure => 'Socket 权限不安全';
-
-  @override
-  String get errorFcitxGeneral => 'Fcitx5 连接错误';
-
-  @override
   String get errorUnknown => '未知错误';
-
-  @override
-  String get errorNetwork => '网络错误';
-
-  @override
-  String get notifyModelSwitched => '模型已切换';
-
-  @override
-  String get notifyCopied => '已复制到剪贴板';
 
   @override
   String get notifyLinkCopied => '链接已复制到剪贴板';
@@ -322,11 +186,5 @@ class AppLocalizationsZh extends AppLocalizations {
   String get actionRedownload => '重新下载';
 
   @override
-  String get actionDeleteAndRedownload => '删除并重新下载';
-
-  @override
   String get actionRetry => '重试';
-
-  @override
-  String get actionExit => '退出';
 }

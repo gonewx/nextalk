@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/l10n/app_localizations.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/state/init_state.dart';
 import 'package:voice_capsule/ui/init_wizard/download_progress.dart';
@@ -9,6 +10,37 @@ Widget buildTestWidget(Widget child) {
 }
 
 void main() {
+  testWidgets('大字体、窄窗口、中英文都放得下按钮', (tester) async {
+    for (final locale in const [Locale('zh'), Locale('en')]) {
+      for (final width in [320.0, 480.0]) {
+        tester.view.physicalSize = Size(width, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        for (final state in [
+          InitStateData.downloading(progress: .4, downloaded: 1, total: 2),
+          InitStateData.error(ModelError.networkError),
+        ]) {
+          await tester.pumpWidget(MaterialApp(
+              locale: locale,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: const TextScaler.linear(2)),
+                  child: child!),
+              home: Scaffold(
+                  body: DownloadProgress(
+                      state: state,
+                      onSwitchToManual: () {},
+                      onCancel: () {},
+                      onRetry: () {}))));
+          await tester.pump();
+          expect(tester.takeException(), isNull, reason: '$locale $width');
+        }
+      }
+    }
+  });
+
   testWidgets('cancelling shows feedback and disables repeated actions',
       (tester) async {
     var actions = 0;

@@ -253,23 +253,24 @@ class SenseVoiceEngine implements ASREngine {
   }
 
   /// 查找 SenseVoice 模型文件
-  String? _findSenseVoiceModel(String modelDir) {
-    final dir = Directory(modelDir);
+  String? _findSenseVoiceModel(String modelDir) => findModelFile(modelDir);
+
+  /// 两种精度都在时固定用 int8：识别结果基本一致，占用的内存小得多
+  static String? findModelFile(String modelDir) {
     try {
-      for (final entity in dir.listSync()) {
-        if (entity is File) {
-          final name = entity.path.split('/').last;
-          // SenseVoice 模型通常名为 model.onnx 或 model.int8.onnx
-          if (name == 'model.onnx' ||
-              name == 'model.int8.onnx' ||
-              name.contains('sense') && name.endsWith('.onnx')) {
-            return entity.path;
-          }
+      final names = [
+        for (final entity in Directory(modelDir).listSync())
+          if (entity is File) entity.path.split('/').last,
+      ]..sort();
+      for (final name in ['model.int8.onnx', 'model.onnx']) {
+        if (names.contains(name)) return '$modelDir/$name';
+      }
+      for (final name in names) {
+        if (name.contains('sense') && name.endsWith('.onnx')) {
+          return '$modelDir/$name';
         }
       }
-    } catch (_) {
-      return null;
-    }
+    } catch (_) {/* 目录不存在或读不了 */}
     return null;
   }
 

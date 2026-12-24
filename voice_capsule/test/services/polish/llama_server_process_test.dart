@@ -143,6 +143,15 @@ void main() {
     expect(File(pidFile).readAsStringSync().trim(), '${procs.single.pid}');
   });
 
+  test('应用被强行结束后，llama-server 自己释放模型，但不早于空闲退出', () async {
+    await make(idleExit: const Duration(minutes: 10)).ensureRunning();
+    final args = calls.single;
+    final i = args.indexOf('--sleep-idle-seconds');
+    expect(i, isNonNegative);
+    expect(int.parse(args[i + 1]), greaterThan(600));
+    expect(int.parse(args[i + 1]), lessThan(900));
+  });
+
   test('health timeout throws and kills', () async {
     healthStatus = 503;
     final m = make(readyTimeout: const Duration(milliseconds: 300));

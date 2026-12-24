@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
-import 'package:voice_capsule/l10n/app_localizations_en.dart';
-import 'package:voice_capsule/l10n/app_localizations_zh.dart';
 import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/model_manager.dart';
@@ -56,12 +54,10 @@ void main() {
       dir.deleteSync(recursive: true);
     }
   });
-  test('配置模板和两种语言均包含 Qwen3-ASR', () {
+  test('配置模板包含 Qwen3-ASR', () {
     expect(SettingsConstants.defaultSettingsYaml, contains('qwen3_asr:'));
     expect(
         SettingsConstants.defaultSettingsYaml, contains('max_new_tokens: 128'));
-    expect(AppLocalizationsZh().trayEngineQwen3Asr, contains('离线'));
-    expect(AppLocalizationsEn().trayEngineQwen3Asr, contains('Offline'));
     expect(ModelConfigs.qwen3Asr.sha256,
         '393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96');
   });

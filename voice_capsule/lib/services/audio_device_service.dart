@@ -348,25 +348,4 @@ class AudioDeviceService {
 
     return null; // 未找到，将使用默认设备
   }
-
-  /// 根据显示索引获取 PortAudio 设备索引
-  int getPaDeviceIndex(int displayIndex) {
-    final devices = listInputDevices();
-    if (displayIndex < 0 || displayIndex >= devices.length) {
-      return paNoDevice;
-    }
-    return devices[displayIndex].paDeviceIndex;
-  }
-
-  /// 检查指定设备是否可用
-  DeviceAvailability getDeviceStatus(int index) {
-    final devices = listInputDevices();
-    if (index < 0 || index >= devices.length) {
-      return DeviceAvailability.busy;
-    }
-    return devices[index].status;
-  }
-
-  /// 是否正在使用 libpulse 枚举
-  bool get isUsingPulse => _usePulse ?? false;
 }

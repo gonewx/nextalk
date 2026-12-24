@@ -1205,6 +1205,7 @@ class HotkeyController {
       print('[HotkeyController] ❌ 复制到剪贴板失败: ${e.runtimeType}');
       _updateState(CapsuleStateData.error(
         CapsuleErrorType.socketError,
+        message: LanguageService.instance.tr('error_copy_failed'),
         preservedText: text,
       ));
       TrayService.instance.updateStatus(TrayStatus.warning);

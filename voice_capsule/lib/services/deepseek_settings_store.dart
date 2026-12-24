@@ -11,48 +11,15 @@ class DeepSeekSettingsStore {
       throw const FormatException('Invalid API key');
     }
     final root = loadYamlNode(source);
-    if (root is! YamlMap) {
-      throw const FormatException('Settings must be a mapping');
+    final model = root is YamlMap ? root.nodes['model'] : null;
+    final deepseek = model is YamlMap ? model.nodes['deepseek'] : null;
+    if (deepseek != null && deepseek.value != null && deepseek is! YamlMap) {
+      throw const FormatException('deepseek must be a mapping');
     }
-    String replaceNode(YamlNode node, Object value) {
-      final suffix = source.substring(node.span.end.offset);
-      final encoded = jsonEncode(value);
-      // block map 的 span 包含换行；替换后恢复与后继节点的行界。
-      final separator =
-          node.span.text.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
-      return source.replaceRange(
-          node.span.start.offset, node.span.end.offset, '$encoded$separator');
-    }
-
-    final model = root.nodes['model'];
-    String updated;
-    if (model == null || model.value == null) {
-      final values = Map<String, dynamic>.from(root)
-        ..['model'] = {
-          'deepseek': {'api_key': key}
-        };
-      updated = replaceNode(root, values);
-    } else {
-      if (model is! YamlMap) {
-        throw const FormatException('model must be a mapping');
-      }
-      final deepseek = model.nodes['deepseek'];
-      if (deepseek is YamlMap) {
-        final node = deepseek.nodes['api_key'];
-        if (node != null) {
-          updated = replaceNode(node, key);
-        } else {
-          updated = replaceNode(
-              deepseek, Map<String, dynamic>.from(deepseek)..['api_key'] = key);
-        }
-      } else {
-        if (deepseek != null && deepseek.value != null) {
-          throw const FormatException('deepseek must be a mapping');
-        }
-        updated = replaceNode(model,
-            Map<String, dynamic>.from(model)..['deepseek'] = {'api_key': key});
-      }
-    }
+    final updated = deepseek is YamlMap
+        ? PolishSettingsStore.setIn(source, deepseek, 'api_key', key)
+        : PolishSettingsStore.setKey(
+            source, 'model', 'deepseek', {'api_key': key});
     // 先验证再覆盖文件：拒绝重复键、无效结构或丢失密钥的更新。
     final checked = loadYaml(updated);
     if (checked is! YamlMap || checked['model']['deepseek']['api_key'] != key) {
@@ -84,28 +51,12 @@ class DeepSeekSettingsStore {
     if (loadYaml(updated)['model']['engine'] != engine) {
       throw const FormatException('Invalid updated settings');
     }
-    await _write(file, updated);
+    await PolishSettingsStore.replaceFile(file, updated);
   }
 
   static Future<void> save(File file, String apiKey) async {
     final source = await file.exists() ? await file.readAsString() : '{}';
     final updated = update(source, apiKey);
-    await _write(file, updated);
-  }
-
-  static Future<void> _write(File file, String updated) async {
-    // 先在私有临时目录创建文件，确保写密钥之前就有访问保护。
-    final dir = await file.parent.createTemp('.deepseek-');
-    try {
-      final temp = File('${dir.path}/settings.yaml');
-      await temp.writeAsString(updated, flush: true);
-      final result = await Process.run('chmod', ['600', temp.path]);
-      if (result.exitCode != 0) {
-        throw const FileSystemException('Cannot protect settings file');
-      }
-      await temp.rename(file.path);
-    } finally {
-      await dir.delete(recursive: true);
-    }
+    await PolishSettingsStore.replaceFile(file, updated);
   }
 }

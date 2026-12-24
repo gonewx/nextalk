@@ -257,15 +257,24 @@ void main() {
   });
 
   group('ASREngineFactory 类', () {
-    test('create() 应该创建 ZipformerEngine', () {
-      final engine = ASREngineFactory.create(ASREngineType.zipformer);
+    test('create() 让本地引擎在后台运行，云端引擎不变', () {
+      for (final type in ASREngineType.values) {
+        final engine = ASREngineFactory.create(type);
+        expect(engine.engineType, type);
+        expect(engine is BackgroundRecognizer, type != ASREngineType.deepseek);
+        engine.dispose();
+      }
+    });
+
+    test('createDirect() 应该创建 ZipformerEngine', () {
+      final engine = ASREngineFactory.createDirect(ASREngineType.zipformer);
 
       expect(engine, isA<ZipformerEngine>());
       expect(engine.engineType, equals(ASREngineType.zipformer));
     });
 
-    test('create() 应该创建带调试日志的 ZipformerEngine', () {
-      final engine = ASREngineFactory.create(
+    test('createDirect() 应该创建带调试日志的 ZipformerEngine', () {
+      final engine = ASREngineFactory.createDirect(
         ASREngineType.zipformer,
         enableDebugLog: true,
       );
@@ -273,15 +282,15 @@ void main() {
       expect(engine, isA<ZipformerEngine>());
     });
 
-    test('create() 应该创建 SenseVoiceEngine', () {
-      final engine = ASREngineFactory.create(ASREngineType.sensevoice);
+    test('createDirect() 应该创建 SenseVoiceEngine', () {
+      final engine = ASREngineFactory.createDirect(ASREngineType.sensevoice);
 
       expect(engine, isA<SenseVoiceEngine>());
       expect(engine.engineType, equals(ASREngineType.sensevoice));
     });
 
-    test('create() 应该创建带调试日志的 SenseVoiceEngine', () {
-      final engine = ASREngineFactory.create(
+    test('createDirect() 应该创建带调试日志的 SenseVoiceEngine', () {
+      final engine = ASREngineFactory.createDirect(
         ASREngineType.sensevoice,
         enableDebugLog: true,
       );

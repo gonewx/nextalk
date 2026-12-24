@@ -76,7 +76,7 @@ class FinalizingEngine extends RecordingEngine {
   int chunksAtFinalize = 0;
 
   @override
-  ASRResult finalizeUtterance() {
+  FutureOr<ASRResult> finalizeUtterance() {
     levelAtFinalize = VoiceLevel.instance.value.value;
     chunksAtFinalize = chunkMaxAbs.length;
     return super.finalizeUtterance();

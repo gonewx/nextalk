@@ -205,81 +205,13 @@ void main() {
       final instance2 = SettingsService.instance;
       expect(identical(instance1, instance2), isTrue);
     });
-
-    test('onEngineSwitch 回调可以被设置', () {
-      var callbackCalled = false;
-      SettingsService.instance.onEngineSwitch = (EngineType newType) async {
-        callbackCalled = true;
-      };
-      expect(SettingsService.instance.onEngineSwitch, isNotNull);
-      // 清理
-      SettingsService.instance.onEngineSwitch = null;
-    });
-
-    test('senseVoiceUseItn 有默认值', () {
-      // 由于 SettingsService 是单例且可能未初始化，测试默认常量
-      expect(SettingsConstants.defaultSenseVoiceUseItn, isTrue);
-    });
-
-    test('senseVoiceLanguage 有默认值', () {
-      expect(SettingsConstants.defaultSenseVoiceLanguage, equals('auto'));
-    });
-  });
-
-  group('SettingsService 方法存在性验证', () {
-    test('engineType getter 存在', () {
-      // 验证 getter 存在 (实际值取决于初始化状态)
-      expect(() => SettingsService.instance.engineType, returnsNormally);
-    });
-
-    test('senseVoiceUseItn getter 存在', () {
-      expect(() => SettingsService.instance.senseVoiceUseItn, returnsNormally);
-    });
-
-    test('senseVoiceLanguage getter 存在', () {
-      expect(
-          () => SettingsService.instance.senseVoiceLanguage, returnsNormally);
-    });
-
-    test('zipformerCustomUrl getter 存在', () {
-      expect(
-          () => SettingsService.instance.zipformerCustomUrl, returnsNormally);
-    });
-
-    test('senseVoiceCustomUrl getter 存在', () {
-      expect(
-          () => SettingsService.instance.senseVoiceCustomUrl, returnsNormally);
-    });
-
-    test('customModelUrl getter 存在', () {
-      expect(() => SettingsService.instance.customModelUrl, returnsNormally);
-    });
-  });
-
-  group('引擎类型切换方法签名', () {
-    test('setEngineType 方法存在', () {
-      // 验证方法签名存在
-      expect(SettingsService.instance.setEngineType, isA<Function>());
-    });
-
-    test('switchEngineType 方法存在', () {
-      expect(SettingsService.instance.switchEngineType, isA<Function>());
-    });
   });
 
   // Story 3-9 Task 3.5, 9.2: 音频设备配置测试
   group('SettingsService 音频设备配置', () {
-    test('audioInputDevice getter 存在', () {
-      expect(() => SettingsService.instance.audioInputDevice, returnsNormally);
-    });
-
     test('audioInputDevice 默认返回 "default"', () {
       // 由于 SettingsService 是单例，验证默认值逻辑
       expect(SettingsConstants.defaultAudioInputDevice, equals('default'));
-    });
-
-    test('setAudioInputDevice 方法存在', () {
-      expect(SettingsService.instance.setAudioInputDevice, isA<Function>());
     });
   });
 }

@@ -30,9 +30,6 @@ class ZipformerEngine implements ASREngine {
   /// 初始化时使用的采样率 (供 finalizeUtterance 生成静音 padding 用)
   int _sampleRate = 16000;
 
-  /// 标记上次 _recreateStream() 失败，需要在下一次发话前重试流创建
-  bool _needsStreamRecovery = false;
-
   /// 是否启用调试日志
   final bool enableDebugLog;
 
@@ -392,8 +389,7 @@ class ZipformerEngine implements ASREngine {
   /// 重建失败时不把引擎留在"静默失效"状态：`initialize()` 会因
   /// `_isInitialized` 早退而不再重建流，若此处放任 `_stream` 为 null，
   /// 所有音频接口都会判空早退 —— 用户表现为按键无反应且无任何报错，
-  /// 只能重启应用。因此失败时标记 `_needsStreamRecovery`，由
-  /// [ensureStreamReady] 在下一次发话开始前重试。
+  /// 只能重启应用。因此由 [ensureStreamReady] 在下一次发话开始前重试。
   void _recreateStream() {
     if (_recognizer == null || _recognizer == nullptr) return;
 
@@ -404,16 +400,14 @@ class ZipformerEngine implements ASREngine {
 
     final fresh = SherpaOnnxBindings.createOnlineStream(_recognizer!);
     if (fresh == nullptr) {
-      // 保持 _stream 为 null 避免野指针，但标记待恢复，下次发话前重试
+      // 保持 _stream 为 null 避免野指针，下次发话前重试
       _lastError = ASRError.streamCreateFailed;
-      _needsStreamRecovery = true;
       if (enableDebugLog) {
         // ignore: avoid_print
         print('[ZipformerEngine] ❌ 重建 OnlineStream 失败，已标记待恢复');
       }
       return;
     }
-    _needsStreamRecovery = false;
     _stream = fresh;
   }
 
@@ -430,11 +424,9 @@ class ZipformerEngine implements ASREngine {
     final fresh = SherpaOnnxBindings.createOnlineStream(_recognizer!);
     if (fresh == nullptr) {
       _lastError = ASRError.streamCreateFailed;
-      _needsStreamRecovery = true;
       return false;
     }
     _stream = fresh;
-    _needsStreamRecovery = false;
     _lastError = ASRError.none;
     if (enableDebugLog) {
       // ignore: avoid_print

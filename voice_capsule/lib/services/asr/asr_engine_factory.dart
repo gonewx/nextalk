@@ -1,4 +1,5 @@
 import 'asr_engine.dart';
+import 'background_asr_engine.dart';
 import 'deepseek_asr_engine.dart';
 import 'sensevoice_engine.dart';
 import 'qwen3_asr_engine.dart';
@@ -10,13 +11,24 @@ import 'zipformer_engine.dart';
 class ASREngineFactory {
   ASREngineFactory._();
 
-  /// 创建 ASR 引擎
+  /// 创建 ASR 引擎。本地引擎在后台 isolate 里加载和识别，不占用界面线程
+  static ASREngine create(
+    ASREngineType engineType, {
+    bool enableDebugLog = false,
+  }) =>
+      engineType == ASREngineType.deepseek
+          ? DeepSeekAsrEngine()
+          : BackgroundAsrEngine(
+              engineType,
+              () => createDirect(engineType, enableDebugLog: enableDebugLog));
+
+  /// 创建在当前 isolate 里运行的引擎
   ///
   /// [engineType] 引擎类型
   /// [enableDebugLog] 是否启用调试日志
   ///
   /// 返回对应类型的 ASR 引擎实例
-  static ASREngine create(
+  static ASREngine createDirect(
     ASREngineType engineType, {
     bool enableDebugLog = false,
   }) {

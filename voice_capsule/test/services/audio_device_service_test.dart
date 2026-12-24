@@ -89,16 +89,6 @@ void main() {
             greaterThanOrEqualTo(0));
       }
     }, skip: skipRealMicrophone);
-
-    test('getDeviceStatus() 对无效索引返回 DeviceAvailability.busy', () {
-      final status = AudioDeviceService.instance.getDeviceStatus(-1);
-      expect(status, equals(DeviceAvailability.busy));
-    });
-
-    test('getDeviceStatus() 对超出范围的索引返回 DeviceAvailability.busy', () {
-      final status = AudioDeviceService.instance.getDeviceStatus(9999);
-      expect(status, equals(DeviceAvailability.busy));
-    });
   });
 
   group('AudioInputDevice 数据类', () {

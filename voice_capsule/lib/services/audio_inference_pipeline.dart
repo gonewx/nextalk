@@ -268,6 +268,7 @@ class AudioInferencePipeline {
   bool _cloudCancelled = false;
   bool get isCloud => _asrEngine.engineType == ASREngineType.deepseek;
   String _lastEmittedText = ''; // 用于去重
+  DateTime _lastChunkTime = DateTime.now();
   bool _isDisposed = false; // M1 修复: 防止在关闭后访问 StreamController
 
   // Story 2-6: VAD 相关状态
@@ -373,7 +374,7 @@ class AudioInferencePipeline {
   /// 注意：由于 onnxruntime 的限制，切换引擎需要销毁并重建 Pipeline。
   /// 此操作会停止当前录音，释放旧引擎资源，然后创建新引擎。
   ///
-  /// [newEngine] 新的 ASR 引擎实例
+  /// [newEngine] 新的 ASR 引擎实例，应当已经加载好：旧引擎在这里释放
   ///
   /// 返回 [PipelineError.none] 表示成功
   Future<PipelineError> switchEngine(ASREngine newEngine) async {
@@ -448,12 +449,18 @@ class AudioInferencePipeline {
       );
     } else {
       // SenseVoice 配置
+      final language =
+          SettingsService.instance.senseVoiceLanguage.trim().toLowerCase();
       return SenseVoiceConfig(
         modelDir: modelManager.getModelPathForEngine(EngineType.sensevoice),
         vadModelPath: modelManager.vadModelFilePath,
+        useItn: SettingsService.instance.senseVoiceUseItn,
+        language: _senseVoiceLanguages.contains(language) ? language : 'auto',
       );
     }
   }
+
+  static const _senseVoiceLanguages = {'auto', 'zh', 'en', 'ja', 'ko', 'yue'};
 
   /// 获取延迟统计信息 (AC5: 端到端延迟 < 200ms)
   LatencyStats get latencyStats {
@@ -555,6 +562,14 @@ class AudioInferencePipeline {
       _markMicReady();
       _setError(PipelineError.audioInitFailed);
       return _lastError;
+    }
+
+    // 后台识别的结果在两块声音之间到达，不等下一块就显示
+    if (_asrEngine case final BackgroundRecognizer engine) {
+      engine.onResult = () {
+        if (recording.isAbandoned || _state != PipelineState.running) return;
+        _publishResult(_asrEngine.getResult(), _lastChunkTime);
+      };
     }
 
     // 4. 更新状态并启动采集循环。门控从设备打开之后计时，打开可能要几秒
@@ -871,7 +886,18 @@ class AudioInferencePipeline {
 
   /// 正在停止的录音已经作废，不用再等麦克风
   void abandonStop() {
-    if (_state == PipelineState.stopping) _recording?.abandon();
+    if (_state != PipelineState.stopping) return;
+    _recording?.abandon();
+    _discardInBackground();
+  }
+
+  /// 不等后台正在进行的识别；引擎不在后台运行时返回 false
+  bool _discardInBackground() {
+    if (_asrEngine case final BackgroundRecognizer engine) {
+      engine.discardUtterance();
+      return true;
+    }
+    return false;
   }
 
   /// 取消本次录音并丢弃结果 (Esc 取消)
@@ -915,7 +941,7 @@ class AudioInferencePipeline {
       try {
         if (isCloud) {
           _resetEngine();
-        } else {
+        } else if (!_discardInBackground()) {
           await _asrEngine.finalizeUtterance();
         }
       } catch (e) {
@@ -953,6 +979,7 @@ class AudioInferencePipeline {
 
     // 1. 如果正在运行或正在停止，先确保停止
     if (_state == PipelineState.running || _state == PipelineState.stopping) {
+      _discardInBackground();
       await _waitForLoop(recording!);
       _closeMicrophone();
     }
@@ -971,11 +998,19 @@ class AudioInferencePipeline {
     ]).then((_) async {
       _asrEngine.dispose();
       await _audioCapture.dispose();
+      return true;
     });
-    await release.timeout(const Duration(milliseconds: 300), onTimeout: () {
+    final released = await release.timeout(const Duration(milliseconds: 300),
+        onTimeout: () {
       // ignore: avoid_print
       print('[Pipeline] ⚠️ 麦克风没有反应，返回之后再释放');
+      return false;
     });
+    // 后台还在识别时退出进程会崩溃，等它算完当前这一段
+    if (_asrEngine case final BackgroundRecognizer engine when released) {
+      await engine.released
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+    }
 
     // 4. 清理状态
     _state = PipelineState.idle;
@@ -1138,7 +1173,7 @@ class AudioInferencePipeline {
   /// 处理单个音频块
   Future<void> _processSingleChunk(_Recording recording) async {
     // AC5 延迟测量: 记录音频采集开始时间
-    final chunkStartTime = DateTime.now();
+    final chunkStartTime = _lastChunkTime = DateTime.now();
 
     // 零拷贝: 直接使用 AudioCapture 的内部缓冲区
     // 异步读取: 阻塞等待碎片发生在后台 isolate，UI 可实时渲染部分结果
@@ -1192,28 +1227,7 @@ class AudioInferencePipeline {
       }
 
       final result = _asrEngine.getResult();
-
-      // 去重: 只在文本变化时发送事件
-      if (result.text.isNotEmpty && result.text != _lastEmittedText) {
-        // AC5 延迟测量: 计算端到端延迟 (音频采集到结果输出)
-        final latencyMs =
-            DateTime.now().difference(chunkStartTime).inMilliseconds.toDouble();
-        _latencySamples.add(latencyMs);
-        if (latencyMs > _maxLatencyMs) {
-          _maxLatencyMs = latencyMs;
-        }
-        if (enableDebugLog && latencyMs > _latencyThresholdMs) {
-          // ignore: avoid_print
-          print(
-              '[Pipeline] ⚠️ 延迟超标: ${latencyMs.toStringAsFixed(1)}ms > ${_latencyThresholdMs}ms');
-        }
-
-        _lastEmittedText = result.text;
-        // M1 修复: 检查 StreamController 是否已关闭
-        if (!_isDisposed && !_resultController.isClosed) {
-          _resultController.add(result.text);
-        }
-      }
+      _publishResult(result, chunkStartTime);
 
       // Story 2-6: VAD 端点检测
       final isEndpointDetected = _asrEngine.isEndpoint();
@@ -1225,6 +1239,29 @@ class AudioInferencePipeline {
       if (isEndpointDetected && !_vadTriggeredStop) {
         await _handleEndpoint(recording);
       }
+    }
+  }
+
+  /// 发送部分结果；去重: 只在文本变化时发送事件
+  void _publishResult(ASRResult result, DateTime chunkStartTime) {
+    if (result.text.isEmpty || result.text == _lastEmittedText) return;
+    // AC5 延迟测量: 计算端到端延迟 (音频采集到结果输出)
+    final latencyMs =
+        DateTime.now().difference(chunkStartTime).inMilliseconds.toDouble();
+    _latencySamples.add(latencyMs);
+    if (latencyMs > _maxLatencyMs) {
+      _maxLatencyMs = latencyMs;
+    }
+    if (enableDebugLog && latencyMs > _latencyThresholdMs) {
+      // ignore: avoid_print
+      print(
+          '[Pipeline] ⚠️ 延迟超标: ${latencyMs.toStringAsFixed(1)}ms > ${_latencyThresholdMs}ms');
+    }
+
+    _lastEmittedText = result.text;
+    // M1 修复: 检查 StreamController 是否已关闭
+    if (!_isDisposed && !_resultController.isClosed) {
+      _resultController.add(result.text);
     }
   }
 

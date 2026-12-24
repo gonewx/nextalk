@@ -37,6 +37,21 @@ class _Models extends ModelManager {
   }
 }
 
+class _CustomUrl extends _Models {
+  @override
+  String getDownloadUrlForEngine(EngineType engineType) =>
+      'http://127.0.0.1:1/x';
+  @override
+  Future<String> downloadModelForEngine(EngineType engineType,
+      {ProgressCallback? onProgress,
+      int maxRetries = 3,
+      CancelToken? cancelToken}) async {
+    final path = tempPathForEngine(engineType);
+    archive!.copySync(path);
+    return path;
+  }
+}
+
 /// 解压模型：失败、取消或中途被结束时，已装好的模型仍可用，也不留下临时文件
 void main() {
   late Directory dir, home, base;
@@ -107,6 +122,31 @@ void main() {
     expect(File('$target/test_wavs/0.wav').existsSync(), isTrue);
     expect(File('$target/多余.onnx').existsSync(), isFalse);
     expectClean();
+  });
+
+  test('SenseVoice 换成 int8 包：不接着旧包续传，已装的旧模型不用重新下载', () async {
+    const sense = EngineType.sensevoice;
+    final config = ModelConfigs.sensevoice;
+    expect(config.defaultUrl, contains('int8'));
+    expect(config.sha256, hasLength(64));
+    expect(models.tempPathForEngine(sense), endsWith('/temp_sensevoice_int8.tar.bz2'));
+    expect(_CustomUrl().tempPathForEngine(sense), endsWith('/temp_sensevoice.tar.bz2'));
+    final installed = models.getModelPathForEngine(sense);
+    write('$installed/model.onnx', '旧');
+    write('$installed/tokens.txt', '旧');
+    expect(await models.ensureModelReadyForEngine(sense), ModelError.none);
+    expect(File('$installed/model.onnx').readAsStringSync(), '旧');
+  });
+
+  test('自定义地址仍指向旧的 SenseVoice 包时照样能装，不核对校验值', () async {
+    const sense = EngineType.sensevoice;
+    const old = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17';
+    final root = '${dir.path}/old';
+    write('$root/$old/model.onnx', '新');
+    write('$root/$old/tokens.txt', '新');
+    final custom = _CustomUrl()..archive = await pack(root, [old]);
+    expect(await custom.ensureModelReadyForEngine(sense), ModelError.none);
+    expect(custom.isModelReadyForEngine(sense), isTrue);
   });
 
   test('自定义地址的包没有顶层目录，或名字带 ./，也能用', () async {

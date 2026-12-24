@@ -40,6 +40,7 @@ class SystemTray {
   /// Show a SystemTray icon
   Future<bool> initSystemTray({
     required String iconPath,
+    String? id,
     String? title,
     String? toolTip,
     bool isTemplate = false,
@@ -47,7 +48,7 @@ class SystemTray {
     bool value = await _platformChannel.invokeMethod(
       _kInitSystemTray,
       <String, dynamic>{
-        _kTrayIdKey: const Uuid().v1(),
+        _kTrayIdKey: id ?? const Uuid().v1(),
         _kTitleKey: title,
         _kIconPathKey: await Utils.getIcon(iconPath),
         _kToolTipKey: toolTip,

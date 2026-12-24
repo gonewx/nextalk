@@ -90,8 +90,15 @@ exit "$code"
         path, digest, '$size', extension, ...installArguments
       ];
 
+  /// 安装包都装在 /opt/nextalk；别处的是便携版或自己编译的，装了包也不会换掉它
+  @visibleForTesting
+  static bool isPackaged(String executable) =>
+      executable == '/opt/nextalk/nextalk';
+
   static Future<UpdateTarget?> detect() async {
-    if (!Platform.isLinux) return null;
+    if (!Platform.isLinux || !isPackaged(Platform.resolvedExecutable)) {
+      return null;
+    }
     final machine =
         (await Process.run('uname', ['-m'])).stdout.toString().trim();
     // 当前发布流水线仅构建 x86_64。
@@ -210,6 +217,7 @@ class UpdateService extends ChangeNotifier {
   final Future<UpdateTarget?> Function() _detectTarget;
   final UpdateRunner _run;
   final Future<Directory> Function() _createTemp;
+  static const _lastCheck = 'updates.lastAttempt';
   UpdatePhase phase = UpdatePhase.idle;
   UpdateRelease? release;
   UpdateTarget? _target;
@@ -263,7 +271,7 @@ class UpdateService extends ChangeNotifier {
     }
     if (background) {
       if (!autoCheck) return;
-      final last = _prefs?.getInt('updates.lastAttempt') ?? 0;
+      final last = _prefs?.getInt(_lastCheck) ?? 0;
       if (DateTime.now().millisecondsSinceEpoch - last <
           const Duration(hours: 24).inMilliseconds) {
         return;
@@ -274,8 +282,6 @@ class UpdateService extends ChangeNotifier {
     error = null;
     _emit();
     try {
-      await _prefs?.setInt(
-          'updates.lastAttempt', DateTime.now().millisecondsSinceEpoch);
       // 发行版探测失败仍可展示版本和手动下载入口。
       try {
         _target = await _detectTarget();
@@ -298,6 +304,8 @@ class UpdateService extends ChangeNotifier {
       }
       release = UpdateRelease.parse(data, currentVersion, _target);
       phase = release == null ? UpdatePhase.current : UpdatePhase.available;
+      // 失败时不记，下一个小时再试
+      await _prefs?.setInt(_lastCheck, DateTime.now().millisecondsSinceEpoch);
     } catch (e) {
       if (background) {
         phase = previous;

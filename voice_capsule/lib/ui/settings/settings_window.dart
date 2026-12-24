@@ -35,6 +35,7 @@ class SettingsWindow extends StatefulWidget {
       required this.onClose,
       this.initialEngine,
       this.initialGeneral = false,
+      this.openRequest = 0,
       this.notice,
       this.recordingRequested = false,
       this.recordingHintRevision = 0,
@@ -44,6 +45,9 @@ class SettingsWindow extends StatefulWidget {
   final VoidCallback onClose;
   final EngineType? initialEngine;
   final bool initialGeneral;
+
+  /// 已经打开时又要求打开：改变它就换到 [initialEngine] 和 [initialGeneral] 指定的页
+  final int openRequest;
   final String? notice;
   final bool recordingRequested;
   final int recordingHintRevision;
@@ -56,6 +60,21 @@ class SettingsWindow extends StatefulWidget {
 class _SettingsWindowState extends State<SettingsWindow> {
   late EngineType? _detail = widget.initialEngine;
   bool _busy = false;
+
+  /// DeepSeek 页有还没保存的输入
+  bool _draft = false;
+
+  @override
+  void didUpdateWidget(SettingsWindow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 填到一半的密钥不能丢，留在这一页
+    if (widget.openRequest == oldWidget.openRequest || _busy || _draft) return;
+    _detail = widget.initialEngine;
+    _general = widget.initialGeneral;
+    _message = null;
+    _devices = null;
+  }
+
   bool _exporting = false;
   Future<void> _exportDiagnostics() async {
     if (_exporting) return;
@@ -370,6 +389,7 @@ class _SettingsWindowState extends State<SettingsWindow> {
                       }
                     },
                     onCancel: () => setState(() => _detail = null),
+                    onDraftChanged: (draft) => _draft = draft,
                   )
                 : _detail != null
                     ? InitWizard(

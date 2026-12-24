@@ -167,7 +167,7 @@ class DesktopInput {
   static bool terminal(String target) {
     final name = target.split(':').skip(1).join(':').toLowerCase();
     return RegExp(
-            r'(^|[. _-])(terminal|gnome-terminal|kgx|console|konsole|kitty|alacritty|wezterm|ghostty|tilix|terminator|xfce4-terminal|lxterminal|mate-terminal|foot|ptyxis|deepin-terminal|st)([. _-]|$)')
+            r'(^|[. _-])(terminal|gnome-terminal|kgx|console|konsole|kitty|alacritty|wezterm|ghostty|tilix|terminator|xfce4-terminal|lxterminal|mate-terminal|foot|ptyxis|deepin-terminal|qterminal|guake|yakuake|tilda|tabby|st)([. _-]|$)')
         .hasMatch(name);
   }
 
@@ -302,20 +302,9 @@ class DesktopInput {
       sent = true;
       if (wayland && portal.authorized) {
         await portal.paste(isTerminal);
-      } else if (swayPaste) {
-        final result = await Process.run(helper,
-            [isTerminal ? 'wayland-terminal' : 'wayland-paste', target]);
-        if (result.exitCode == 2) {
-          sent = false;
-          trace?.mark('send', 'rejected');
-          return Delivery.manual;
-        }
-        if (result.exitCode != 0) {
-          trace?.mark('send', 'uncertain');
-          return Delivery.uncertain;
-        }
       } else {
-        final result = wayland
+        final viaHelper = !wayland || swayPaste;
+        final result = !viaHelper
             ? await Process.run('/usr/bin/wtype', [
                 '-M',
                 'ctrl',
@@ -326,8 +315,19 @@ class DesktopInput {
                 '-m',
                 'ctrl'
               ])
-            : await Process.run(
-                helper, [isTerminal ? 'terminal' : 'paste', target]);
+            : await Process.run(helper, [
+                if (wayland)
+                  isTerminal ? 'wayland-terminal' : 'wayland-paste'
+                else
+                  isTerminal ? 'terminal' : 'paste',
+                target
+              ]);
+        // 输入工具没有发出按键，例如 X11 上用户还按着 Super
+        if (viaHelper && result.exitCode == 2) {
+          sent = false;
+          trace?.mark('send', 'rejected');
+          return Delivery.manual;
+        }
         if (result.exitCode != 0) {
           trace?.mark('send', 'uncertain');
           return Delivery.uncertain;

@@ -104,126 +104,6 @@ abstract class AppLocalizations {
   /// **'Nextalk'**
   String get appName;
 
-  /// No description provided for @trayShowHide.
-  ///
-  /// In zh, this message translates to:
-  /// **'显示 / 隐藏'**
-  String get trayShowHide;
-
-  /// No description provided for @trayReconnect.
-  ///
-  /// In zh, this message translates to:
-  /// **'重新连接 Fcitx5'**
-  String get trayReconnect;
-
-  /// No description provided for @trayModelInt8.
-  ///
-  /// In zh, this message translates to:
-  /// **'int8 模型 (更快)'**
-  String get trayModelInt8;
-
-  /// No description provided for @trayModelStandard.
-  ///
-  /// In zh, this message translates to:
-  /// **'标准模型 (更准)'**
-  String get trayModelStandard;
-
-  /// No description provided for @traySettings.
-  ///
-  /// In zh, this message translates to:
-  /// **'设置'**
-  String get traySettings;
-
-  /// No description provided for @trayLanguage.
-  ///
-  /// In zh, this message translates to:
-  /// **'语言 / Language'**
-  String get trayLanguage;
-
-  /// No description provided for @trayExit.
-  ///
-  /// In zh, this message translates to:
-  /// **'退出'**
-  String get trayExit;
-
-  /// No description provided for @trayModelSwitchNotice.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型已切换，重启应用后生效'**
-  String get trayModelSwitchNotice;
-
-  /// No description provided for @trayAsrEngine.
-  ///
-  /// In zh, this message translates to:
-  /// **'ASR 引擎'**
-  String get trayAsrEngine;
-
-  /// No description provided for @trayEngineZipformer.
-  ///
-  /// In zh, this message translates to:
-  /// **'Zipformer (流式)'**
-  String get trayEngineZipformer;
-
-  /// No description provided for @trayEngineSensevoice.
-  ///
-  /// In zh, this message translates to:
-  /// **'SenseVoice (离线)'**
-  String get trayEngineSensevoice;
-
-  /// No description provided for @trayEngineQwen3Asr.
-  ///
-  /// In zh, this message translates to:
-  /// **'Qwen3-ASR 0.6B (离线)'**
-  String get trayEngineQwen3Asr;
-
-  /// No description provided for @trayEngineSwitching.
-  ///
-  /// In zh, this message translates to:
-  /// **'切换中...'**
-  String get trayEngineSwitching;
-
-  /// No description provided for @trayEngineSwitchSuccess.
-  ///
-  /// In zh, this message translates to:
-  /// **'引擎已切换为 {engine}'**
-  String trayEngineSwitchSuccess(Object engine);
-
-  /// No description provided for @trayEngineSwitchFallback.
-  ///
-  /// In zh, this message translates to:
-  /// **'切换失败，已回退到 {engine}'**
-  String trayEngineSwitchFallback(Object engine);
-
-  /// No description provided for @trayModelSettings.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型设置'**
-  String get trayModelSettings;
-
-  /// No description provided for @trayEngineActual.
-  ///
-  /// In zh, this message translates to:
-  /// **'当前使用'**
-  String get trayEngineActual;
-
-  /// No description provided for @wizardDownloading.
-  ///
-  /// In zh, this message translates to:
-  /// **'正在下载...'**
-  String get wizardDownloading;
-
-  /// No description provided for @wizardExtracting.
-  ///
-  /// In zh, this message translates to:
-  /// **'正在解压...'**
-  String get wizardExtracting;
-
-  /// No description provided for @wizardVerifying.
-  ///
-  /// In zh, this message translates to:
-  /// **'正在校验...'**
-  String get wizardVerifying;
-
   /// No description provided for @wizardCompleted.
   ///
   /// In zh, this message translates to:
@@ -295,30 +175,6 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'开始使用'**
   String get wizardStartUsing;
-
-  /// No description provided for @wizardTitle.
-  ///
-  /// In zh, this message translates to:
-  /// **'语音模型安装'**
-  String get wizardTitle;
-
-  /// No description provided for @wizardAutoDownloadDesc.
-  ///
-  /// In zh, this message translates to:
-  /// **'自动下载安装模型'**
-  String get wizardAutoDownloadDesc;
-
-  /// No description provided for @wizardManualInstallDesc.
-  ///
-  /// In zh, this message translates to:
-  /// **'手动下载并安装模型'**
-  String get wizardManualInstallDesc;
-
-  /// No description provided for @wizardAutoMode.
-  ///
-  /// In zh, this message translates to:
-  /// **'自动模式'**
-  String get wizardAutoMode;
 
   /// No description provided for @wizardManualMode.
   ///
@@ -530,131 +386,11 @@ abstract class AppLocalizations {
   /// **'VAD 模型结构:'**
   String get wizardStepVadStructure;
 
-  /// No description provided for @errorMicNoDevice.
-  ///
-  /// In zh, this message translates to:
-  /// **'未检测到麦克风'**
-  String get errorMicNoDevice;
-
-  /// No description provided for @errorMicBusy.
-  ///
-  /// In zh, this message translates to:
-  /// **'麦克风被其他应用占用'**
-  String get errorMicBusy;
-
-  /// No description provided for @errorMicPermissionDenied.
-  ///
-  /// In zh, this message translates to:
-  /// **'麦克风权限不足'**
-  String get errorMicPermissionDenied;
-
-  /// No description provided for @errorMicLost.
-  ///
-  /// In zh, this message translates to:
-  /// **'麦克风已断开'**
-  String get errorMicLost;
-
-  /// No description provided for @errorMicInitFailed.
-  ///
-  /// In zh, this message translates to:
-  /// **'音频设备初始化失败'**
-  String get errorMicInitFailed;
-
-  /// No description provided for @errorModelNotFound.
-  ///
-  /// In zh, this message translates to:
-  /// **'未找到语音模型'**
-  String get errorModelNotFound;
-
-  /// No description provided for @errorModelIncomplete.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型文件不完整'**
-  String get errorModelIncomplete;
-
-  /// No description provided for @errorModelCorrupted.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型文件损坏'**
-  String get errorModelCorrupted;
-
-  /// No description provided for @errorModelLoadFailed.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型加载失败'**
-  String get errorModelLoadFailed;
-
-  /// No description provided for @errorFcitxNotRunning.
-  ///
-  /// In zh, this message translates to:
-  /// **'Fcitx5 未运行，请先启动输入法'**
-  String get errorFcitxNotRunning;
-
-  /// No description provided for @errorFcitxConnectFailed.
-  ///
-  /// In zh, this message translates to:
-  /// **'Fcitx5 连接失败'**
-  String get errorFcitxConnectFailed;
-
-  /// No description provided for @errorFcitxTimeout.
-  ///
-  /// In zh, this message translates to:
-  /// **'Fcitx5 连接超时'**
-  String get errorFcitxTimeout;
-
-  /// No description provided for @errorFcitxSendFailed.
-  ///
-  /// In zh, this message translates to:
-  /// **'文本发送失败'**
-  String get errorFcitxSendFailed;
-
-  /// No description provided for @errorFcitxMsgTooLarge.
-  ///
-  /// In zh, this message translates to:
-  /// **'消息过大'**
-  String get errorFcitxMsgTooLarge;
-
-  /// No description provided for @errorFcitxReconnectFailed.
-  ///
-  /// In zh, this message translates to:
-  /// **'Fcitx5 重连失败，请检查服务状态'**
-  String get errorFcitxReconnectFailed;
-
-  /// No description provided for @errorFcitxPermInsecure.
-  ///
-  /// In zh, this message translates to:
-  /// **'Socket 权限不安全'**
-  String get errorFcitxPermInsecure;
-
-  /// No description provided for @errorFcitxGeneral.
-  ///
-  /// In zh, this message translates to:
-  /// **'Fcitx5 连接错误'**
-  String get errorFcitxGeneral;
-
   /// No description provided for @errorUnknown.
   ///
   /// In zh, this message translates to:
   /// **'未知错误'**
   String get errorUnknown;
-
-  /// No description provided for @errorNetwork.
-  ///
-  /// In zh, this message translates to:
-  /// **'网络错误'**
-  String get errorNetwork;
-
-  /// No description provided for @notifyModelSwitched.
-  ///
-  /// In zh, this message translates to:
-  /// **'模型已切换'**
-  String get notifyModelSwitched;
-
-  /// No description provided for @notifyCopied.
-  ///
-  /// In zh, this message translates to:
-  /// **'已复制到剪贴板'**
-  String get notifyCopied;
 
   /// No description provided for @notifyLinkCopied.
   ///
@@ -698,23 +434,11 @@ abstract class AppLocalizations {
   /// **'重新下载'**
   String get actionRedownload;
 
-  /// No description provided for @actionDeleteAndRedownload.
-  ///
-  /// In zh, this message translates to:
-  /// **'删除并重新下载'**
-  String get actionDeleteAndRedownload;
-
   /// No description provided for @actionRetry.
   ///
   /// In zh, this message translates to:
   /// **'重试'**
   String get actionRetry;
-
-  /// No description provided for @actionExit.
-  ///
-  /// In zh, this message translates to:
-  /// **'退出'**
-  String get actionExit;
 }
 
 class _AppLocalizationsDelegate

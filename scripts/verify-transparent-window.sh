@@ -81,11 +81,11 @@ fi
 # 静态检查与运行期检查互补 —— X11 会话下即使摘掉它也照样能拿到 X11 窗口，
 # 只有源码检查能稳定捕获回归；而它不依赖 X，任何环境下都能判定。
 MAIN_CC="$PROJECT_DIR/voice_capsule/linux/runner/main.cc"
-if grep -q 'setenv("GDK_BACKEND", "x11,wayland", 0)' "$MAIN_CC"; then
+if grep -q 'gdk_set_allowed_backends("x11,wayland")' "$MAIN_CC"; then
     echo "✅ AC-BACKEND: runner 层后端回退链 x11,wayland 存在"
     PASS=$((PASS + 1))
 else
-    echo "❌ AC-BACKEND: main.cc 缺少 setenv(\"GDK_BACKEND\", \"x11,wayland\", 0)"
+    echo "❌ AC-BACKEND: main.cc 缺少 gdk_set_allowed_backends(\"x11,wayland\")"
     echo "   缺少它 → 原生 Wayland 下 gtk_window_move 无效，位置记忆整体失效"
     echo "   注意不要退回仅 x11: DISPLAY 有值但不可达时会 gtk_init_check FAILED"
     FAIL=$((FAIL + 1))

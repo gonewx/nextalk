@@ -82,17 +82,6 @@ class FcitxClient {
   bool _inDegradedMode = false;
   bool _isDisposed = false;
 
-  /// 剪贴板模式标志：当 Fcitx5 不可用时为 true
-  /// UI 层可以通过此属性判断是否需要显示剪贴板提示
-  ///
-  /// 注意：此标志只反映 fcitx5 自身可用性（职责单一，不感知 GNOME 后端）。
-  /// 三级注入链的组合语义（"任一直接注入后端可用即非剪贴板模式"）由
-  /// hotkey_controller.dart 的 decideInjectBackend 在调用方层体现。
-  bool _isClipboardMode = false;
-
-  /// 是否处于剪贴板模式（Fcitx5 不可用）
-  bool get isClipboardMode => _isClipboardMode;
-
   // 并发控制: 防止同时执行 connect/sendText/dispose
   Completer<void>? _connectCompleter;
 
@@ -178,25 +167,6 @@ class FcitxClient {
         status == FcitxAvailability.unknown;
   }
 
-  /// 检查并更新剪贴板模式状态
-  /// 在应用启动时调用，确定是否需要使用剪贴板 fallback
-  Future<void> checkClipboardMode() async {
-    _isClipboardMode = !(await isAvailable());
-  }
-
-  /// 验证 Socket 文件权限是否安全 (0600)
-  Future<bool> verifySocketPermissions() async {
-    try {
-      final stat = await FileStat.stat(_socketPath);
-      // 检查权限为 0600 (所有者读写，其他无权限)
-      // stat.mode 包含文件类型位，需要 & 0777 提取权限位
-      final permissions = stat.mode & 0x1FF; // 0777 octal = 0x1FF
-      return permissions == 0x180; // 0600 octal = 0x180
-    } catch (e) {
-      return false;
-    }
-  }
-
   /// 建立连接，已经连上时什么也不做
   Future<void> connect() async {
     if (_isDisposed) throw StateError('FcitxClient has been disposed');
@@ -214,9 +184,6 @@ class FcitxClient {
     _setState(FcitxConnectionState.connecting);
 
     try {
-      // [FIX-M1] 权限验证是可选功能，调用方可通过 verifySocketPermissions() 手动检查
-      // 不在 connect() 中自动验证，避免无意义的调用
-
       final opening = Socket.connect(
         InternetAddress(_socketPath, type: InternetAddressType.unix),
         0,

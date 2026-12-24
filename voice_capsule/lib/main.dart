@@ -221,7 +221,7 @@ void _printHelp() {
 Nextalk - Linux 离线语音输入
 
 用法:
-  nextalk                    启动应用
+  nextalk                    启动应用；已经在运行时打开设置
   nextalk help               显示此帮助
   nextalk doctor [--json] [--self-test] [--export]  检查输入能力、隔离自检或导出诊断报告
   nextalk version            显示版本信息
@@ -261,25 +261,51 @@ Future<void> _preInitializeEngine(ModelManager modelManager) async {
     return;
   }
 
+  final error = await _loadEngine(engine, modelManager);
+  if (error == ASRError.none) {
+    DiagnosticLogger.instance.info('main', '✅ ASR 引擎预初始化完成');
+  } else {
+    DiagnosticLogger.instance.warn('main', '⚠️ ASR 引擎预初始化失败: ${error.name}');
+  }
+}
+
+/// 加载并预热引擎
+Future<ASRError> _loadEngine(ASREngine engine, ModelManager modelManager) async {
   // 与 AudioInferencePipeline.start() 共用同一配置构造 (杜绝配置漂移：
   // 引擎对已初始化实例直接返回，预热用错配置＝运行期用错配置)
-  final config = AudioInferencePipeline.buildEngineConfig(
+  final error = await engine.initialize(AudioInferencePipeline.buildEngineConfig(
     engineType: engine.engineType,
     modelManager: modelManager,
     silenceThresholdSec: _pipeline?.vadConfig.silenceThresholdSec,
-  );
-
-  // 预初始化引擎
-  final error = await engine.initialize(config);
-  if (error == ASRError.none) {
-    DiagnosticLogger.instance.info('main', '✅ ASR 引擎预初始化完成');
-    // 传入局部 engine：await 期间全局 _asrEngine 可能已被引擎切换替换
-    if (engine.engineType != ASREngineType.deepseek) {
-      _warmupEngineWithSilence(engine);
-    }
-  } else {
-    DiagnosticLogger.instance.warn('main', '⚠️ ASR 引擎预初始化失败: ${error.runtimeType}');
+  ));
+  if (error == ASRError.none && engine.engineType != ASREngineType.deepseek) {
+    await _warmupEngineWithSilence(engine);
   }
+  return error;
+}
+
+/// 先加载好新引擎再换掉旧的：加载失败时抛异常，旧引擎不受影响。
+/// 加载期间仍可用旧引擎录音，等 [waitUntilIdle] 完成后才换
+@visibleForTesting
+Future<void> replaceEngine(
+    AudioInferencePipeline pipeline, ASREngine newEngine,
+    {required Future<ASRError> Function(ASREngine engine) load,
+    required Future<void> Function() waitUntilIdle}) async {
+  try {
+    final error = await load(newEngine);
+    if (error != ASRError.none) {
+      DiagnosticLogger.instance.warn('main', '识别引擎加载失败: ${error.name}');
+      throw StateError('识别引擎加载失败: ${error.name}');
+    }
+    await waitUntilIdle();
+    while (pipeline.state == PipelineState.stopping) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  } catch (_) {
+    newEngine.dispose();
+    rethrow;
+  }
+  await pipeline.switchEngine(newEngine);
 }
 
 /// 创建启动时使用的引擎，首选的引擎没有装好时改用已装的
@@ -342,7 +368,7 @@ void wireModelSetup(ModelManager modelManager, Stream<CapsuleStateData> states,
 /// 用静音数据跑一轮真实推理，触发 onnxruntime 的懒初始化
 /// (内存 arena 分配、图优化、量化 kernel 选择均发生在首次 Run)，
 /// 避免用户第一次按快捷键时首块推理明显偏慢。
-void _warmupEngineWithSilence(ASREngine engine) {
+Future<void> _warmupEngineWithSilence(ASREngine engine) async {
   if (!engine.isInitialized) return;
 
   const warmupSamples = 12800; // 0.8s @ 16kHz，足以凑满流式模型首个 chunk
@@ -353,7 +379,7 @@ void _warmupEngineWithSilence(ASREngine engine) {
     while (engine.isReady()) {
       engine.decode();
     }
-    engine.reset(); // 清空流状态，不影响首次真实识别
+    await engine.finalizeUtterance(); // 等推理完成并清空流状态，不影响首次真实识别
     sw.stop();
     DiagnosticLogger.instance
         .info('main', '✅ 引擎推理预热完成 (${sw.elapsedMilliseconds}ms)');
@@ -438,7 +464,7 @@ Future<void> _downloadPolishModelWithNotice(ModelManager modelManager) async {
       await _notifyDesktop('润色模型下载完成，可以使用润色/翻译了',
           'Polish model downloaded. Polish and translate are ready');
     } else {
-      DiagnosticLogger.instance.warn('main', '润色模型下载失败: ${error.runtimeType}');
+      DiagnosticLogger.instance.warn('main', '润色模型下载失败: ${error.name}');
       await _notifyDesktop('润色模型下载失败，请检查网络后重试',
           'Polish model download failed. Check the network and retry');
     }
@@ -464,7 +490,7 @@ Future<void> _setupPortalHotkey() async {
     final result = await service.register();
 
     if (result == PortalRegistrationResult.registered) {
-      HotkeyService.instance.hotkeyMode = HotkeyMode.portal;
+      HotkeyService.instance.hotkeyMode = service.mode;
       DiagnosticLogger.instance.info(
           'main', 'Portal 全局快捷键已启用 (${HotkeyConstants.portalDefaultTrigger})');
     } else {
@@ -567,6 +593,10 @@ Future<void> main(List<String> args) async {
     final isMainInstance =
         await SingleInstance.instance.tryBecomeMainInstance();
     if (!isMainInstance) {
+      // 又点了一次图标：没有托盘的桌面只能这样打开设置
+      if (args.isEmpty) {
+        await SingleInstance.instance.sendCommandToRunningInstance('settings');
+      }
       // ignore: avoid_print
       print('[main] 已有实例运行，退出');
       exit(0);
@@ -761,6 +791,8 @@ Future<void> main(List<String> args) async {
       } else if (command == 'cancel') {
         // 来自 Fcitx5 插件捕获的 Esc，或 nextalk --cancel
         HotkeyController.instance.cancel();
+      } else if (command == 'settings') {
+        TrayService.instance.onShowSettings?.call();
       }
     };
 
@@ -854,18 +886,9 @@ Future<void> main(List<String> args) async {
             _toASREngineType(newEngineType),
             enableDebugLog: false);
 
-        if (newEngineType == EngineType.deepseek) {
-          final error = await newEngine.initialize(
-              AudioInferencePipeline.buildEngineConfig(
-                  engineType: ASREngineType.deepseek,
-                  modelManager: modelManager));
-          if (error != ASRError.none) {
-            newEngine.dispose();
-            throw StateError('DeepSeek 配置无效');
-          }
-        }
-        // 切换引擎 (销毁旧引擎，使用新引擎)
-        await _pipeline!.switchEngine(newEngine);
+        await replaceEngine(_pipeline!, newEngine,
+            load: (engine) => _loadEngine(engine, modelManager),
+            waitUntilIdle: HotkeyController.instance.whenIdle);
 
         // 更新全局引擎引用
         _asrEngine = newEngine;
@@ -879,10 +902,11 @@ Future<void> main(List<String> args) async {
         // 切换成功，恢复托盘状态为正常
         await TrayService.instance.updateStatus(TrayStatus.normal);
 
-        // 切换后重新预初始化+预热 (switchEngine 换入的新引擎未初始化，
-        // 此处立即预热，首次按键不付模型加载代价)
-        await _preInitializeEngine(modelManager);
-        unawaited(setUpPunctuatorIfZipformer(modelManager));
+        if (newEngineType == EngineType.zipformer) {
+          unawaited(setUpPunctuatorIfZipformer(modelManager));
+        } else {
+          PunctuationService.release();
+        }
 
         DiagnosticLogger.instance.info('main', 'ASR 引擎切换完成: $newEngineType');
       }
@@ -919,7 +943,7 @@ Future<void> main(List<String> args) async {
 
     stderr.writeln('Nextalk 发生未处理异常，请查看诊断日志。');
 
-    // 注意: 这里无法显示 FatalErrorDialog，因为可能在 runApp 之前崩溃
+    // 注意: 这里无法显示错误对话框，因为可能在 runApp 之前崩溃
     // 真正的致命错误对话框需要在 MaterialApp 的 builder 中处理
   }, zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
     // 旧组件的调试输出只在显式调试时显示，命令行帮助和 doctor 不经过此处。

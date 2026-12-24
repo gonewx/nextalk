@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/services/asr/asr_engine.dart';
 import 'package:voice_capsule/services/audio_inference_pipeline.dart';
 import 'package:voice_capsule/services/model_manager.dart';
+import 'package:voice_capsule/services/settings_service.dart';
 
 /// buildEngineConfig 防回归测试
 ///
@@ -78,6 +83,45 @@ void main() {
       expect(config.modelDir,
           modelManager.getModelPathForEngine(EngineType.sensevoice));
       expect(config.vadModelPath, modelManager.vadModelFilePath);
+    });
+  });
+
+  group('buildEngineConfig - SenseVoice', () {
+    late Directory dir;
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      dir = Directory.systemTemp.createTempSync('nextalk_sensevoice_config_');
+      SettingsService.instance.resetForTest();
+    });
+    tearDown(() {
+      SettingsService.instance.resetForTest();
+      dir.deleteSync(recursive: true);
+    });
+
+    Future<SenseVoiceConfig> build(String yaml) async {
+      final file = File('${dir.path}/settings.yaml')..writeAsStringSync(yaml);
+      await IOOverrides.runZoned(
+          () => SettingsService.instance.initialize(isInstalled: (_) => true),
+          createFile: (path) => Zone.root.run(() => File(
+              path == SettingsConstants.settingsFilePath ? file.path : path)),
+          createDirectory: (path) => Zone.root.run(() => Directory(
+              path == SettingsConstants.configDir ? dir.path : path)));
+      return AudioInferencePipeline.buildEngineConfig(
+          engineType: ASREngineType.sensevoice,
+          modelManager: modelManager) as SenseVoiceConfig;
+    }
+
+    test('use_itn 和 language 传给引擎', () async {
+      final config = await build(
+          'model:\n  sensevoice:\n    use_itn: false\n    language: YUE\n');
+      expect(config.useItn, isFalse);
+      expect(config.language, 'yue');
+    });
+
+    test('没写或写错语言时用默认值', () async {
+      final config = await build('model:\n  sensevoice:\n    language: 中文\n');
+      expect(config.useItn, isTrue);
+      expect(config.language, 'auto');
     });
   });
 }

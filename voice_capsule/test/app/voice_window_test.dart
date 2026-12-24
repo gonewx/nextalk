@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voice_capsule/app/nextalk_app.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/constants/window_constants.dart';
+import 'package:voice_capsule/services/audio_capture.dart';
+import 'package:voice_capsule/services/audio_device_service.dart';
 import 'package:voice_capsule/services/language_service.dart';
 import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/polish/polish_service.dart';
@@ -77,7 +79,7 @@ void main() {
   }
 
   Future<void> start(WidgetTester tester, Offset at,
-      {int? prewarmFrames}) async {
+      {int? prewarmFrames, AudioCaptureError? audioError}) async {
     SharedPreferences.setMockInitialValues({
       WindowConstants.positionXKey: at.dx,
       WindowConstants.positionYKey: at.dy,
@@ -165,7 +167,9 @@ void main() {
     // 读取着色器是真实 I/O，完成和通知都要在 runAsync 里等
     await tester.runAsync(VoiceOrb.preload);
     await tester.pumpWidget(NextalkApp(
-        stateController: states, modelManager: _ReadyModelManager()));
+        stateController: states,
+        modelManager: _ReadyModelManager(),
+        audioDeviceError: audioError));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     // 启动时在隐藏的窗口里预画圆点和卡片，画完移除
     for (var i = 0; i < (prewarmFrames ?? 200); i++) {
@@ -619,5 +623,79 @@ void main() {
       }
       await finish(tester);
     }
+  });
+
+  windowTest('设置已经打开时从托盘再打开：换到那一页，没填完的密钥还在', (tester) async {
+    await start(tester, middle);
+    final tray = TrayService.instance;
+    final key = find.byType(TextField);
+    tray.onShowDeepSeekSettings!();
+    await tester.pumpAndSettle();
+    await tester.enterText(key, 'half-typed');
+    for (final again in [
+      tray.onShowDeepSeekSettings!,
+      tray.onShowModelSelection!,
+      tray.onShowSettings!,
+    ]) {
+      again();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(key).controller!.text, 'half-typed');
+    }
+    // 返回列表后草稿没有了，照常换页
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(key, findsNothing);
+    tray.onShowDeepSeekSettings!();
+    await tester.pumpAndSettle();
+    expect(key, findsOneWidget);
+    // 没有改过就换页
+    tray.onShowModelSelection!();
+    await tester.pumpAndSettle();
+    expect(key, findsNothing);
+    await finish(tester);
+  });
+
+  windowTest('麦克风错误在每次打开设置时重新检测', (tester) async {
+    final audio = AudioDeviceService.instance;
+    final original = audio.enumeratePulse;
+    List<AudioInputDevice>? devices = const [];
+    audio.enumeratePulse = () async => devices;
+    final originalPortAudio = audio.enumeratePortAudio;
+    audio.enumeratePortAudio = () async => const [];
+    addTearDown(() {
+      audio
+        ..enumeratePulse = original
+        ..enumeratePortAudio = originalPortAudio
+        ..invalidateCache();
+    });
+    // 只看提示：启动时因为错误自动打开设置
+    await start(tester, middle, audioError: AudioCaptureError.streamOpenFailed);
+    final busy = find.textContaining('无法打开音频流');
+    final missing = find.text('未检测到音频输入设备');
+    expect(busy, findsOneWidget);
+
+    TrayService.instance.onShowModelSelection!();
+    await tester.pumpAndSettle();
+    expect(busy, findsNothing);
+    expect(missing, findsOneWidget);
+
+    // 查不到时保留原来的说明
+    devices = null;
+    TrayService.instance.onShowModelSelection!();
+    await tester.pumpAndSettle();
+    expect(missing, findsOneWidget);
+
+    devices = [
+      AudioInputDevice(
+          index: 0,
+          paDeviceIndex: -1,
+          name: 'mic',
+          description: 'mic',
+          status: DeviceAvailability.available)
+    ];
+    TrayService.instance.onShowModelSelection!();
+    await tester.pumpAndSettle();
+    expect(missing, findsNothing);
+    await finish(tester);
   });
 }

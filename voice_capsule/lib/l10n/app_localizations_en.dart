@@ -12,71 +12,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appName => 'Nextalk';
 
   @override
-  String get trayShowHide => 'Show / Hide';
-
-  @override
-  String get trayReconnect => 'Reconnect Fcitx5';
-
-  @override
-  String get trayModelInt8 => 'int8 Model (Faster)';
-
-  @override
-  String get trayModelStandard => 'Standard Model (More Accurate)';
-
-  @override
-  String get traySettings => 'Settings';
-
-  @override
-  String get trayLanguage => '语言 / Language';
-
-  @override
-  String get trayExit => 'Exit';
-
-  @override
-  String get trayModelSwitchNotice =>
-      'Model switched, restart app to take effect';
-
-  @override
-  String get trayAsrEngine => 'ASR Engine';
-
-  @override
-  String get trayEngineZipformer => 'Zipformer (Streaming)';
-
-  @override
-  String get trayEngineSensevoice => 'SenseVoice (Offline)';
-
-  @override
-  String get trayEngineQwen3Asr => 'Qwen3-ASR 0.6B (Offline)';
-
-  @override
-  String get trayEngineSwitching => 'Switching...';
-
-  @override
-  String trayEngineSwitchSuccess(Object engine) {
-    return 'Engine switched to $engine';
-  }
-
-  @override
-  String trayEngineSwitchFallback(Object engine) {
-    return 'Switch failed, fallback to $engine';
-  }
-
-  @override
-  String get trayModelSettings => 'Model Settings';
-
-  @override
-  String get trayEngineActual => 'In Use';
-
-  @override
-  String get wizardDownloading => 'Downloading...';
-
-  @override
-  String get wizardExtracting => 'Extracting...';
-
-  @override
-  String get wizardVerifying => 'Verifying...';
-
-  @override
   String get wizardCompleted => 'Initialization Complete!';
 
   @override
@@ -112,19 +47,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get wizardStartUsing => 'Start Using';
-
-  @override
-  String get wizardTitle => 'Voice Model Installation';
-
-  @override
-  String get wizardAutoDownloadDesc =>
-      'Automatically download and install model';
-
-  @override
-  String get wizardManualInstallDesc => 'Manually download and install model';
-
-  @override
-  String get wizardAutoMode => 'Auto Mode';
 
   @override
   String get wizardManualMode => 'Manual Mode';
@@ -245,69 +167,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wizardStepVadStructure => 'VAD model structure:';
 
   @override
-  String get errorMicNoDevice => 'Microphone Not Detected';
-
-  @override
-  String get errorMicBusy => 'Microphone In Use by Another App';
-
-  @override
-  String get errorMicPermissionDenied => 'Microphone Permission Denied';
-
-  @override
-  String get errorMicLost => 'Microphone Disconnected';
-
-  @override
-  String get errorMicInitFailed => 'Audio Device Initialization Failed';
-
-  @override
-  String get errorModelNotFound => 'Voice Model Not Found';
-
-  @override
-  String get errorModelIncomplete => 'Model Files Incomplete';
-
-  @override
-  String get errorModelCorrupted => 'Model Files Corrupted';
-
-  @override
-  String get errorModelLoadFailed => 'Model Loading Failed';
-
-  @override
-  String get errorFcitxNotRunning =>
-      'Fcitx5 Not Running, Please Start Input Method';
-
-  @override
-  String get errorFcitxConnectFailed => 'Fcitx5 Connection Failed';
-
-  @override
-  String get errorFcitxTimeout => 'Fcitx5 Connection Timeout';
-
-  @override
-  String get errorFcitxSendFailed => 'Text Send Failed';
-
-  @override
-  String get errorFcitxMsgTooLarge => 'Message Too Large';
-
-  @override
-  String get errorFcitxReconnectFailed =>
-      'Fcitx5 Reconnect Failed, Check Service Status';
-
-  @override
-  String get errorFcitxPermInsecure => 'Socket Permission Insecure';
-
-  @override
-  String get errorFcitxGeneral => 'Fcitx5 Connection Error';
-
-  @override
   String get errorUnknown => 'Unknown Error';
-
-  @override
-  String get errorNetwork => 'Network Error';
-
-  @override
-  String get notifyModelSwitched => 'Model Switched';
-
-  @override
-  String get notifyCopied => 'Copied to Clipboard';
 
   @override
   String get notifyLinkCopied => 'Link Copied to Clipboard';
@@ -331,11 +191,5 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionRedownload => 'Re-download';
 
   @override
-  String get actionDeleteAndRedownload => 'Delete and Re-download';
-
-  @override
   String get actionRetry => 'Retry';
-
-  @override
-  String get actionExit => 'Exit';
 }

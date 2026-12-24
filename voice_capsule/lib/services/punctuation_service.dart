@@ -11,6 +11,9 @@ import 'asr/worker_threads.dart';
 /// 文本标点器
 abstract class Punctuator {
   String addPunct(String text);
+
+  /// 释放模型，之后不能再用
+  void dispose() {}
 }
 
 /// 基于 sherpa-onnx CT-Transformer 的离线标点器
@@ -65,6 +68,7 @@ class SherpaPunctuator implements Punctuator {
     }
   }
 
+  @override
   void dispose() {
     final handle = _handle;
     if (handle == null) return;
@@ -78,6 +82,15 @@ class PunctuationService {
   PunctuationService._();
 
   static Punctuator? current;
+
+  /// 换成不需要补标点的引擎后释放模型 (约 120MB)。正在装配的装好后也不留下
+  static void release() {
+    _generation++;
+    current?.dispose();
+    current = null;
+  }
+
+  static int _generation = 0;
 
   /// 进行中的装配；启动与设置里打开开关可能同时触发，只跑一次
   static Future<void>? _settingUp;
@@ -138,6 +151,7 @@ class PunctuationService {
   static Future<void> _setUp(Future<ModelError> Function() ensureModel,
       Future<bool> Function() discardDamaged, String modelFile,
       Future<void> Function()? waitUntilIdle) async {
+    final generation = _generation;
     try {
       // 文件损坏时只重新下载一次
       for (var redownloaded = false;; redownloaded = true) {
@@ -149,12 +163,13 @@ class PunctuationService {
           _retryAt = clock() + Duration(minutes: minutes.clamp(1, 60));
         }
         if (error != ModelError.none) {
-          DiagnosticLogger.instance.warn('punctuation', '标点模型准备失败: ${error.runtimeType}');
+          DiagnosticLogger.instance.warn('punctuation', '标点模型准备失败: ${error.name}');
           return;
         }
         _networkFailures = 0;
         _retryAt = Duration.zero;
         await waitUntilIdle?.call();
+        if (generation != _generation) return;
         current ??= create(modelFile);
         if (current != null) return;
         final damaged = !redownloaded && await discardDamaged();
@@ -171,7 +186,8 @@ class PunctuationService {
 }
 
 /// 录音预览的补标点节流。标点模型在主 isolate 上同步运行，200 字约 34 ms，
-/// 每个识别片段都跑会掉帧，所以最多每 [interval] 跑一次；
+/// 每个识别片段都跑会掉帧，所以算完之后隔 [interval] 才再跑，并且只算末尾：
+/// 末尾超过 [_maxTail] 字时，前面完整的句子就定下来，不再重算；
 /// 其余时间复用上次结果里与当前原文相同的前缀，再拼上未加标点的新尾巴，
 /// 对应不上时显示原文，窗口内绝不调用模型。上屏不经过本类，总是完整补标点。
 class PreviewPunctuationThrottle {
@@ -191,8 +207,19 @@ class PreviewPunctuationThrottle {
   String _out = '';
   Duration? _at;
 
+  static const _maxTail = 120;
+
+  /// 定下来之后末尾至少留这么多字，标点会随后文变化
+  static const _minTail = 40;
+
+  /// 已经定下来的原文和补好标点的结果
+  String _settledRaw = '';
+  String _settledOut = '';
+
   /// 新一次录音开始时调用
   void reset() {
+    _settledRaw = '';
+    _settledOut = '';
     _raw = null;
     _out = '';
     _at = null;
@@ -205,10 +232,43 @@ class PreviewPunctuationThrottle {
     if (_raw != null && last != null && now - last < interval) {
       return _reusePrefix(raw) ?? raw;
     }
+    if (!raw.startsWith(_settledRaw)) {
+      _settledRaw = '';
+      _settledOut = '';
+    }
+    final tail = raw.substring(_settledRaw.length);
+    final out = punctuate(tail);
     _raw = raw;
-    _out = punctuate(raw);
-    _at = now;
+    _out = _settledOut + out;
+    _at = _clock();
+    if (tail.length > _maxTail) _settle(tail, out);
     return _out;
+  }
+
+  /// 把 [tail] 里最后一个后面还有 [_minTail] 字的句子及之前的都定下来
+  void _settle(String tail, String out) {
+    var j = 0;
+    var settledRaw = 0;
+    var settledOut = 0;
+    for (var k = 0; k < tail.length - _minTail; k++) {
+      if (j < out.length && out.codeUnitAt(j) == tail.codeUnitAt(k)) {
+        j++;
+      } else if (!_whitespace.hasMatch(tail[k])) {
+        return; // 对应不上，下次仍算全部末尾
+      }
+      final start = j;
+      while (j < out.length &&
+          out.codeUnitAt(j) != tail.codeUnitAt(k + 1) &&
+          _insertedByPunctuator.hasMatch(out[j])) {
+        j++;
+      }
+      if (_sentenceEnd.hasMatch(out.substring(start, j))) {
+        settledRaw = k + 1;
+        settledOut = j;
+      }
+    }
+    _settledRaw += tail.substring(0, settledRaw);
+    _settledOut += out.substring(0, settledOut);
   }
 
   /// 把原文与上次原文的公共前缀对应到上次结果上；对应不上返回 null
@@ -242,6 +302,7 @@ class PreviewPunctuationThrottle {
 }
 
 final RegExp _insertedByPunctuator = RegExp(r'[，。？！、；：,.?!;:\s]');
+final RegExp _sentenceEnd = RegExp(r'[。？！.?!]');
 final RegExp _whitespace = RegExp(r'\s');
 
 /// 仅在 Zipformer 引擎、开关打开且标点器可用时补标点；失败时返回原文

@@ -232,7 +232,7 @@ class MockASREngine implements ASREngine {
   }
 
   @override
-  ASRResult finalizeUtterance() {
+  FutureOr<ASRResult> finalizeUtterance() {
     _finalizeUtteranceCalls++;
     if (_accumulateMode) {
       // SenseVoice 式: 先模拟真实引擎 finalize 时 flush 解出最后一个 VAD

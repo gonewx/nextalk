@@ -452,7 +452,13 @@ void main() {
 
     for (final name in ['tray', 'menu_manager']) {
       messenger.setMockMethodCallHandler(
-          MethodChannel('flutter/system_tray/$name'), (call) async => true);
+          MethodChannel('flutter/system_tray/$name'), (call) async {
+        if (call.method == 'InitSystemTray') {
+          // 固定不变，桌面才能记住图标的位置
+          expect((call.arguments as Map)['tray_id'], 'nextalk');
+        }
+        return true;
+      });
     }
     await tray.initialize();
     expect(tray.isInitialized, isTrue);
@@ -1544,6 +1550,23 @@ void main() {
       expect(fcitx.sent, [original]);
       expectHidden();
     }
+
+    sessionTest('复制失败：说明是复制失败，不说成 Fcitx5 出错', (tester) async {
+      final seen = <CapsuleStateData>[];
+      final sub = states.stream.listen(seen.add);
+      await speak(tester);
+      fcitx.available = false;
+      clipboardFails = true;
+      await press(tester);
+      await run(tester, 300);
+      unawaited(sub.cancel());
+      clipboardFails = false;
+      expect(seen.last.state, CapsuleState.error);
+      expect(seen.last.preservedText, original);
+      expect(seen.last.displayMessage, isNot(contains('Fcitx5')));
+      expect(seen.last.displayMessage,
+          LanguageService.instance.tr('error_copy_failed'));
+    });
 
     sessionTest('上屏失败：错误、文字和托盘都写好', (tester) async {
       final seen = <CapsuleStateData>[];

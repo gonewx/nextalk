@@ -348,32 +348,6 @@ void main() {
     });
 
     // [FIX-M2] 添加缺失的测试用例
-    group('verifySocketPermissions', () {
-      test('有效 socket 应该返回权限验证结果', () async {
-        // Arrange
-        await client.connect();
-
-        // Act
-        final result = await client.verifySocketPermissions();
-
-        // Assert - Mock server 创建的 socket 权限可能不是 0600
-        // 这里只验证方法可以正常调用并返回 bool
-        expect(result, isA<bool>());
-      });
-
-      test('不存在的 socket 应该返回 false', () async {
-        // Arrange
-        final badClient = FcitxClient(socketPath: '/tmp/nonexistent.sock');
-
-        // Act
-        final result = await badClient.verifySocketPermissions();
-
-        // Assert
-        expect(result, isFalse);
-        await badClient.dispose();
-      });
-    });
-
     group('一直不返回', () {
       test('插件不读数据：限时报告发送失败，旧数据不会在之后送达', () async {
         final dir = await Directory.systemTemp.createTemp('fcitx-stuck-');

@@ -26,6 +26,7 @@ class PolishOutcome {
 
   /// 'empty_input' | 'too_long_input' | 'model_missing' | 'start_failed' |
   /// 'timeout' | 'cancelled' | 'rejected_empty' | 'rejected_too_long' |
+  /// 'rejected_too_short' |
   /// 'rejected_protocol' | 'error'
   final String? reason;
 }
@@ -205,6 +206,8 @@ class PolishService implements Polisher {
         return 'rejected_empty';
       case PolishRejectReason.tooLong:
         return 'rejected_too_long';
+      case PolishRejectReason.tooShort:
+        return 'rejected_too_short';
       case PolishRejectReason.protocol:
         return 'rejected_protocol';
     }

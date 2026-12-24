@@ -64,4 +64,34 @@ void main() {
         DeepSeekSettingsStore.save(file, 'key'), throwsA(anything));
     expect(await file.readAsString(), 'model: [broken');
   });
+  test('旧模板没有 deepseek 段：只加上密钥，注释和其余各行不变', () {
+    for (final source in [
+      '# 我的设置\nmodel:\n  # 引擎说明\n  engine: zipformer # 我选的\n\n'
+          '  zipformer:\n    # 地址说明\n    custom_url: ""\n\n# 音频\naudio:\n  input_device: default\n',
+      '# 我的设置\nmodel:\n  engine: zipformer\n  deepseek:\n    # 说明\n    other: 1\n# 音频\n',
+      '# 我的设置\nmodel:\n  deepseek:\n  # 说明\n  engine: zipformer\n',
+      '# 我的设置\nmodel:\n  deepseek:\n    api_key:\n  # 说明\n  engine: zipformer\n',
+      '# 我的设置\ntext:\n  # 说明\n  auto_correct: true\n',
+      '# 我的设置\nmodel:\n# 说明\n',
+      '# 只有注释\n',
+    ]) {
+      final updated = DeepSeekSettingsStore.update(source, 'key: #1');
+      expect(loadYaml(updated)['model']['deepseek']['api_key'], 'key: #1');
+      for (final line in source.split('\n')) {
+        // 只有冒号后面没有值的行可以被补上内容
+        expect(updated.split('\n').any((l) => l.startsWith(line)), isTrue,
+            reason: '$line\n---\n$updated');
+      }
+    }
+  });
+  test('配置文件是链接时，换掉它指向的文件', () async {
+    final dir = await Directory.systemTemp.createTemp('deepseek-link-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final real = File('${dir.path}/real.yaml')
+      ..writeAsStringSync('model:\n  engine: zipformer\n');
+    final link = Link('${dir.path}/settings.yaml')..createSync(real.path);
+    await DeepSeekSettingsStore.save(File(link.path), 'key');
+    expect(link.targetSync(), real.path);
+    expect(real.readAsStringSync(), contains('key'));
+  });
 }

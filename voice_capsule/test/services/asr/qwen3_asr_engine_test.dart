@@ -62,7 +62,7 @@ void main() {
         maxNewTokens: maxTokens,
       );
   test('工厂创建 Qwen3-ASR，并透传线程、生成上限和热词', () {
-    final created = ASREngineFactory.create(ASREngineType.qwen3Asr);
+    final created = ASREngineFactory.createDirect(ASREngineType.qwen3Asr);
     expect(created, isA<Qwen3AsrEngine>());
     expect(created.engineType, ASREngineType.qwen3Asr);
     final c = ASREngineFactory.createConfig(
@@ -130,8 +130,6 @@ void main() {
     File(models.vadModelFilePath).writeAsStringSync('VAD');
     expect(models.isEngineReady(EngineType.qwen3Asr), isTrue);
     expect(models.hasAnyEngineReady, isTrue);
-    expect(EngineInitializer(models).getFirstAvailableEngine(),
-        EngineType.qwen3Asr);
   });
   test('回退遍历所有引擎，能够选择仅安装的 Qwen3-ASR', () async {
     createModelFiles();
@@ -143,7 +141,7 @@ void main() {
     expect(notices, hasLength(1));
     expect(result.actualEngineType, EngineType.qwen3Asr);
     expect(result.fallbackOccurred, isTrue);
-    expect(result.engine, isA<Qwen3AsrEngine>());
+    expect(result.engine.engineType, ASREngineType.qwen3Asr);
     result.engine.dispose();
   });
   test('所有模型缺失时异常记录全部三种尝试', () async {

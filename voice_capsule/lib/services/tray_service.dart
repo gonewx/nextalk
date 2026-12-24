@@ -112,6 +112,7 @@ class TrayService {
       final iconPath = await _getIconPath();
 
       await _systemTray.initSystemTray(
+        id: 'nextalk', // 固定不变，桌面才能记住托盘图标的位置和显示方式
         title: '', // 不显示标题，只显示图标
         iconPath: iconPath,
         toolTip: TrayConstants.appName,

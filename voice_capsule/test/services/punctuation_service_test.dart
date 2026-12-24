@@ -6,19 +6,27 @@ import 'package:voice_capsule/services/model_manager.dart';
 import 'package:voice_capsule/services/punctuation_service.dart';
 import 'package:voice_capsule/services/settings_service.dart';
 
-class FakePunctuator implements Punctuator {
+class FakePunctuator extends Punctuator {
   @override
   String addPunct(String text) => '$text。';
 }
 
-class FixedPunctuator implements Punctuator {
+class FixedPunctuator extends Punctuator {
   final String output;
   FixedPunctuator(this.output);
   @override
   String addPunct(String text) => output;
 }
 
-class ThrowingPunctuator implements Punctuator {
+class DisposablePunctuator extends Punctuator {
+  bool disposed = false;
+  @override
+  String addPunct(String text) => text;
+  @override
+  void dispose() => disposed = true;
+}
+
+class ThrowingPunctuator extends Punctuator {
   @override
   String addPunct(String text) => throw StateError('boom');
 }
@@ -150,6 +158,38 @@ void main() {
     });
   });
 
+  group('换成不补标点的引擎', () {
+    Future<void> setUpWith(Punctuator p, {Future<void>? idle}) {
+      PunctuationService.create = (_) => p;
+      return PunctuationService.setUp(
+          ensureModel: () async => ModelError.none,
+          discardDamaged: () async => false,
+          modelFile: 'x',
+          waitUntilIdle: () => idle ?? Future.value());
+    }
+
+    test('释放模型，换回来时重新加载', () async {
+      final first = DisposablePunctuator();
+      await setUpWith(first);
+      PunctuationService.release();
+      expect(first.disposed, isTrue);
+      expect(PunctuationService.current, isNull);
+      final second = DisposablePunctuator();
+      await setUpWith(second);
+      expect(PunctuationService.current, second);
+    });
+
+    test('正在准备时换走，准备好后不加载', () async {
+      final idle = Completer<void>();
+      final done = setUpWith(DisposablePunctuator(), idle: idle.future);
+      await pumpEventQueue();
+      PunctuationService.release();
+      idle.complete();
+      await done;
+      expect(PunctuationService.current, isNull);
+    });
+  });
+
   group('PreviewPunctuationThrottle', () {
     late Duration now;
     late int runs;
@@ -222,6 +262,57 @@ void main() {
       expect(throttle.apply('我们用 GitHub 提交 PR 然后跑 CI', dropSpaces),
           '我们用GitHub提交PR，然后跑 CI');
       expect(runs, 1);
+    });
+
+    test('从算完时开始计时，慢的时候不会一直占着界面线程', () {
+      String slow(String s) {
+        now += const Duration(milliseconds: 250);
+        return punct(s);
+      }
+
+      throttle.apply('今天开会', slow);
+      now += const Duration(milliseconds: 100);
+      throttle.apply('今天开会我们', slow);
+      expect(runs, 1);
+      now += const Duration(milliseconds: 200);
+      throttle.apply('今天开会我们讨论', slow);
+      expect(runs, 2);
+    });
+
+    test('文字很长时只算末尾，前面的结果不变', () {
+      var longest = 0;
+      // 每 20 字一句
+      String sentences(String s) {
+        if (s.length > longest) longest = s.length;
+        final out = StringBuffer();
+        for (var i = 0; i < s.length; i++) {
+          out.write(s[i]);
+          if (s[i] == '了') out.write('。');
+        }
+        return out.toString();
+      }
+
+      final raw = StringBuffer();
+      final expected = StringBuffer();
+      for (var i = 0; i < 60; i++) {
+        raw.write('我们今天讨论了一下明天的安排事情都说好了');
+        expected.write('我们今天讨论了。一下明天的安排事情都说好了。');
+        now += const Duration(seconds: 1);
+        expect(throttle.apply('$raw', sentences), '$expected');
+      }
+      expect(raw.length, 1200);
+      expect(longest, lessThan(200));
+    });
+
+    test('前面已经定下的文字被改写时重新算全文', () {
+      String mark(String s) => s.replaceAll('了', '了。');
+      final long = '说好了' * 80;
+      for (var n = 30; n <= long.length; n += 30) {
+        now += const Duration(seconds: 1);
+        throttle.apply(long.substring(0, n), mark);
+      }
+      now += const Duration(seconds: 1);
+      expect(throttle.apply('改$long', mark), mark('改$long'));
     });
 
     test('reset 后第一次调用立即补标点', () {

@@ -194,46 +194,51 @@ class DownloadProgress extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Colors.white70)))),
           // 按钮区域
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              // 切换手动安装
-              TextButton(
-                onPressed: cancelling ? null : onSwitchToManual,
-                child: Text(
-                  l10n?.wizardSwitchManual ?? '切换手动安装',
-                  style: TextStyle(
-                    color: CapsuleColors.textHint,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-
-              // 重试或取消按钮
-              if (_isError && onRetry != null)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 8,
+              children: [
+                // 切换手动安装
                 TextButton(
-                  onPressed: onRetry,
+                  onPressed: cancelling ? null : onSwitchToManual,
                   child: Text(
-                    l10n?.wizardRetry ?? '重试',
-                    style: const TextStyle(
-                      color: CapsuleColors.accentRed,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                )
-              else
-                TextButton(
-                  onPressed: cancelling ? null : onCancel,
-                  child: Text(
-                    l10n?.wizardCancel ?? '取消',
+                    l10n?.wizardSwitchManual ?? '切换手动安装',
                     style: TextStyle(
                       color: CapsuleColors.textHint,
                       fontSize: 14,
                     ),
                   ),
                 ),
-            ],
+
+                // 重试或取消按钮
+                if (_isError && onRetry != null)
+                  TextButton(
+                    onPressed: onRetry,
+                    child: Text(
+                      l10n?.wizardRetry ?? '重试',
+                      style: const TextStyle(
+                        color: CapsuleColors.accentRed,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  )
+                else
+                  TextButton(
+                    onPressed: cancelling ? null : onCancel,
+                    child: Text(
+                      l10n?.wizardCancel ?? '取消',
+                      style: TextStyle(
+                        color: CapsuleColors.textHint,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),

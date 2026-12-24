@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dbus/dbus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_capsule/constants/hotkey_constants.dart';
+import 'package:voice_capsule/services/hotkey_service.dart';
 import 'package:voice_capsule/services/portal_hotkey_service.dart';
 
 /// Story 3-10: PortalHotkeyService 单元测试
@@ -70,14 +72,23 @@ class FakeGlobalShortcutsBackend implements GlobalShortcutsBackend {
     return sessionHandle;
   }
 
+  /// 模拟快捷键失效，见 [GlobalShortcutsBackend.onSessionLost]
+  final lost = StreamController<String?>.broadcast();
   @override
-  Future<void> bindShortcuts(
+  Stream<String?> get onSessionLost => lost.stream;
+
+  /// BindShortcuts 返回的按键说明
+  Map<String, String>? triggers;
+
+  @override
+  Future<Map<String, String>?> bindShortcuts(
     String sessionHandle,
     List<PortalShortcutBinding> shortcuts,
   ) async {
     bindShortcutsCalls++;
     lastBoundShortcuts = shortcuts;
     if (bindError != null) throw bindError!;
+    return triggers;
   }
 
   @override
@@ -96,7 +107,222 @@ class FakeGlobalShortcutsBackend implements GlobalShortcutsBackend {
   }
 }
 
+/// 私有总线上的假 portal，可以退出再重新启动
+class _Portal extends DBusObject {
+  _Portal() : super(DBusObjectPath('/org/freedesktop/portal/desktop'));
+  static const session = '/org/freedesktop/portal/desktop/session/t/s';
+  int binds = 0;
+  int sessions = 0;
+
+  /// 不回复 BindShortcuts，相当于授权框一直开着
+  bool silent = false;
+
+  @override
+  Future<DBusMethodResponse> getProperty(String interface, String name) async =>
+      DBusGetPropertyResponse(const DBusUint32(1));
+
+  @override
+  Future<DBusMethodResponse> handleMethodCall(DBusMethodCall call) async {
+    final request = DBusObjectPath('/request/r${binds + sessions}');
+    final creating = call.name == 'CreateSession';
+    if (creating) {
+      sessions++;
+    } else {
+      binds++;
+      if (silent) return DBusMethodSuccessResponse([request]);
+    }
+    final handle = '$session$sessions';
+    // 先回方法再发 Response
+    unawaited(Future<void>.delayed(
+        const Duration(milliseconds: 20),
+        () => client?.emitSignal(
+                path: request,
+                interface: 'org.freedesktop.portal.Request',
+                name: 'Response',
+                values: [
+                  const DBusUint32(0),
+                  DBusDict.stringVariant(
+                      creating ? {'session_handle': DBusString(handle)} : {})
+                ])));
+    return DBusMethodSuccessResponse([request]);
+  }
+
+  Future<void> emit(String interface, String name, String path,
+          [List<DBusValue> values = const []]) =>
+      client!.emitSignal(
+          path: DBusObjectPath(path),
+          interface: interface,
+          name: name,
+          values: values);
+
+  Future<void> activate() => emit(
+          HotkeyConstants.portalInterface, 'Activated', path.value, [
+        DBusObjectPath('$session$sessions'),
+        const DBusString(HotkeyConstants.portalShortcutId),
+        const DBusUint64(0),
+        DBusDict.stringVariant({})
+      ]);
+}
+
 void main() {
+  group('快捷键失效后重新注册', () {
+    const now = [Duration.zero, Duration.zero, Duration.zero];
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 500 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(done(), isTrue);
+    }
+
+    tearDown(() => HotkeyService.instance.hotkeyMode = HotkeyMode.system);
+
+    group('私有总线', () {
+      late Directory dir;
+      late DBusAddress address;
+      late _Portal portal;
+      late DBusClient owner;
+      late PortalHotkeyService service;
+      var activated = 0;
+
+      Future<void> startPortal() async {
+        owner = DBusClient(address);
+        portal = _Portal();
+        await owner.registerObject(portal);
+        await owner.requestName('org.freedesktop.portal.Desktop');
+      }
+
+      setUp(() async {
+        dir = await Directory.systemTemp.createTemp('nt-gs');
+        final server = DBusServer();
+        address = await server.listenAddress(DBusAddress.unix(dir: dir));
+        await startPortal();
+        activated = 0;
+        service = PortalHotkeyService(
+          backend: DBusGlobalShortcutsBackend(client: DBusClient(address)),
+          onActivated: () async => activated++,
+          retryDelays: const [
+            Duration(milliseconds: 100),
+            Duration(milliseconds: 100),
+            Duration(milliseconds: 100)
+          ],
+        );
+        addTearDown(() async {
+          await service.dispose();
+          await owner.close();
+          await server.close();
+          await dir.delete(recursive: true);
+        });
+        expect(
+            await service.register(), PortalRegistrationResult.registered);
+      });
+
+      test('portal 重启后快捷键仍然有效', () async {
+        await owner.close();
+        await startPortal();
+        await until(() => service.isRegistered && portal.binds == 1);
+        await portal.activate();
+        await until(() => activated == 1);
+      });
+
+      test('session 被关闭后重新注册，别的 session 不影响', () async {
+        await portal.emit('org.freedesktop.portal.Session', 'Closed',
+            '${_Portal.session}other');
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(portal.binds, 1);
+        await portal.emit('org.freedesktop.portal.Session', 'Closed',
+            '${_Portal.session}1');
+        await until(() => service.isRegistered && portal.binds == 2);
+        await portal.activate();
+        await until(() => activated == 1);
+      });
+
+      test('重新注册途中 portal 又退出：不等到超时，继续重试', () async {
+        portal.silent = true;
+        await portal.emit('org.freedesktop.portal.Session', 'Closed',
+            '${_Portal.session}1');
+        await until(() => portal.binds == 2);
+        await owner.close();
+        await startPortal();
+        await until(() => service.isRegistered && portal.binds == 1);
+      });
+    });
+
+    test('一直失效时只试有限几次，最后按手动绑定显示', () async {
+      final backend = FakeGlobalShortcutsBackend();
+      final service = PortalHotkeyService(
+          backend: backend, onActivated: () async {}, retryDelays: now);
+      await service.register();
+      HotkeyService.instance.hotkeyMode = service.mode;
+      expect(service.mode, HotkeyMode.portal);
+      for (var i = 0; i < 6; i++) {
+        backend.lost.add(null);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(backend.createSessionCalls, 4);
+      expect(HotkeyService.instance.hotkeyMode, HotkeyMode.system);
+    });
+
+    test('正常工作一段时间后，次数重新计算', () async {
+      final backend = FakeGlobalShortcutsBackend();
+      final service = PortalHotkeyService(
+          backend: backend,
+          onActivated: () async {},
+          retryDelays: now,
+          stableAfter: Duration.zero);
+      await service.register();
+      for (var i = 0; i < 6; i++) {
+        backend.lost.add(null);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(backend.createSessionCalls, 7);
+    });
+
+    test('重新注册时用户取消：不再弹窗', () async {
+      final backend = FakeGlobalShortcutsBackend();
+      final service = PortalHotkeyService(
+          backend: backend, onActivated: () async {}, retryDelays: now);
+      await service.register();
+      backend.bindError = const PortalUserCancelledException();
+      backend.lost.add(null);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(backend.bindShortcutsCalls, 2);
+    });
+  });
+
+  group('桌面没有分配按键 (Hyprland)', () {
+    Future<HotkeyMode> mode(Map<String, String>? triggers) async {
+      final backend = FakeGlobalShortcutsBackend()..triggers = triggers;
+      final service =
+          PortalHotkeyService(backend: backend, onActivated: () async {});
+      await service.register();
+      expect(service.isRegistered, isTrue, reason: '用户仍可在桌面配置里绑定');
+      return service.mode;
+    }
+
+    test('按键说明全部为空时按手动模式显示', () async {
+      expect(await mode({'a': '', 'b': ''}), HotkeyMode.system);
+      expect(await mode({'a': 'Super+Z', 'b': ''}), HotkeyMode.portal);
+      expect(await mode(null), HotkeyMode.portal, reason: '桌面没有说明');
+      expect(await mode({}), HotkeyMode.portal);
+    });
+
+    test('从 BindShortcuts 的结果取按键说明', () {
+      DBusStruct shortcut(String id, Map<String, DBusValue> info) =>
+          DBusStruct([DBusString(id), DBusDict.stringVariant(info)]);
+      expect(
+          DBusGlobalShortcutsBackend.boundTriggers({
+            'shortcuts': DBusArray(DBusSignature('(sa{sv})'), [
+              shortcut('a', {'trigger_description': const DBusString('Super+Z')}),
+              shortcut('b', {'trigger_description': const DBusString('')}),
+              shortcut('c', {}),
+            ])
+          }),
+          {'a': 'Super+Z', 'b': '', 'c': ''});
+      expect(DBusGlobalShortcutsBackend.boundTriggers({}), isNull);
+    });
+  });
+
   group('PortalHotkeyService', () {
     group('能力探测与降级 (AC1/AC4)', () {
       test('接口可用且版本满足 → 注册成功', () async {

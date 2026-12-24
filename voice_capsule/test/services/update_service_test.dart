@@ -296,6 +296,23 @@ void main() {
     await service.check(background: true);
     expect(adapter.calls, 2);
   });
+  test('后台检查失败后不等一天：下一次照常检查，成功后才节流', () async {
+    await service.start();
+    adapter.status = 503;
+    await service.check(background: true);
+    adapter.status = 200;
+    await service.check(background: true);
+    expect(adapter.calls, 2);
+    await service.check(background: true);
+    expect(adapter.calls, 2);
+  });
+  test('便携版和自己编译的程序不提供自动安装', () async {
+    expect(UpdateTarget.isPackaged('/opt/nextalk/nextalk'), isTrue);
+    expect(UpdateTarget.isPackaged('/home/u/nextalk-0.9.1/nextalk'), isFalse);
+    expect(UpdateTarget.isPackaged('/opt/nextalk-portable/nextalk'), isFalse);
+    // 测试程序自己不在 /opt/nextalk
+    expect(await UpdateTarget.detect(), isNull);
+  });
   test('并发检查不重复请求', () async {
     adapter.gate = Completer<void>();
     final first = service.check();

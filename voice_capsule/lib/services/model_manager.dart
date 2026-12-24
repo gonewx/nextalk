@@ -100,6 +100,9 @@ class ModelConfig {
   /// 是否为单文件模型 (如 silero_vad.onnx)
   final bool isSingleFile;
 
+  /// 解压后占用的空间 (字节)，下载前用来判断磁盘够不够
+  final int installedBytes;
+
   const ModelConfig({
     required this.displayName,
     required this.dirName,
@@ -108,6 +111,7 @@ class ModelConfig {
     this.sha256,
     this.requiredFilePrefixes = const [],
     this.isSingleFile = false,
+    this.installedBytes = 0,
   });
 }
 
@@ -125,19 +129,21 @@ class ModelConfigs {
         'sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2',
     sha256: '27ffbd9ee24ad186d99acc2f6354d7992b27bcab490812510665fa8f9389c5f8',
     requiredFilePrefixes: ['encoder', 'decoder', 'joiner'],
+    installedBytes: 556522064,
   );
 
-  /// SenseVoice 离线模型 (多语言)
-  /// 注意: sherpa-onnx 官方未提供 SHA256 校验值，跳过校验
+  /// SenseVoice 离线模型 (多语言，int8，约 163 MB)。
+  /// 以前装的是同时含 fp32 的 1 GB 旧包，装好的照常使用
   static const sensevoice = ModelConfig(
     displayName: 'SenseVoice (离线)',
     dirName: 'sensevoice',
-    archiveTopDir: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17',
+    archiveTopDir: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17',
     defaultUrl:
         'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/'
-        'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2',
-    sha256: null, // 官方未提供校验值
+        'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2',
+    sha256: '7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e',
     requiredFilePrefixes: ['model'],
+    installedBytes: 240506435,
   );
 
   /// 官方发布附件已核验 SHA256，量化模型约 838 MiB。
@@ -150,6 +156,7 @@ class ModelConfigs {
         'sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2',
     sha256: '393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96',
     requiredFilePrefixes: ['conv_frontend', 'encoder', 'decoder'],
+    installedBytes: 987015347,
   );
 
   /// Silero VAD 模型（已核验官方发布文件的 SHA256）
@@ -176,6 +183,7 @@ class ModelConfigs {
         'sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2',
     sha256: 'c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1',
     requiredFilePrefixes: ['model.int8.onnx'],
+    installedBytes: 79736098,
   );
 
   /// 根据引擎类型获取配置
@@ -213,6 +221,102 @@ class ModelManager {
   @visibleForTesting
   static Map<String, String> environment = Platform.environment;
 
+  static String? _env(String name) {
+    for (final key in [name, name.toUpperCase()]) {
+      final value = environment[key]?.trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
+  static bool _bypassesProxy(Uri uri) {
+    final host = uri.host.toLowerCase();
+    for (var entry in (_env('no_proxy') ?? '').toLowerCase().split(',')) {
+      entry = entry.trim();
+      if (entry == '*') return true;
+      final port = RegExp(r'^([^:]+):(\d+)$').firstMatch(entry);
+      if (port != null) {
+        if (int.parse(port[2]!) != uri.port) continue;
+        entry = port[1]!;
+      }
+      entry = entry.replaceFirst(RegExp(r'^\*?\.'), '');
+      if (entry.isNotEmpty && (host == entry || host.endsWith('.$entry'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 按环境变量选下载用的代理。Dart 不支持 socks 代理，跳过它用下一个
+  @visibleForTesting
+  static String findProxy(Uri uri) {
+    if (_bypassesProxy(uri)) return 'DIRECT';
+    for (final name in [
+      if (uri.scheme == 'https') 'https_proxy',
+      if (uri.scheme == 'http') 'http_proxy',
+      'all_proxy',
+      'http_proxy',
+      'https_proxy',
+    ]) {
+      final value = _env(name);
+      if (value == null) continue;
+      final proxy =
+          Uri.tryParse(value.contains('://') ? value : 'http://$value');
+      if (proxy == null ||
+          proxy.host.isEmpty ||
+          !const ['http', 'https'].contains(proxy.scheme)) {
+        DiagnosticLogger.instance.warn('model', '下载模型时不使用 $name：只支持 HTTP 代理');
+        continue;
+      }
+      final colon = proxy.userInfo.indexOf(':');
+      var login = '';
+      if (colon > 0 && colon < proxy.userInfo.length - 1) {
+        try {
+          login = '${Uri.decodeComponent(proxy.userInfo.substring(0, colon))}:'
+              '${Uri.decodeComponent(proxy.userInfo.substring(colon + 1))}@';
+        } catch (_) {/* 转义写错，不带账号 */}
+      }
+      return 'PROXY $login${proxy.host}:${proxy.port}';
+    }
+    return 'DIRECT';
+  }
+
+  /// 目录所在的分区和剩余字节数，查不到时为 null；测试可以替换
+  @visibleForTesting
+  static Future<(String mount, int free)?> Function(String path) diskSpace =
+      _diskSpace;
+
+  static Future<(String, int)?> _diskSpace(String path) async {
+    var dir = Directory(path);
+    while (!dir.existsSync() && dir.parent.path != dir.path) {
+      dir = dir.parent;
+    }
+    try {
+      final result = await Process.run('df', ['-P', '-k', dir.path],
+              environment: {'LC_ALL': 'C'})
+          .timeout(const Duration(seconds: 5));
+      final match = RegExp(r'\s(\d+)\s+\d+%\s+(/.*)$')
+          .firstMatch('${result.stdout}'.trim().split('\n').last);
+      if (match == null) return null;
+      return (match[2]!, int.parse(match[1]!) * 1024);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 放不下还没下载的 [download] 字节和解压后的 [installed] 字节时，报磁盘空间不足
+  static Future<void> _checkDiskSpace(
+      String tempPath, int download, int installed) async {
+    final temp = await diskSpace(File(tempPath).parent.path);
+    final models = installed > 0 ? await diskSpace(_modelBaseDir) : null;
+    final same = models != null && models.$1 == temp?.$1;
+    if (temp != null && temp.$2 < download + (same ? installed : 0) ||
+        models != null && !same && models.$2 < installed) {
+      throw const FileSystemException(
+          '磁盘空间不足', null, OSError('No space left on device', 28));
+    }
+  }
+
   /// 正在退出应用；测试之间要换新的
   @visibleForTesting
   static CancelToken exiting = CancelToken();
@@ -237,9 +341,6 @@ class ModelManager {
     }
     return _defaultDownloadUrl;
   }
-
-  /// 获取默认下载 URL (用于显示默认值)
-  static String get defaultDownloadUrl => _defaultDownloadUrl;
 
   /// 获取模型根目录路径 (用于手动安装引导显示)
   static String get modelDirectory => _modelBaseDir;
@@ -266,9 +367,6 @@ class ModelManager {
   /// 临时下载文件路径
   String get _tempFilePath => '$_xdgDataHome/nextalk/temp_model.tar.bz2';
 
-  /// 公开临时文件路径（用于检查下载状态）
-  String get tempFilePath => _tempFilePath;
-
   /// 检查临时文件状态（异步，需要请求服务器获取预期大小）
   /// 返回 (是否存在, 已下载字节数, 预期总字节数)
   Future<(bool exists, int downloaded, int expected)>
@@ -284,6 +382,7 @@ class ModelManager {
     try {
       final client = HttpClient();
       client.connectionTimeout = const Duration(seconds: 10);
+      client.findProxy = findProxy;
       final uri = Uri.parse(downloadUrl);
       final request = await client.headUrl(uri);
       final response = await request.close();
@@ -295,12 +394,6 @@ class ModelManager {
     }
 
     return (true, downloaded, expected);
-  }
-
-  /// 检查是否有完整的临时文件等待解压（异步）
-  Future<bool> hasPendingExtraction() async {
-    final (exists, downloaded, expected) = await checkTempFileStatus();
-    return exists && expected > 0 && downloaded >= expected;
   }
 
   /// 在目录中查找指定前缀的模型文件
@@ -349,15 +442,6 @@ class ModelManager {
     }
     await Process.run('xdg-open', [modelDirectory]);
   }
-
-  /// 获取期望的目录结构描述 (用于手动安装引导显示)
-  String getExpectedStructure() => '''
-models/$_modelName/
-├── encoder-epoch-*.onnx
-├── decoder-epoch-*.onnx
-├── joiner-epoch-*.onnx
-└── tokens.txt
-''';
 
   final _redownload = <EngineType>{};
   bool _redownloadVad = false;
@@ -688,18 +772,39 @@ models/vad/
     int maxRetries = 3,
     CancelToken? cancelToken,
   }) async {
-    final config = ModelConfigs.forEngine(engineType);
     final url = getDownloadUrlForEngine(engineType);
-    final tempPath = '$_xdgDataHome/nextalk/temp_${config.dirName}.tar.bz2';
 
     return _downloadFile(
       url: url,
-      tempPath: tempPath,
+      tempPath: tempPathForEngine(engineType),
       onProgress: onProgress,
       maxRetries: maxRetries,
       cancelToken: cancelToken,
+      installedBytes: installedBytesForEngine(engineType),
     );
   }
+
+  bool _usesDefaultUrl(EngineType engineType) =>
+      getDownloadUrlForEngine(engineType) ==
+      ModelConfigs.forEngine(engineType).defaultUrl;
+
+  /// 下载的包放在哪里
+  @visibleForTesting
+  String tempPathForEngine(EngineType engineType) {
+    // SenseVoice 换过包：不能接着以前没下完的旧包续传
+    final name = engineType == EngineType.sensevoice &&
+            _usesDefaultUrl(engineType)
+        ? 'sensevoice_int8'
+        : ModelConfigs.forEngine(engineType).dirName;
+    return '$_xdgDataHome/nextalk/temp_$name.tar.bz2';
+  }
+
+  /// 引擎的模型解压后占用的空间；自定义地址的包不知道大小，算 0
+  @visibleForTesting
+  int installedBytesForEngine(EngineType engineType) =>
+      _usesDefaultUrl(engineType)
+          ? ModelConfigs.forEngine(engineType).installedBytes
+          : 0;
 
   /// 下载 VAD 模型 (单文件)
   Future<String> downloadVadModel({
@@ -739,6 +844,7 @@ models/vad/
     ProgressCallback? onProgress,
     int maxRetries = 3,
     CancelToken? cancelToken,
+    int installedBytes = 0,
   }) async {
     // 确保目录存在
     final baseDir = Directory('$_xdgDataHome/nextalk');
@@ -763,16 +869,7 @@ models/vad/
         client = HttpClient();
         client.connectionTimeout = const Duration(seconds: 30);
 
-        // 配置代理
-        final httpProxy = environment['HTTP_PROXY'] ??
-            environment['http_proxy'] ??
-            environment['HTTPS_PROXY'] ??
-            environment['https_proxy'];
-        if (httpProxy != null && httpProxy.isNotEmpty) {
-          final proxy = Uri.parse(
-              httpProxy.contains('://') ? httpProxy : 'http://$httpProxy');
-          client.findProxy = (uri) => 'PROXY ${proxy.host}:${proxy.port}';
-        }
+        client.findProxy = findProxy;
 
         // 检查已下载大小
         int downloadedBytes = 0;
@@ -786,6 +883,7 @@ models/vad/
         try {
           headClient = HttpClient();
           headClient.connectionTimeout = const Duration(seconds: 10);
+          headClient.findProxy = findProxy;
           final headRequest =
               await headClient.headUrl(uri).timeout(stallTimeout);
           final headResponse = await headRequest.close().timeout(stallTimeout);
@@ -798,6 +896,11 @@ models/vad/
         } finally {
           headClient?.close(force: true);
         }
+        _throwIfCancelled(cancelToken);
+
+        await _checkDiskSpace(tempPath,
+            totalBytes > downloadedBytes ? totalBytes - downloadedBytes : 0,
+            installedBytes);
         _throwIfCancelled(cancelToken);
 
         // 如果已经下载完成
@@ -860,7 +963,15 @@ models/vad/
         try {
           await for (final chunk in response.timeout(stallTimeout)) {
             _throwIfCancelled(cancelToken);
-            raf.writeFromSync(chunk);
+            try {
+              raf.writeFromSync(chunk);
+            } on FileSystemException catch (e) {
+              // 磁盘写满：没下完的文件留着只会占满磁盘
+              if (_fileError(e) == ModelError.diskSpaceError) {
+                _cleanupTempFile(tempFile);
+              }
+              rethrow;
+            }
             received += chunk.length;
 
             if (expectedTotal > 0) {
@@ -973,9 +1084,14 @@ models/vad/
         ...members.map((name) => '$topDir/$name'),
       ], cancelToken);
 
-      // 去掉顶层目录；自定义地址的包可能没有它
+      // 去掉顶层目录；自定义地址的包可能没有它，或者用别的名字
       final top = Directory('${staging.path}/$topDir');
-      final source = await top.exists() ? top : staging;
+      final entries = await staging.list(followLinks: false).toList();
+      final source = await top.exists()
+          ? top
+          : entries.length == 1 && entries.single is Directory
+              ? entries.single as Directory
+              : staging;
       // tar 不会经过链接写到目录外面，这里再拒绝指向别处的链接
       final hasLink = await source
           .list(recursive: true, followLinks: false)
@@ -1121,7 +1237,7 @@ models/vad/
       return ModelError.none;
     }
 
-    final tempPath = '$_xdgDataHome/nextalk/temp_${config.dirName}.tar.bz2';
+    final tempPath = tempPathForEngine(engineType);
     final tempFile = File(tempPath);
     bool downloadCompleted = false;
 
@@ -1139,7 +1255,11 @@ models/vad/
       downloadCompleted = true;
 
       // 3. 校验 (60% - 70%)
-      final expected = sha256Override ?? config.sha256;
+      // SenseVoice 的自定义地址一直可以是别的包，不核对
+      final expected = sha256Override ??
+          (engineType == EngineType.sensevoice && !_usesDefaultUrl(engineType)
+              ? null
+              : config.sha256);
       if (expected != null) {
         onProgress?.call(0.6, const ModelProgress(ModelStep.verifying), downloaded: 0, total: 0);
         final valid = await _verifyChecksumForFile(tempPath, expected);
@@ -1355,6 +1475,7 @@ models/vad/
       await _downloadFile(
         url: urlOverride ?? config.defaultUrl,
         tempPath: tempPath,
+        installedBytes: config.installedBytes,
         onProgress: (p, s, {int downloaded = 0, int total = 0}) =>
             onProgress?.call(p * 0.8, s, downloaded: downloaded, total: total),
       );
@@ -1381,7 +1502,7 @@ models/vad/
     } on _MissingProgram catch (e) {
       return e.error;
     } on FileSystemException catch (e) {
-      _cleanupTempFile(tempFile);
+      if (downloadCompleted) _cleanupTempFile(tempFile);
       return _fileError(e);
     } catch (_) {
       // 下载不完整时保留，下次接着下载
@@ -1407,10 +1528,6 @@ models/vad/
     return true;
   }
 
-  /// 兼容现有 SenseVoice 下载入口。
-  Future<ModelError> ensureSenseVoiceReady({ProgressCallback? onProgress}) =>
-      ensureOfflineEngineReady(EngineType.sensevoice, onProgress: onProgress);
-
   /// 确保离线引擎的识别模型和 VAD 都已就绪。
   Future<ModelError> ensureOfflineEngineReady(EngineType engineType,
       {ProgressCallback? onProgress, CancelToken? cancelToken}) async {
@@ -1433,30 +1550,5 @@ models/vad/
       String filePath, String expectedSha256) async {
     final actual = await _computeSha256(filePath);
     return actual == expectedSha256;
-  }
-
-  /// 删除指定引擎的模型
-  Future<void> deleteModelForEngine(EngineType engineType) async {
-    final dir = Directory(getModelPathForEngine(engineType));
-    if (dir.existsSync()) {
-      await dir.delete(recursive: true);
-    }
-  }
-
-  /// 删除 VAD 模型
-  Future<void> deleteVadModel() async {
-    final file = File(vadModelFilePath);
-    if (file.existsSync()) {
-      await file.delete();
-    }
-  }
-
-  /// 打开指定引擎的模型目录
-  Future<void> openModelDirectoryForEngine(EngineType engineType) async {
-    final dir = Directory(getModelPathForEngine(engineType));
-    if (!dir.existsSync()) {
-      dir.createSync(recursive: true);
-    }
-    await Process.run('xdg-open', [dir.path]);
   }
 }

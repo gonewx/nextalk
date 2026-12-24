@@ -2,6 +2,7 @@
 #include <cstring>
 #include <gtk/gtk.h>
 #include <string>
+#include <vector>
 
 namespace {
 struct Paste {
@@ -9,6 +10,7 @@ struct Paste {
   gint64 deadline;
   gulong watch;
   std::string text, previous;
+  std::vector<const char *> unverified;
   bool changed = false, had_text = false, read = false;
 };
 Paste *current = nullptr;
@@ -57,23 +59,92 @@ void begin(GtkClipboard *clipboard, const char *old, gpointer user) {
   g_object_unref(call);
 }
 
+constexpr char kHtml[] = "text/html";
+constexpr char kGtkRich[] = "application/x-gtk-text-buffer-rich-text";
+
+// GTK 3 和 Qt 的纯文本框也会附带富文本格式。只有内容确实不带样式时，
+// 恢复成纯文本才没有损失。规则与 lib/services/wayland_clipboard.dart 相同。
+bool unstyled(const char *type, const std::string &data) {
+  if (!strcmp(type, kGtkRich))
+    return data.find("<text_view_markup>") != std::string::npos &&
+           data.find("<tag ") == std::string::npos &&
+           data.find("<apply_tag") == std::string::npos &&
+           data.find("<pixbuf") == std::string::npos;
+  const auto body = data.find("<body");
+  if (data.find("<meta name=\"qrichtext\"") == std::string::npos ||
+      body == std::string::npos)
+    return false;
+  g_autoptr(GRegex) styled = g_regex_new(
+      "<(?!body[ >]|/body>|/html>|/p>|br />|!--(Start|End)Fragment-->|"
+      "p style=\"(-qt-paragraph-type:empty;)? margin-top:0px; "
+      "margin-bottom:0px; margin-left:0px; margin-right:0px; "
+      "-qt-block-indent:0; text-indent:0px;\">)",
+      G_REGEX_RAW, static_cast<GRegexMatchFlags>(0), nullptr);
+  return styled && !g_regex_match(styled, data.c_str() + body,
+                                  static_cast<GRegexMatchFlags>(0), nullptr);
+}
+
+void verify(GtkClipboard *clipboard, Paste *p);
+
+void verified(GtkClipboard *clipboard, GtkSelectionData *data, gpointer user) {
+  auto *p = static_cast<Paste *>(user);
+  int size = 0;
+  auto *bytes = gtk_selection_data_get_data_with_length(data, &size);
+  if (!bytes || size <= 0 ||
+      !unstyled(p->unverified.back(),
+                std::string(reinterpret_cast<const char *>(bytes), size)))
+    p->changed = true;
+  p->unverified.pop_back();
+  verify(clipboard, p);
+}
+
+void verify(GtkClipboard *clipboard, Paste *p) {
+  if (p->changed || !p->had_text)
+    begin(clipboard, nullptr, p);
+  else if (!p->unverified.empty())
+    gtk_clipboard_request_contents(
+        clipboard, gdk_atom_intern(p->unverified.back(), FALSE), verified, p);
+  else
+    gtk_clipboard_request_text(clipboard, begin, p);
+}
+
 void targets(GtkClipboard *clipboard, GdkAtom *atoms, gint n, gpointer user) {
   auto *p = static_cast<Paste *>(user);
-  // 不能无损恢复图片、文件、HTML 或应用私有格式时，不替换原剪贴板。
+  // 不能无损恢复图片、文件、富文本或应用私有格式时，不替换原剪贴板。
+  bool html = false, rich = false, converted = false, text = false;
   for (int i = 0; i < n; ++i) {
     g_autofree char *name = gdk_atom_name(atoms[i]);
-    if (!name || (!gtk_targets_include_text(atoms + i, 1) &&
-                  strcmp(name, "TARGETS") && strcmp(name, "MULTIPLE") &&
-                  strcmp(name, "TIMESTAMP") && strcmp(name, "SAVE_TARGETS"))) {
+    if (!name) {
       p->changed = true;
-      break;
+    } else if (gtk_targets_include_text(atoms + i, 1)) {
+      text = true;
+    } else if (!strcmp(name, kHtml)) {
+      html = true;
+    } else if (!strcmp(name, kGtkRich)) {
+      rich = true;
+    } else if (!strcmp(name, "text/markdown") ||
+               !strcmp(name, "application/vnd.oasis.opendocument.text")) {
+      // Qt 由同一份内容转换而来，看 HTML 就够了。
+      converted = true;
+    } else if (strcmp(name, "TARGETS") && strcmp(name, "MULTIPLE") &&
+               strcmp(name, "TIMESTAMP") && strcmp(name, "SAVE_TARGETS") &&
+               // 只在原程序内部有意义的指针
+               strcmp(name, "GTK_TEXT_BUFFER_CONTENTS") &&
+               // Klipper 给它填回的内容加的标记
+               strcmp(name, "application/x-kde-onlyReplaceEmpty")) {
+      p->changed = true;
     }
   }
+  if ((html || rich || converted) && !text)
+    p->changed = true;
+  if (converted && !html)
+    p->changed = true;
+  if (html)
+    p->unverified.push_back(kHtml);
+  if (rich)
+    p->unverified.push_back(kGtkRich);
   p->had_text = n > 0;
-  if (!p->changed && p->had_text)
-    gtk_clipboard_request_text(clipboard, begin, p);
-  else
-    begin(clipboard, nullptr, p);
+  verify(clipboard, p);
 }
 } // namespace
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/l10n/app_localizations.dart';
 import 'package:voice_capsule/constants/capsule_colors.dart';
 import 'package:voice_capsule/ui/init_wizard/init_mode_selector.dart';
 
@@ -8,6 +9,29 @@ Widget buildTestWidget(Widget child) {
 }
 
 void main() {
+  testWidgets('大字体、窄窗口、中英文都放得下按钮', (tester) async {
+    for (final locale in const [Locale('zh'), Locale('en')]) {
+      for (final width in [320.0, 480.0]) {
+        tester.view.physicalSize = Size(width, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(MaterialApp(
+            locale: locale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(2)),
+                child: child!),
+            home: Scaffold(
+                body: InitModeSelector(
+                    onAutoDownload: () {}, onManualInstall: () {}))));
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: '$locale $width');
+      }
+    }
+  });
+
   group('InitModeSelector Tests', () {
     testWidgets('renders two buttons (auto download and manual install)',
         (tester) async {

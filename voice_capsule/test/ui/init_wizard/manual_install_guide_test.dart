@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:voice_capsule/l10n/app_localizations.dart';
 import 'package:voice_capsule/constants/settings_constants.dart';
 import 'package:voice_capsule/ui/init_wizard/manual_install_guide.dart';
 
@@ -8,6 +9,39 @@ Widget buildTestWidget(Widget child) {
 }
 
 void main() {
+  testWidgets('大字体、窄窗口、中英文都放得下按钮', (tester) async {
+    for (final locale in const [Locale('zh'), Locale('en')]) {
+      for (final width in [320.0, 480.0]) {
+        tester.view.physicalSize = Size(width, 3000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(MaterialApp(
+            locale: locale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(2)),
+                child: child!),
+            home: Scaffold(
+                body: SingleChildScrollView(
+                    child: ManualInstallGuide(
+                        onCopyLink: (_) {},
+                        onOpenDirectory: () {},
+                        onVerifyModel: () {},
+                        onSwitchToAuto: () {},
+                        engineType: EngineType.sensevoice,
+                        modelUrl: 'https://example.com/${'a' * 80}.tar.bz2',
+                        vadUrl: 'https://example.com/${'b' * 80}.onnx',
+                        targetPath: '/home/user/.local/share/nextalk/models',
+                        expectedStructure: 'models/',
+                        vadExpectedStructure: 'models/vad/')))));
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: '$locale $width');
+      }
+    }
+  });
+
   group('ManualInstallGuide Tests', () {
     // 默认测试参数
     const testEngineType = EngineType.zipformer;

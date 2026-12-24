@@ -171,7 +171,7 @@ void main() {
     expect(body['stream'], true);
     expect(body['temperature'], 0);
     expect(body['chat_template_kwargs']['enable_thinking'], false);
-    expect((body['messages'] as List).length, 10);
+    expect((body['messages'] as List).length, 16);
   });
 
   test('translate uses polished text', () async {
@@ -183,7 +183,7 @@ void main() {
     expect(bodies.length, 2);
     final msgs = (bodies[1]['messages'] as List).cast<Map>();
     final lastUser = msgs.lastWhere((m) => m['role'] == 'user');
-    expect(lastUser['content'], '四点开会。');
+    expect(lastUser['content'], endsWith('<原文>四点开会。</原文>'));
     expect(out.text, 'Meeting at 4.');
     expect(out.usedOriginal, isFalse);
     expect(reports, [
@@ -212,7 +212,9 @@ void main() {
     while (bodies.length < 2) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    final sent = (bodies[1]['messages'] as List).cast<Map>().last['content'];
+    final request =
+        (bodies[1]['messages'] as List).cast<Map>().last['content'] as String;
+    final sent = RegExp('<原文>(.*)</原文>').firstMatch(request)![1]!;
     expect(sent, contains('JSON'));
     expect(reports.skip(reports.length - 2), [
       (PolishStage.polishing, sent),

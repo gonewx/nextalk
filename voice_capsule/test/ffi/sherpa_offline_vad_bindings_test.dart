@@ -204,23 +204,4 @@ void main() {
       expect(sizeOf<SherpaOnnxOfflineRecognizerResult>(), greaterThan(0));
     });
   });
-
-  group('Offline 结构体字段测试', () {
-    test('SherpaOnnxSileroVadModelConfig 包含所有必需字段', () {
-      // 验证结构体可以正确访问字段
-      // 由于没有真实内存分配，这里只验证编译通过
-      expect(true, isTrue); // 如果编译通过则字段定义正确
-    });
-
-    test('SherpaOnnxOfflineSenseVoiceModelConfig 应该有 model, language, useItn 字段',
-        () {
-      // 验证结构体定义正确
-      expect(true, isTrue);
-    });
-
-    test('SherpaOnnxSpeechSegment 应该有 start, samples, n 字段', () {
-      expect(true, isTrue);
-    });
-  });
 }
-

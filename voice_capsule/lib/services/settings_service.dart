@@ -138,6 +138,7 @@ class SettingsService {
 
     // 加载 YAML 配置
     await _loadYamlConfig();
+    await _adoptEditedEngine();
     final installed = _unsavedOrder.where(isInstalled);
     if (savedEngineType != null) {
       // 在文件里写了引擎，不再是没有选过
@@ -159,6 +160,7 @@ class SettingsService {
     final engine = savedEngineType ?? _newInstallEngine ?? installed.first;
     try {
       if (_ensureConfigFile(engine)) await _loadYamlConfig();
+      _protectApiKey();
     } on FileSystemException catch (e) {
       // 没有配置文件也能用默认值运行
       debugPrint('SettingsService: 创建默认配置文件失败: ${e.osError?.message}');
@@ -203,6 +205,39 @@ class SettingsService {
       if (!renamed) rethrow;
       return SharedPreferences.getInstance();
     }
+  }
+
+  /// 在界面选过引擎之后，用户又手改了文件里的 `engine`：以改过的为准。
+  ///
+  /// 旧版本不看文件，两边可能早就不同；第一次只记下文件里的值，不切换
+  Future<void> _adoptEditedEngine() async {
+    final prefs = _prefs!;
+    if (configParseError.value != null ||
+        prefs.getString(SettingsConstants.keyEngineType) == null) {
+      return;
+    }
+    final name = _yamlValue(['model', 'engine']);
+    final engine = _parseEngine(name);
+    final seen = prefs.getString(SettingsConstants.keyYamlEngine);
+    // 写错的名字不生效，也不记下
+    if (seen != null && name != null && engine == null) return;
+    final current = engine == null ? '' : _engineName(engine);
+    if (current == seen) return;
+    if (seen != null && engine != null) {
+      await prefs.setString(SettingsConstants.keyEngineType, current);
+    }
+    await prefs.setString(SettingsConstants.keyYamlEngine, current);
+  }
+
+  /// 只有本人能读写配置文件
+  static void _restrict(File file) =>
+      Process.runSync('chmod', ['600', file.path]);
+
+  /// 手写了密钥的配置文件可能别人也能读
+  void _protectApiKey() {
+    if (deepseekKeyFromEnvironment || !hasDeepSeekConfig) return;
+    final file = File(SettingsConstants.settingsFilePath);
+    if (file.statSync().mode & 0x3f != 0) _restrict(file);
   }
 
   /// 没有保存引擎时的顺序，与默认改为 Zipformer 之前相同
@@ -253,6 +288,7 @@ class SettingsService {
         .replaceFirst(
             '  engine: ${_engineName(SettingsConstants.defaultEngineType)}\n',
             '  engine: ${_engineName(engine)}\n'));
+    _restrict(settingsFile);
     debugPrint('SettingsService: 创建默认配置文件');
     return true;
   }
@@ -466,6 +502,7 @@ class SettingsService {
     if (!await _prefs!.setString(SettingsConstants.keyEngineType, typeStr)) {
       throw StateError("无法保存引擎选择");
     }
+    await _prefs!.setString(SettingsConstants.keyYamlEngine, typeStr);
     await _prefs!.remove(SettingsConstants.keyUnsavedEngine);
 
     debugPrint('SettingsService: 引擎类型已设置为 $typeStr');
@@ -699,23 +736,6 @@ class SettingsService {
   }
 
   // ===== 配置目录操作 =====
-
-  /// 使用 xdg-open 打开配置目录
-  Future<void> openConfigDirectory() async {
-    final configDir = Directory(SettingsConstants.configDir);
-    if (!configDir.existsSync()) {
-      configDir.createSync(recursive: true);
-    }
-
-    // 确保配置文件存在
-    _ensureConfigFile(savedEngineType ?? actualEngineType);
-
-    await Process.run('xdg-open', [SettingsConstants.configDir]);
-    debugPrint('SettingsService: 打开配置目录: ${SettingsConstants.configDir}');
-  }
-
-  /// 获取配置文件路径 (用于 UI 显示)
-  String get configFilePath => SettingsConstants.settingsFilePath;
 
   // ===== Story 3-9: 音频输入设备 =====
 

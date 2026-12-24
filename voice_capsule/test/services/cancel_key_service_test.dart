@@ -148,6 +148,29 @@ void main() {
       expect(shell.grabbed, isFalse);
     });
 
+    test('启动时归还上次异常退出没还的 Esc，不影响接下来的录音', () async {
+      shell.grabbed = true;
+      replyWithin(never);
+      service.cleanupStale();
+      await service.gnomeSettled;
+      expect(shell.received, [false]);
+      expect(shell.grabbed, isFalse);
+      await arm();
+      expect(shell.grabbed, isTrue);
+      await disarm();
+    });
+
+    test('启动时扩展还没加载：不进入冷却，第一次录音照常抢占', () async {
+      replyWithin(never);
+      shell.supported = false;
+      service.cleanupStale();
+      await service.gnomeSettled;
+      shell.supported = true;
+      await arm();
+      expect(shell.grabbed, isTrue);
+      await disarm();
+    });
+
     test('抢占超时后才处理，归还得到回复：仍然归还，下次照常', () async {
       shell.gate = Completer();
       replyWithin(soon);

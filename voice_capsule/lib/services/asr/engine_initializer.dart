@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -112,7 +113,8 @@ class EngineInitializer {
         enableDebugLog: enableDebugLog,
       );
       if (fallbackResult != null) {
-        await _notifyFallback(preferredType, fallbackType);
+        // 通知服务没有反应时不能拖住启动
+        unawaited(_notifyFallback(preferredType, fallbackType));
         return EngineInitResult(
           engine: fallbackResult,
           actualEngineType: fallbackType,
@@ -234,29 +236,5 @@ class EngineInitializer {
       'Nextalk',
       message,
     ]);
-  }
-
-  /// 检查所有引擎模型状态
-  Map<EngineType, bool> checkAllEnginesStatus() {
-    return {
-      EngineType.zipformer: _modelManager.isEngineReady(EngineType.zipformer),
-      EngineType.sensevoice: _modelManager.isEngineReady(EngineType.sensevoice),
-      EngineType.qwen3Asr: _modelManager.isEngineReady(EngineType.qwen3Asr),
-    };
-  }
-
-  /// 获取第一个可用的引擎类型 (不创建实例)
-  EngineType? getFirstAvailableEngine() {
-    // 按默认优先级: SenseVoice → Zipformer → Qwen3-ASR
-    if (_modelManager.isEngineReady(EngineType.sensevoice)) {
-      return EngineType.sensevoice;
-    }
-    if (_modelManager.isEngineReady(EngineType.zipformer)) {
-      return EngineType.zipformer;
-    }
-    if (_modelManager.isEngineReady(EngineType.qwen3Asr)) {
-      return EngineType.qwen3Asr;
-    }
-    return null;
   }
 }

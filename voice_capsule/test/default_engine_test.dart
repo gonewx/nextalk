@@ -115,6 +115,96 @@ void main() {
     }
   });
 
+  test('英文模板里没有中文说明', () {
+    final cjk = RegExp('[\\u4e00-\\u9fff]');
+    // 填充词和加空格的例子本来就是中文
+    final lines = SettingsConstants.settingsYaml(zh: false)
+        .split('\n')
+        .where((l) => cjk.hasMatch(l) && !l.contains('嗯') && !l.contains('用Python写'));
+    expect(lines, isEmpty);
+  });
+
+  test('配置文件只有本人能读写：新生成的，和已经写了密钥的', () async {
+    int mode() => file.statSync().mode & 0x1ff;
+    await load(null);
+    expect(mode(), 0x180);
+    const yaml = 'model:\n  deepseek:\n    api_key: "k"\n';
+    file.writeAsStringSync(yaml);
+    Process.runSync('chmod', ['664', file.path]);
+    await restart({});
+    expect(mode(), 0x180);
+    expect(file.readAsStringSync(), yaml);
+    // 没有密钥的不动
+    file.writeAsStringSync('model:\n  engine: zipformer\n');
+    Process.runSync('chmod', ['664', file.path]);
+    await restart({});
+    expect(mode(), 0x1b4);
+  });
+
+  group('选过引擎之后手改 engine', () {
+    setUp(() async {
+      await load('model:\n  engine: zipformer\n');
+      await redirected(() => settings.setEngineType(EngineType.qwen3Asr));
+      await restart({});
+      expect(settings.engineType, EngineType.qwen3Asr);
+    });
+
+    test('重启后生效，再重启也不变；之后在界面选的照样生效', () async {
+      for (var i = 0; i < 2; i++) {
+        await load(i == 0 ? 'model:\n  engine: sensevoice # 我改的\n' : null);
+        expect(settings.engineType, EngineType.sensevoice);
+        expect(settings.savedEngineType, EngineType.sensevoice);
+      }
+      await redirected(() => settings.setEngineType(EngineType.zipformer));
+      await restart({});
+      expect(settings.engineType, EngineType.zipformer);
+    });
+
+    test('写错名字、删掉、或文件解析不了时，仍用选过的', () async {
+      for (final yaml in [
+        'model:\n  engine: whisper\n',
+        'text:\n  auto_correct: true\n',
+        'model: "没有闭合\n',
+      ]) {
+        await load(yaml);
+        expect(settings.engineType, EngineType.qwen3Asr, reason: yaml);
+      }
+    });
+
+    test('删掉之后再写上，也生效', () async {
+      await load('text:\n  auto_correct: true\n');
+      await load('model:\n  engine: sensevoice\n');
+      expect(settings.engineType, EngineType.sensevoice);
+    });
+  });
+
+  test('旧版本留下的不一致不算手改：升级后不切换，之后再改才生效', () async {
+    await prefs.setString(SettingsConstants.keyEngineType, 'qwen3_asr');
+    for (var i = 0; i < 2; i++) {
+      await load('model:\n  engine: zipformer\n');
+      expect(settings.engineType, EngineType.qwen3Asr);
+    }
+    await load('model:\n  engine: sensevoice\n');
+    expect(settings.engineType, EngineType.sensevoice);
+  });
+
+  test('升级时文件解析不了：修好后不会切换', () async {
+    await prefs.setString(SettingsConstants.keyEngineType, 'qwen3_asr');
+    await load('model: "没有闭合\n');
+    await load('model:\n  engine: zipformer\n');
+    expect(settings.engineType, EngineType.qwen3Asr);
+  });
+
+  test('通知服务卡住时不影响启动', () async {
+    final never = Completer<void>();
+    final result = await EngineInitializer(_Models({EngineType.zipformer}),
+            notify: (_) => never.future)
+        .initialize(preferredType: EngineType.qwen3Asr)
+        .timeout(const Duration(seconds: 2));
+    result.engine.dispose();
+    expect(result.fallbackOccurred, isTrue);
+  });
+
   group('已有用户升级', () {
     test('配置写着 qwen3_asr 时仍用 Qwen3-ASR，文件不变', () async {
       const yaml = 'model:\n  engine: qwen3_asr # 我选的\n';
@@ -262,7 +352,8 @@ void main() {
       expect(prefs.getKeys(), {SettingsConstants.keyUnsavedEngine});
       settings.setActualEngineType(q);
       expect(await redirected(() => settings.switchEngineType(q)), isTrue);
-      expect(prefs.getKeys(), {SettingsConstants.keyEngineType});
+      expect(prefs.getKeys(),
+          {SettingsConstants.keyEngineType, SettingsConstants.keyYamlEngine});
     });
 
     test('老用户的文件没有 engine，曾经一个模型都没有：文件不变，也不自动切换', () async {
@@ -396,7 +487,15 @@ void main() {
           Future<void> choose() async {
             await tester.runAsync(() => redirected(() async {
                   await tester.tap(find.text('SenseVoice').first);
-                  for (var i = 0; i < 20; i++) {
+                  // 磁盘忙时保存要久一些，等到不再显示进度
+                  for (var i = 0;
+                      i < 20 ||
+                          i < 1000 &&
+                              find
+                                  .byType(LinearProgressIndicator)
+                                  .evaluate()
+                                  .isNotEmpty;
+                      i++) {
                     await tester.pump(const Duration(milliseconds: 20));
                     await Future<void>.delayed(const Duration(milliseconds: 10));
                   }

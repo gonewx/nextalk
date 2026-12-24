@@ -336,6 +336,18 @@ abstract class ASREngine {
   void dispose();
 }
 
+/// 识别在后台进行的引擎：送入声音后马上返回，结果稍后才有
+abstract interface class BackgroundRecognizer {
+  /// 有新的部分结果
+  set onResult(void Function()? callback);
+
+  /// 不要这次发话 (包括正在收尾的)，不等正在进行的识别
+  void discardUtterance();
+
+  /// 释放之后，后台真正结束
+  Future<void> get released;
+}
+
 /// 云端配置不依赖本地模型。
 class DeepSeekConfig extends ASRConfig {
   final String apiKey;

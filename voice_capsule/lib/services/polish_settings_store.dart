@@ -52,40 +52,49 @@ class PolishSettingsStore {
     if (root is! YamlMap) {
       throw const FormatException('Settings must be a mapping');
     }
-    String replaceNode(YamlNode node, Object replacement) {
-      final suffix = source.substring(node.span.end.offset);
-      final separator =
-          node.span.text.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
-      return source.replaceRange(node.span.start.offset, node.span.end.offset,
-          '${jsonEncode(replacement)}$separator');
-    }
-
     final sectionNode = root.nodes[section];
     if (sectionNode == null) {
       if (root.style != CollectionStyle.BLOCK) {
-        return replaceNode(
-            root, Map<String, dynamic>.from(root)..[section] = {key: value});
+        return _replaceNode(source, root,
+            Map<String, dynamic>.from(root)..[section] = {key: value});
       }
       final prefix = source.isEmpty || source.endsWith('\n') ? '' : '\n';
       return '$source$prefix$section:\n  $key: $encoded\n';
     }
-    // 隐式 null（`polish:` 后无值）的 span 不在冒号后，改为在冒号后插入。
-    String insertAfterColon(YamlMap map, String name, Object added) {
-      final keyNode =
-          map.nodes.keys.cast<YamlNode>().firstWhere((k) => k.value == name);
-      final colon = source.indexOf(':', keyNode.span.end.offset);
-      return source.replaceRange(colon + 1, colon + 1, ' ${jsonEncode(added)}');
-    }
-
     if (sectionNode.value == null) {
       if (sectionNode.span.length > 0) {
-        return replaceNode(sectionNode, {key: value});
+        return _replaceNode(source, sectionNode, {key: value});
       }
-      return insertAfterColon(root, section, {key: value});
+      return _insertAfterColon(source, root, section, {key: value});
     }
     if (sectionNode is! YamlMap) {
       throw FormatException('$section must be a mapping');
     }
+    return setIn(source, sectionNode, key, value);
+  }
+
+  static String _replaceNode(String source, YamlNode node, Object replacement) {
+    final suffix = source.substring(node.span.end.offset);
+    // block map 的 span 包含换行；替换后恢复与后继节点的行界
+    final separator =
+        node.span.text.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
+    return source.replaceRange(node.span.start.offset, node.span.end.offset,
+        '${jsonEncode(replacement)}$separator');
+  }
+
+  /// 隐式 null（`polish:` 后无值）的 span 不在冒号后，改为在冒号后插入
+  static String _insertAfterColon(
+      String source, YamlMap map, String name, Object added) {
+    final keyNode =
+        map.nodes.keys.cast<YamlNode>().firstWhere((k) => k.value == name);
+    final colon = source.indexOf(':', keyNode.span.end.offset);
+    return source.replaceRange(colon + 1, colon + 1, ' ${jsonEncode(added)}');
+  }
+
+  /// 设置 [sectionNode]（[source] 里的一段）中的 [key]
+  static String setIn(
+      String source, YamlMap sectionNode, String key, Object value) {
+    final encoded = jsonEncode(value);
     final valueNode = sectionNode.nodes[key];
     if (valueNode is YamlScalar && valueNode.value != null) {
       return source.replaceRange(
@@ -95,8 +104,8 @@ class PolishSettingsStore {
         valueNode.value == null &&
         sectionNode.style == CollectionStyle.BLOCK) {
       return valueNode.span.length > 0
-          ? replaceNode(valueNode, value)
-          : insertAfterColon(sectionNode, key, value);
+          ? _replaceNode(source, valueNode, value)
+          : _insertAfterColon(source, sectionNode, key, value);
     }
     if (sectionNode.style == CollectionStyle.BLOCK &&
         valueNode == null &&
@@ -107,8 +116,8 @@ class PolishSettingsStore {
       final end = text.trimRight().length;
       return source.replaceRange(end, end, '\n$indent$key: $encoded');
     }
-    return replaceNode(
-        sectionNode, Map<String, dynamic>.from(sectionNode)..[key] = value);
+    return _replaceNode(source, sectionNode,
+        Map<String, dynamic>.from(sectionNode)..[key] = value);
   }
 
   static Future<void> save(File file,

@@ -20,16 +20,12 @@ void main() {
         LanguageService.instance.localeNotifier.value = const Locale('zh');
 
         expect(
-          LanguageService.instance.tr('tray_show_hide'),
-          equals('显示 / 隐藏'),
+          LanguageService.instance.tr('tray_settings'),
+          equals('设置'),
         );
         expect(
           LanguageService.instance.tr('tray_exit'),
           equals('退出'),
-        );
-        expect(
-          LanguageService.instance.tr('tray_model_int8'),
-          equals('int8 模型 (更快)'),
         );
       });
 
@@ -38,16 +34,12 @@ void main() {
         LanguageService.instance.localeNotifier.value = const Locale('en');
 
         expect(
-          LanguageService.instance.tr('tray_show_hide'),
-          equals('Show / Hide'),
+          LanguageService.instance.tr('tray_settings'),
+          equals('Settings'),
         );
         expect(
           LanguageService.instance.tr('tray_exit'),
           equals('Exit'),
-        );
-        expect(
-          LanguageService.instance.tr('tray_model_int8'),
-          equals('int8 Model (Faster)'),
         );
       });
 
