@@ -89,6 +89,17 @@ main() {
         exit 1
     fi
 
+    # 推送的是 main，标签却打在当前提交上，两者必须是同一条线，否则会把没有合并的代码发布出去
+    if [[ "$(git symbolic-ref --short -q HEAD)" != main ]]; then
+        echo -e "${RED}错误: 只能从 main 分支发布，当前在 $(git symbolic-ref --short -q HEAD || echo 游离提交)${NC}"
+        exit 1
+    fi
+    git fetch --quiet origin main
+    if ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
+        echo -e "${RED}错误: 本地 main 落后于远端，请先运行 git pull${NC}"
+        exit 1
+    fi
+
     # 检查工作区是否干净
     if [[ -n $(git status --porcelain) ]]; then
         echo -e "${YELLOW}警告: 工作区有未提交的更改${NC}"

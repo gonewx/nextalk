@@ -3,7 +3,8 @@ on:
   pull_request:
   push:
     branches: [main, master]
-    tags: ['v*']
+  # 标签由 release.yml 调用，全部通过才发布。
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * 1'
@@ -19,12 +20,17 @@ jobs:
       fail-fast: false
       matrix:
         suite: [flutter, desktop]
+        flutter: ['3.47.0']
+        include:
+          # 发布包用的版本，见 docker/Dockerfile.build。
+          - suite: flutter
+            flutter: '3.32.5'
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-          flutter-version: '3.47.0'
+          flutter-version: ${{ matrix.flutter }}
           cache: true
       - name: 构建和隔离桌面依赖
         run: |
@@ -49,6 +55,21 @@ jobs:
         run: |
           flutter pub get
           flutter test --no-pub --concurrency=4 -r expanded
+      - name: 用小模型真实识别一段录音
+        if: matrix.suite == 'flutter'
+        working-directory: voice_capsule
+        run: |
+          model=sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23-mobile
+          curl -fsSL --retry 3 --max-time 300 -o "$RUNNER_TEMP/model.tar.bz2" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2"
+          echo "d394cab72b17f788b8b09ffc610f5f070e610fecf022eedca2eae9e38be4f20a  $RUNNER_TEMP/model.tar.bz2" | sha256sum --check
+          tar -xjf "$RUNNER_TEMP/model.tar.bz2" -C "$RUNNER_TEMP"
+          LD_LIBRARY_PATH="$PWD/../libs" NEXTALK_TEST_ZIPFORMER="$RUNNER_TEMP/$model" \
+            flutter test --no-pub -r expanded test/real_model_test.dart
+      - name: 静态检查不能有错误
+        if: matrix.suite == 'flutter' && matrix.flutter == '3.47.0'
+        working-directory: voice_capsule
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
       - name: 兼容性报告与脱敏回归
         if: matrix.suite == 'desktop'
         run: python3 -m unittest discover -s tests/compatibility
@@ -58,6 +79,11 @@ jobs:
       - name: 安装脚本与旧插件退出回归
         if: matrix.suite == 'desktop'
         run: bash scripts/test/test-restart-fcitx5.sh
+      - name: 快捷键脚本和发布脚本回归
+        if: matrix.suite == 'desktop'
+        run: |
+          bash scripts/test/test-nextalk-toggle.sh
+          bash scripts/test/test-release.sh
       - name: 插件核对录音开始时的输入位置
         if: matrix.suite == 'desktop'
         run: python3 tests/compatibility/target_protocol.py build/compat/addon
@@ -79,13 +105,16 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends gnome-terminal gnome-shell \
             sway wtype wl-clipboard xwayland kwin-wayland breeze-cursor-theme adwaita-icon-theme at-spi2-core gir1.2-atspi-2.0
-          python3 tests/compatibility/run.py --repeat 100
+          curl -fsSL --retry 3 --max-time 300 https://update.code.visualstudio.com/1.151.1/linux-deb-x64/stable -o code.deb
+          echo 'a640c30d7111d6d0bddf9e8aa3ebec9a9a541a43d2299453eb75ad77123f7d93  code.deb' | sha256sum --check
+          sudo apt-get install -y --no-install-recommends ./code.deb
+          python3 tests/compatibility/run.py --repeat 100 --strict
       - name: 多个显示服务同时有焦点
         if: matrix.suite == 'desktop' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
         run: python3 tests/compatibility/focus_target.py build/compat/addon
       - name: 仅保存汇总报告
         if: always() && matrix.suite == 'desktop'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-compatibility
           if-no-files-found: warn
