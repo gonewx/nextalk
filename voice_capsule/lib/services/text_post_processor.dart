@@ -113,7 +113,23 @@ class TextPostProcessor {
 
   /// 英文填充词：独立单词
   static final RegExp _enFiller =
-      RegExp(r'\b(?:u+h+|u+m+|e+r+m+|h+m+)\b[,\s]*', caseSensitive: false);
+      RegExp(r'(?<![0-9]\s*)\b(?:u+h+|u+m+|e+r+m+|h+m+)\b[,\s]*',
+          caseSensitive: false);
+
+  /// 本来就由两个相同单词组成的说法，不当成口吃重复
+  static const Set<String> _reduplicated = {'bye', 'ha', 'no', 'so', 'very'};
+
+  /// 保持大写的常见缩写。IT、US、AM 等同时是普通单词的不列入
+  static const Set<String> _acronyms = {
+    'AI', 'API', 'AWS', 'BBC', 'BIOS', 'CD', 'CEO', 'CFO', 'CI', 'CLI', //
+    'CNN', 'CPU', 'CSS', 'CSV', 'CTO', 'DB', 'DIY', 'DNA', 'DNS', 'DVD', 'FAQ',
+    'FTP', 'GDP', 'GPS', 'GPT', 'GPU', 'GUI', 'HR', 'HTML', 'HTTP', 'HTTPS',
+    'IDE', 'IP', 'JSON', 'JVM', 'KPI', 'LLM', 'MCP', 'MVP', 'NBA',
+    'NLP', 'NPM', 'OCR', 'OKR', 'OS', 'PC', 'PDF', 'PHP', 'PM', 'PPT', 'PR',
+    'QA', 'QQ', 'RAM', 'RPC', 'SDK', 'SEO', 'SQL', 'SSD', 'SSH', 'SSL', 'TCP',
+    'TLS', 'TTS', 'TV', 'UDP', 'UI', 'UK', 'URL', 'USA', 'USB', 'UX', 'VIP',
+    'VM', 'VPN', 'VPS', 'XML', 'YAML',
+  };
 
   static const Map<String, String> _fullWidth = {
     ',': '，',
@@ -135,7 +151,11 @@ class TextPostProcessor {
     if (normalizeCase) text = _normalizeCase(text);
     if (removeFillers) text = _removeFillers(text);
     if (removeRepeatedWords) {
-      text = text.replaceAllMapped(_repeatedWord, (m) => m.group(1)!);
+      text = text.replaceAllMapped(
+          _repeatedWord,
+          (m) => _reduplicated.contains(m.group(1)!.toLowerCase())
+              ? m.group(0)!
+              : m.group(1)!);
     }
     if (replacements.isNotEmpty) text = _applyReplacements(text);
     if (normalizePunctuation) text = _normalizePunctuation(text);
@@ -153,7 +173,7 @@ class TextPostProcessor {
     if (_hasLower.hasMatch(text) || !_upperWord.hasMatch(text)) return text;
     return text.replaceAllMapped(_upperWord, (m) {
       final word = m.group(0)!;
-      if (word == 'I') return word;
+      if (word == 'I' || _acronyms.contains(word)) return word;
       if (word.startsWith("I'")) return "I'${word.substring(2).toLowerCase()}";
       return word.toLowerCase();
     });

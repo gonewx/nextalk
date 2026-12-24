@@ -14,6 +14,17 @@ void main() {
       expect(processor.process('我想用PYTHON写代码'), '我想用python写代码');
     });
 
+    test('常见缩写保持大写', () {
+      expect(processor.process('调用API接口'), '调用API接口');
+      expect(processor.process('THE GPU AND CPU ARE FAST'),
+          'the GPU and CPU are fast');
+      expect(processor.process('用GPT提了一个PR'), '用GPT提了一个PR');
+    });
+
+    test('同时是普通单词的不当成缩写', () {
+      expect(processor.process('IT IS UP TO US'), 'it is up to us');
+    });
+
     test('已有小写字母时不改动 (SenseVoice 风格输出)', () {
       expect(processor.process('Hello World from NASA'),
           'Hello World from NASA');
@@ -21,6 +32,16 @@ void main() {
   });
 
   group('TextPostProcessor 填充词', () {
+    test('数字后面的 UM 是单位，不是语气词', () {
+      expect(processor.process('厚度是5 UM'), '厚度是5 um');
+      expect(processor.process('UM I THINK SO'), 'I think so');
+    });
+
+    test('叠词 BYE BYE 保留', () {
+      expect(processor.process('BYE BYE'), 'bye bye');
+      expect(processor.process('THE THE CAT'), 'the cat');
+    });
+
     test('移除句首与标点后的中文填充词', () {
       expect(processor.process('嗯，我们明天开会'), '我们明天开会');
       expect(processor.process('好的。呃，那就这样'), '好的。那就这样');
