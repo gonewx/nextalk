@@ -103,10 +103,65 @@ void main() {
             .assetPattern('0.5.0')
             .hasMatch('nextalk-0.5.0-1-x86_64.pkg.tar.zst.sig'),
         isFalse);
-    expect(arch.installCommand('/tmp/p.pkg.tar.zst'),
-        ['/usr/bin/pacman', '-U', '--noconfirm', '/tmp/p.pkg.tar.zst']);
-    expect(rpm.installCommand('/tmp/p.rpm'),
-        ['/usr/bin/dnf', 'install', '-y', '/tmp/p.rpm']);
+    expect(arch.installArguments, ['/usr/bin/pacman', '-U', '--noconfirm']);
+    expect(rpm.installArguments, ['/usr/bin/dnf', 'install', '-y']);
+  });
+
+  group('以 root 执行的安装步骤', () {
+    late Directory dir;
+    late File package, installed, installer;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('nextalk-root-step-');
+      package = File('${dir.path}/p.deb')..writeAsBytesSync(bytes);
+      installed = File('${dir.path}/installed');
+      // 记下拿到的路径和内容，代替包管理器
+      installer = File('${dir.path}/installer')
+        ..writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$@" > ${dir.path}/args\n'
+            'for last; do :; done\ncp "\$last" ${installed.path}\n'
+            'stat -c "%a" "\$(dirname "\$last")" > ${dir.path}/mode\n');
+      Process.runSync('chmod', ['+x', installer.path]);
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    Future<ProcessResult> run([String? digest]) {
+      final command = UpdateTarget('deb', 'amd64', installer.path)
+          .installCommand(package.path,
+              digest: digest ?? '${sha256.convert(bytes)}', size: bytes.length);
+      return Process.run(command.first, command.sublist(1));
+    }
+
+    test('安装的是核对过的副本，不是用户能改的那一份', () async {
+      final result = await run();
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(installed.readAsBytesSync(), bytes);
+      final args = File('${dir.path}/args').readAsLinesSync();
+      expect(args.take(2), ['install', '-y']);
+      expect(args.last, isNot(startsWith(dir.path)));
+      expect(args.last, endsWith('.deb'));
+      expect(File('${dir.path}/mode').readAsStringSync().trim(), '700');
+      expect(File(args.last).parent.existsSync(), isFalse, reason: '装完删除副本');
+    });
+
+    test('授权期间被换掉的包不安装', () async {
+      package.writeAsBytesSync(List.filled(bytes.length, 65));
+      expect((await run()).exitCode, UpdateTarget.replacedExitCode);
+      expect(installed.existsSync(), isFalse);
+      package.writeAsBytesSync([...bytes, 65]);
+      expect((await run()).exitCode, UpdateTarget.replacedExitCode);
+      expect(installed.existsSync(), isFalse);
+    });
+
+    test('换成读不完的设备文件时也会结束', () async {
+      package.deleteSync();
+      Link(package.path).createSync('/dev/zero');
+      expect((await run()).exitCode, UpdateTarget.replacedExitCode);
+      expect(installed.existsSync(), isFalse);
+    });
+
+    test('包管理器失败时原样返回退出码', () async {
+      installer.writeAsStringSync('#!/bin/sh\nexit 100\n');
+      expect((await run()).exitCode, 100);
+    });
   });
   test('拒绝草稿、预发布、相同版本和降级', () {
     for (final key in ['draft', 'prerelease']) {
@@ -150,7 +205,9 @@ void main() {
         createTemp: () => temp.createTemp('download-'),
         run: (exe, args) async {
           commands.add([exe, ...args]);
-          expect(await File(args.last).readAsBytes(), bytes);
+          final package = args.firstWhere((a) => a.startsWith(temp.path));
+          expect(await File(package).readAsBytes(), bytes);
+          expect(args, contains('${sha256.convert(bytes)}'));
           return ProcessResult(1, installExit, '', '');
         });
   });
@@ -164,8 +221,8 @@ void main() {
     expect(service.phase, UpdatePhase.available);
     await service.install(canInstall: () => true);
     expect(service.phase, UpdatePhase.installed);
-    expect(commands.single.take(4),
-        ['/usr/bin/pkexec', '/usr/bin/apt-get', 'install', '-y']);
+    expect(commands.single.take(3), ['/usr/bin/pkexec', '/bin/sh', '-c']);
+    expect(commands.single, containsAllInOrder(deb.installArguments));
     expect(await temp.list().toList(), isEmpty);
     await service.install(canInstall: () => true);
     expect(commands.length, 1);
@@ -203,6 +260,13 @@ void main() {
     installExit = 0;
     await service.install(canInstall: () => true);
     expect(service.phase, UpdatePhase.installed);
+  });
+  test('安装前包被换掉：报告校验失败', () async {
+    await service.check();
+    installExit = UpdateTarget.replacedExitCode;
+    await service.install(canInstall: () => true);
+    expect(service.phase, UpdatePhase.failed);
+    expect(service.error, 'checksum');
   });
   test('包管理器失败不报告成功', () async {
     await service.check();

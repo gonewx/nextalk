@@ -56,10 +56,39 @@ class UpdateTarget {
     };
   }
 
-  /// 传给 pkexec 的固定参数，不经过 shell。
-  List<String> installCommand(String path) => extension == 'pkg.tar.zst'
-      ? [installer, '-U', '--noconfirm', path]
-      : [installer, 'install', '-y', path];
+  List<String> get installArguments => extension == 'pkg.tar.zst'
+      ? [installer, '-U', '--noconfirm']
+      : [installer, 'install', '-y'];
+
+  /// 等待授权期间安装包被换掉时 [installCommand] 的退出码
+  static const replacedExitCode = 65;
+
+  /// 以 root 执行。下载目录归用户所有，等待授权期间用户的其他程序能换掉安装包，
+  /// 所以先复制到只有 root 能写的目录，核对副本之后再安装这份副本。
+  /// 内容固定，所有的值都作为参数传入。
+  static const _rootStep = r'''
+set -eu
+umask 077
+package=$1 digest=$2 size=$3 extension=$4
+shift 4
+dir=$(mktemp -d /var/tmp/nextalk-update.XXXXXX)
+trap 'rm -rf -- "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+copy=$dir/nextalk.$extension
+timeout 120 head -c "$((size + 1))" -- "$package" > "$copy" || exit 65
+printf '%s  %s\n' "$digest" "$copy" | sha256sum -c --status || exit 65
+code=0
+"$@" "$copy" || code=$?
+exit "$code"
+''';
+
+  /// 传给 pkexec 的命令
+  List<String> installCommand(String path,
+          {required String digest, required int size}) =>
+      [
+        '/bin/sh', '-c', _rootStep, 'nextalk-update', //
+        path, digest, '$size', extension, ...installArguments
+      ];
 
   static Future<UpdateTarget?> detect() async {
     if (!Platform.isLinux) return null;
@@ -334,13 +363,17 @@ class UpdateService extends ChangeNotifier {
       }
       phase = UpdatePhase.installing;
       _emit();
-      // 不运行 shell，不接受远端命令；系统认证由 polkit 处理。
-      final result =
-          await _run('/usr/bin/pkexec', target.installCommand(package.path));
+      // 只执行固定的脚本，不接受远端命令；系统认证由 polkit 处理。
+      final result = await _run(
+          '/usr/bin/pkexec',
+          target.installCommand(package.path,
+              digest: selected.digest!, size: selected.size!));
       if (result.exitCode != 0) {
-        error = result.exitCode == 126 || result.exitCode == 127
-            ? 'authorization'
-            : 'install';
+        error = switch (result.exitCode) {
+          126 || 127 => 'authorization',
+          UpdateTarget.replacedExitCode => 'checksum',
+          _ => 'install'
+        };
         throw StateError('installer exit ${result.exitCode}');
       }
       phase = UpdatePhase.installed;
