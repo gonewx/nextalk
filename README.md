@@ -19,7 +19,7 @@ Convert speech to text in real-time, with optional Fcitx5 support. Local models 
 - **Bilingual UI** - Simplified Chinese / English interface, switchable in the unified settings window
 - **Engine & Model Options** - Open Models from the tray to hot-switch Zipformer / Qwen3-ASR / SenseVoice / DeepSeek; select Zipformer int8/standard variants in Settings; Qwen3-ASR supports custom hotwords
 
-Current release: [v0.9.1](https://github.com/gonewx/nextalk/releases/tag/v0.9.1) · [Release notes (Chinese)](CHANGELOG.md)
+Current release: [v0.9.2](https://github.com/gonewx/nextalk/releases/tag/v0.9.2) · [Release notes (Chinese)](CHANGELOG.md)
 
 ## v0.5.0 更新
 
@@ -35,7 +35,7 @@ Current release: [v0.9.1](https://github.com/gonewx/nextalk/releases/tag/v0.9.1)
 
 ```bash
 # Recommended: apt installs dependencies automatically
-sudo apt install ./nextalk_0.9.1-1_amd64.deb
+sudo apt install ./nextalk_0.9.2-1_amd64.deb
 ```
 
 > If you install with `sudo dpkg -i`, dpkg does not resolve dependencies; run `sudo apt -f install` afterwards if it complains about missing ones.
@@ -44,14 +44,14 @@ sudo apt install ./nextalk_0.9.1-1_amd64.deb
 
 ```bash
 # Recommended: dnf installs dependencies automatically
-sudo dnf install ./nextalk-0.9.1-1.x86_64.rpm
+sudo dnf install ./nextalk-0.9.2-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro / EndeavourOS:**
 
 ```bash
 # Download the Arch package from the release page; pacman resolves dependencies
-sudo pacman -U ./nextalk-0.9.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./nextalk-0.9.2-1-x86_64.pkg.tar.zst
 ```
 
 **Runtime dependencies:**
@@ -70,7 +70,7 @@ Fcitx5 (if running) will automatically restart after installation to load the pl
 
 **GNOME (ibus) distros (e.g. Fedora):**
 
-On GNOME desktops that default to ibus (such as Fedora), fcitx5 is not the session input method, so recognized text is committed directly through the bundled GNOME Shell extension. Enable it and **log out and back in** for it to take effect. Do the same after an upgrade updates the extension:
+The extension supports GNOME 45–51. On GNOME desktops that default to ibus (such as Fedora), fcitx5 is not the session input method, so recognized text is committed directly through the bundled GNOME Shell extension. Enable it and **log out and back in** for it to take effect. Do the same after an upgrade updates the extension:
 
 ```bash
 gnome-extensions enable nextalk@gonewx.com
@@ -82,9 +82,9 @@ Without the extension enabled, the app automatically falls back to clipboard mod
 
 ### Configure Hotkey
 
-**Works out of the box (supported environments):** On KDE Plasma 5.27+, GNOME 48+, and Hyprland, the app auto-registers a global shortcut (default `Super+Z`) via XDG Desktop Portal on first launch. The system shows a one-time authorization dialog — confirm it and the shortcut takes effect immediately, no manual setup required.
+**Works out of the box (supported environments):** On KDE Plasma 5.27+ and GNOME 48+, the app auto-registers a global shortcut (default `Super+Z`) via XDG Desktop Portal on first launch. The system shows a one-time authorization dialog — confirm it and the shortcut takes effect immediately, no manual setup required.
 
-**Fallback (manual configuration):** On environments without Portal GlobalShortcuts support (GNOME <48, wlroots/Sway, and the default sessions of Ubuntu 22.04/24.04), the app silently falls back to the system shortcut. Configure it manually and bind the `nextalk-toggle` command:
+**Fallback (manual configuration):** On environments without Portal GlobalShortcuts support (GNOME <48, Hyprland, wlroots/Sway, and the default sessions of Ubuntu 22.04/24.04), the app silently falls back to the system shortcut. Configure it manually and bind the `nextalk-toggle` command:
 
 **GNOME:**
 
@@ -168,7 +168,7 @@ The app supports system tray (on supported desktop environments), right-click me
 - **About** — version and project URL
 - **Exit**
 
-Left-click the tray icon to open Settings. Model loading shows the target engine and status; downloads show progress, processing stages and cancellation state.
+Click the tray icon to open its menu, then choose Settings. Launching Nextalk again also opens Settings, which helps when there is no tray icon. Model loading shows the target engine and status; downloads show progress, processing stages and cancellation state.
 
 While Settings is open, the recording hotkey shows a notice. Close Settings, click the destination input field, then press the hotkey to record. Closing Settings does not start recording or guarantee restoration of the earlier input focus.
 
@@ -182,7 +182,7 @@ While Settings is open, the recording hotkey shows a notice. Close Settings, cli
 | **Display Server** | X11 or Wayland |
 | **Audio System** | PulseAudio or PipeWire (`pipewire-pulse`) |
 | **Input Method** | Fcitx5 (optional) |
-| **Disk Space** | Default Zipformer model: ~490MB download, 1.1GB+ free space during installation, ~610MB afterwards including the punctuation model; Qwen3-ASR is a ~840MB download and SenseVoice ~1GB, needing 1.8GB+ and 2GB+ during installation |
+| **Disk Space** | Default Zipformer model: ~490MB download, 1.1GB+ free space during installation, ~610MB afterwards including the punctuation model; Qwen3-ASR is a ~840MB download and SenseVoice ~163MB, needing 1.8GB+ and 410MB+ during installation. The download does not start if there is not enough space |
 | **CPU** | x86_64; Qwen3-ASR is a 0.6B-parameter model, a faster CPU means faster output |
 
 ## Configuration
@@ -248,7 +248,7 @@ On supported environments the hotkey is auto-registered via XDG Desktop Portal (
 
 ```bash
 # Ubuntu/Debian
-sudo apt install libxtst-dev libatspi2.0-dev libgtk-3-dev libfcitx5core-dev libfcitx5utils-dev libportaudio2 portaudio19-dev cmake build-essential
+sudo apt install libxtst-dev libatspi2.0-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libayatana-appindicator3-dev libfcitx5core-dev libfcitx5utils-dev libportaudio2 portaudio19-dev cmake build-essential
 
 # Install Flutter: https://flutter.dev/docs/get-started/install/linux
 ```
@@ -415,12 +415,16 @@ nextalk-toggle
 
 ### Text Not Inputting to App
 
-Ensure Fcitx5 plugin is correctly installed:
+Run the self-check first. It covers the Fcitx5 plugin, the GNOME extension and auto-paste:
 
 ```bash
-ls ~/.local/lib/fcitx5/libnextalk.so
-ls ~/.local/share/fcitx5/addon/nextalk.conf
-fcitx5 -r  # Restart Fcitx5
+nextalk doctor
+```
+
+If you use Fcitx5 and the plugin is reported as unavailable, restart Fcitx5:
+
+```bash
+fcitx5 -rd
 ```
 
 Without Fcitx5, Nextalk tries the GNOME extension (IBus Panel, then inputMethod); clipboard mode is the final fallback when direct commit is unavailable.
@@ -440,7 +444,7 @@ model:
     custom_url: "https://your-mirror/sensevoice-model.tar.bz2"
 ```
 
-HTTPS certificates are also verified when downloading through a proxy. If your proxy replaces certificates, make the system trust its root certificate first. If the app says that `tar` or `bzip2` was not found, install it and retry; nothing is downloaded again.
+The proxy is read from `https_proxy`, `http_proxy` and `all_proxy`, may include a user name and password, and addresses in `no_proxy` are connected directly. Only HTTP proxies work; SOCKS is not supported. HTTPS certificates are also verified when downloading through a proxy. If your proxy replaces certificates, make the system trust its root certificate first. If the app says that `tar` or `bzip2` was not found, install it and retry; nothing is downloaded again.
 
 ### Audio Device Issues
 
@@ -458,8 +462,8 @@ nextalk audio 2       # Select device by index
 nextalk audio default # Reset to system default
 ```
 
-**Method 3: System Tray**
-Right-click tray icon → Audio Input Device → Select from available devices
+**Method 3: Settings Window**
+Tray icon → Settings → choose a microphone
 
 **Debug Commands:**
 ```bash

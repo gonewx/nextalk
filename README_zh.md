@@ -19,7 +19,7 @@
 - **双语界面** - 中英双语 UI，在统一设置窗口中切换
 - **引擎与模型可选** - 通过托盘“模型选择”热切换 Zipformer / Qwen3-ASR / SenseVoice / DeepSeek 引擎，在设置中选择 Zipformer int8/standard 版本；Qwen3-ASR 支持自定义热词
 
-当前版本：[v0.9.1](https://github.com/gonewx/nextalk/releases/tag/v0.9.1) · [更新说明](CHANGELOG.md)
+当前版本：[v0.9.2](https://github.com/gonewx/nextalk/releases/tag/v0.9.2) · [更新说明](CHANGELOG.md)
 
 设置窗口会根据屏幕可用工作区选择初始尺寸，支持拖动缩放，并记住普通窗口的大小。切换到较小屏幕时会自动缩回可见范围；窄窗口中的表单和模型按钮会上下排列，内容过多或字体放大时可以滚动查看。
 
@@ -29,7 +29,7 @@
 
 在托盘中打开“设置”，找到“版本与更新”，可以手动检查更新或关闭自动检查。点击“立即升级”并确认后，应用自动下载、校验安装包，再弹出系统管理员授权。支持 x86_64 Debian/Ubuntu（apt-get）、Fedora/RHEL 系（dnf）和 Arch Linux 系（pacman）；需系统提供 pkexec 和图形认证代理。其他系统、架构或缺少 SHA-256 摘要的发布包可通过“发布页面”手动更新。
 
-下载支持取消，失败后可以重试。安装期间不能录音或退出应用，Fcitx5 可能重启。安装成功后请退出并重新打开 Nextalk，使新版本生效。开发构建（版本为 `dev`）禁用升级。
+下载支持取消，失败后可以重试。安装期间不能录音或退出应用，Fcitx5 可能重启。安装成功后请退出并重新打开 Nextalk，使新版本生效。免插件便携包和自己编译的程序只提示新版本，需要手动下载。开发构建（版本为 `dev`）禁用升级。
 
 ## 快速开始
 
@@ -39,7 +39,7 @@
 
 ```bash
 # 推荐: apt 会自动安装依赖
-sudo apt install ./nextalk_0.9.1-1_amd64.deb
+sudo apt install ./nextalk_0.9.2-1_amd64.deb
 ```
 
 > 若使用 `sudo dpkg -i` 安装，dpkg 不会解析依赖，提示缺依赖时需再执行 `sudo apt -f install` 补齐。
@@ -48,21 +48,21 @@ sudo apt install ./nextalk_0.9.1-1_amd64.deb
 
 ```bash
 # 推荐: dnf 会自动安装依赖
-sudo dnf install ./nextalk-0.9.1-1.x86_64.rpm
+sudo dnf install ./nextalk-0.9.2-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro / EndeavourOS:**
 
 ```bash
 # 从发布页下载 Arch 包，pacman 会自动安装依赖
-sudo pacman -U ./nextalk-0.9.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./nextalk-0.9.2-1-x86_64.pkg.tar.zst
 ```
 
-系统包只会尝试重启已经运行的 Fcitx5；上一次安装停掉 Fcitx5 却没能拉起时，下次安装或下次启动 Nextalk 会自动补起。使用免插件便携包时，解压后直接执行 `./nextalk/nextalk`。
+系统包只会尝试重启已经运行的 Fcitx5；KDE Wayland 上由“虚拟键盘”设置启动的 Fcitx5 不会重启，请重新登录使插件生效；上一次安装停掉 Fcitx5 却没能拉起时，下次安装或下次启动 Nextalk 会自动补起。使用免插件便携包时，解压后直接执行 `./nextalk/nextalk`。
 
 **GNOME (ibus) 发行版（如 Fedora）:**
 
-Fedora 等默认使用 ibus 的 GNOME 桌面上，fcitx5 未作为会话输入法运行，识别文本可通过随包安装的 GNOME Shell 扩展直接上屏。启用扩展并**注销重新登录**后生效，扩展随新版本更新后也要重新登录：
+扩展支持 GNOME 45–51。Fedora 等默认使用 ibus 的 GNOME 桌面上，fcitx5 未作为会话输入法运行，识别文本可通过随包安装的 GNOME Shell 扩展直接上屏。启用扩展并**注销重新登录**后生效，扩展随新版本更新后也要重新登录：
 
 ```bash
 gnome-extensions enable nextalk@gonewx.com
@@ -86,9 +86,9 @@ gnome-extensions enable nextalk@gonewx.com
 
 ### 配置快捷键
 
-**开箱即用（支持的桌面环境）：** 在 KDE Plasma 5.27+、GNOME 48+、Hyprland 上，应用首次启动会经 XDG Desktop Portal 自动注册全局快捷键（默认 `Super+Z`）。系统会弹出一次授权对话框，确认后立即生效，**无需进入系统设置手动配置**。
+**开箱即用（支持的桌面环境）：** 在 KDE Plasma 5.27+、GNOME 48+ 上，应用首次启动会经 XDG Desktop Portal 自动注册全局快捷键（默认 `Super+Z`）。系统会弹出一次授权对话框，确认后立即生效，**无需进入系统设置手动配置**。
 
-**回退（手动配置）：** 在不支持 Portal GlobalShortcuts 的环境（GNOME <48、wlroots/Sway、Ubuntu 22.04/24.04 默认会话）下，应用会静默降级到系统快捷键。此时需手动配置并绑定 `nextalk-toggle` 命令：
+**回退（手动配置）：** 在不支持 Portal GlobalShortcuts 的环境（GNOME <48、Hyprland、wlroots/Sway、Ubuntu 22.04/24.04 默认会话）下，应用会静默降级到系统快捷键。此时需手动配置并绑定 `nextalk-toggle` 命令：
 
 **GNOME:**
 
@@ -171,7 +171,7 @@ gnome-extensions enable nextalk@gonewx.com
 
 ### 系统托盘
 
-应用支持系统托盘（在支持的桌面环境中），右键菜单提供:
+应用支持系统托盘（在支持的桌面环境中），菜单提供:
 
 - **模型选择** - 选择已就绪的模型，或通过同行按钮配置／下载
 - **设置** - 界面语言、录音设备、快捷键、润色与翻译、Zipformer 选项、版本更新，以及打开配置文件夹
@@ -180,7 +180,7 @@ gnome-extensions enable nextalk@gonewx.com
 - **关于** - 版本信息与项目地址
 - **退出**
 
-左键点击托盘直接打开设置。模型加载时显示目标模型和加载状态；下载时显示进度、当前处理阶段及取消状态。
+点击托盘图标打开菜单，选择「设置」打开设置窗口。再次启动 Nextalk 也会打开设置，没有托盘图标时可以这样做。模型加载时显示目标模型和加载状态；下载时显示进度、当前处理阶段及取消状态。
 
 设置窗口打开时，录音快捷键会显示操作提示。关闭设置后，请点击 IDE 或其他应用的目标输入框，再按快捷键开始录音；关闭设置本身不会启动录音，也不保证恢复打开托盘菜单前的输入焦点。
 
@@ -194,7 +194,7 @@ gnome-extensions enable nextalk@gonewx.com
 | **显示服务** | X11 或 Wayland |
 | **音频系统** | PulseAudio 或 PipeWire（`pipewire-pulse`） |
 | **输入法** | 可选，参见[文字输入方式](docs/linux-input.md) |
-| **磁盘空间** | 默认 Zipformer 模型下载约 490MB，安装期间需 1.1GB 以上可用空间，装好后连同标点模型约占 610MB；Qwen3-ASR 下载约 840MB，SenseVoice 约 1GB，安装期间分别需 1.8GB、2GB 以上 |
+| **磁盘空间** | 默认 Zipformer 模型下载约 490MB，安装期间需 1.1GB 以上可用空间，装好后连同标点模型约占 610MB；Qwen3-ASR 下载约 840MB，SenseVoice 约 163MB，安装期间分别需 1.8GB、410MB 以上。空间不够时不会开始下载 |
 | **CPU** | x86_64；Qwen3-ASR 为 0.6B 参数模型，CPU 越强出字越快 |
 
 ## 配置
@@ -260,7 +260,7 @@ audio:
 
 ```bash
 # Ubuntu/Debian
-sudo apt install libxtst-dev libatspi2.0-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libportaudio2 portaudio19-dev cmake build-essential
+sudo apt install libxtst-dev libatspi2.0-dev libwayland-dev libxkbcommon-dev libgtk-3-dev libayatana-appindicator3-dev libfcitx5core-dev libfcitx5utils-dev libportaudio2 portaudio19-dev cmake build-essential
 
 # 安装 Flutter: https://flutter.dev/docs/get-started/install/linux
 ```
@@ -439,15 +439,17 @@ nextalk-toggle
 
 ### 文字无法输入到应用
 
-确保 Fcitx5 插件已正确安装：
+先运行自检，它会检查 Fcitx5 插件、GNOME 扩展和自动粘贴能力：
 
 ```bash
-ls ~/.local/lib/fcitx5/libnextalk.so
-ls ~/.local/share/fcitx5/addon/nextalk.conf
-fcitx5 -r  # 重启 Fcitx5
+nextalk doctor
 ```
 
-未使用 Fcitx5 时，可运行 `nextalk doctor` 检查 GNOME 扩展和自动粘贴能力。
+使用 Fcitx5 但提示插件不可用时，重启 Fcitx5：
+
+```bash
+fcitx5 -rd
+```
 
 ### 模型下载失败
 
@@ -464,7 +466,7 @@ model:
     custom_url: "https://your-mirror/sensevoice-model.tar.bz2"
 ```
 
-经过代理下载时也会验证 HTTPS 证书。代理会替换证书的，要先让系统信任它的根证书。提示没有找到 `tar` 或 `bzip2` 时，安装后重试即可，不用重新下载。
+代理从环境变量 `https_proxy`、`http_proxy`、`all_proxy` 读取，可以带账号和密码，`no_proxy` 里的地址直接连接。只支持 HTTP 代理，不支持 SOCKS。经过代理下载时也会验证 HTTPS 证书。代理会替换证书的，要先让系统信任它的根证书。提示没有找到 `tar` 或 `bzip2` 时，安装后重试即可，不用重新下载。
 
 ### 音频设备问题
 
@@ -482,8 +484,8 @@ nextalk audio 2       # 按序号选择设备
 nextalk audio default # 恢复系统默认
 ```
 
-**方法三: 系统托盘**
-右键托盘图标 → 音频输入设备 → 从可用设备中选择
+**方法三: 设置窗口**
+托盘图标 → 设置 → 选择麦克风
 
 **调试命令:**
 ```bash
